@@ -2,7 +2,8 @@
 
 openfg is early and the useful reports are the ones that say exactly what
 hardware, driver and workload produced the result. This page is the checklist
-to run before opening an issue.
+to run before opening an issue. For contributing code, see
+[CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Before you start
 

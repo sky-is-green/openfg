@@ -687,11 +687,19 @@ Flatpak packages are not published yet.
 | [docs/GPU-SUPPORT.md](docs/GPU-SUPPORT.md) | Vulkan requirements, vendor matrix, cross-GPU limitation |
 | [docs/LATENCY.md](docs/LATENCY.md) | Pacing modes, measured latency, generator cost |
 | [docs/TESTING.md](docs/TESTING.md) | Install checks, test matrix, reporting checklist |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Build/test workflow, licensing rules and pull-request checklist |
 | [docs/VIDEO.md](docs/VIDEO.md) | mpv setup, scene-cut guard, video limitations |
 | [docs/REPORTING.md](docs/REPORTING.md) | Layer-log metrics and `openfg-report` |
 | [docs/MODEL-CONTRACT.md](docs/MODEL-CONTRACT.md) | Neural model package and fixed test-vector contract |
 | [docs/SCALER.md](docs/SCALER.md) | Companion scaler architecture, capture backends, upscaler interfaces |
 | [tools/scaler-lab/DATASET.md](tools/scaler-lab/DATASET.md) | scaler-lab dataset schema and capture protocol |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the build and test commands,
+licensing rules and the pull-request checklist. Bug reports and hardware test
+reports are welcome via issues; [docs/TESTING.md](docs/TESTING.md) has the
+layer reporting checklist.
 
 ## License
 
