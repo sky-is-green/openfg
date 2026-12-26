@@ -617,13 +617,38 @@ Near term (layer and control panel):
       user-assignable GlobalShortcuts portal hotkeys.
 - [x] Click-to-window live attach, automatic saved-games list and right-click
       per-game/video profile setup; activation gate on/off toggle.
+- [x] Removed the manual `[processes]` application filter; auto-start is now
+      driven by saved games, detected video players and profiles.
+- [x] Automatic video-player detection, video profile defaults and per-game
+      video mode; non-Vulkan windows are rejected with a clear message.
 - [x] Customizable in-game overlay bar: position, margin, opacity, scale,
-      built-in fonts, detail level and selectable items with live apply.
+      built-in fonts, detail level and selectable items with live apply;
+      stable idle/restart rendering.
+- [x] Single-instance control panel with OSD child/command routing and clean
+      OSD close/reopen lifecycle.
+- [ ] Overlay hardening: graphics-queue check/fallback, Vulkan validation pass
+      and automated layout/rendering tests.
+- [ ] CLI runtime parity: attach/detach and overlay layout commands in
+      `openfg-cli control`.
+- [ ] Saved-game/profile polish: migrate legacy include-list entries (or
+      offer automatic profile creation) and expose overlay layout in the
+      profile editor.
+- [ ] Overlay extras: custom TTF fonts, item ordering/per-item detail,
+      frametime graph, 1% low and optional GPU/CPU metrics.
 - [ ] Benchmark/telemetry mode: live p50/p95, overhead, CSV/JSON export.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [ ] Reduce start/stop churn and improve frame pacing.
 - [ ] HDR/VRR-aware presentation and pacing.
 - [ ] Compatibility profiles: community-tested per-game recommendations.
+
+Packaging and QA:
+
+- [ ] Add the missing `scripts/uninstall-local.sh` referenced by
+      `docs/TESTING.md`.
+- [ ] Validate on NVIDIA, Intel and RDNA1/RDNA2; HDR/10-bit swapchains,
+      multi-monitor, Wayland/X11 and separate present queue families.
+- [ ] Publish AUR and Flatpak packages; verify `packaging/PKGBUILD` in a clean
+      chroot/container.
 
 Companion scaler:
 
@@ -648,8 +673,13 @@ Companion scaler:
   2.29 ms PyTorch proxy, and a model plugin API.
 - [ ] Real-capture v1 model and broader game evaluation.
 - [ ] Measure capture-to-present latency against native and Lossless Scaling.
+- [ ] Capture/display path for non-Vulkan video players such as VLC 3, or a
+      player-plugin integration with PTS-aware cadence.
 
 Research:
+
+> The neural frame-generation/training lane is parked for now; these items
+> remain listed for later rather than active near-term work.
 
 - [ ] Neural frame generation: small flow/interpolation model vs FFX flow.
 - [ ] Capture-based temporal approximation: recurrent upscaler with estimated
