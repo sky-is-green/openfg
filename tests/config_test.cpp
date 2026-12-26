@@ -39,6 +39,15 @@ pacing = "capped"
 present_timing = true
 debug = false
 
+[overlay]
+position = "top-right"
+margin = 12
+opacity = 75
+size = 2
+font = "compact"
+detail = "detailed"
+items = ["fps", "frametime", "overhead"]
+
 [video]
 processes = ["customplayer.exe"]
 multiplier = 4
@@ -81,6 +90,21 @@ int main() {
         "empty hotkey disables the binding");
     expect(parsed.config.hotkeys.toggleOsd == "Meta+Shift+F",
         "OSD hotkey parsed");
+    expect(parsed.config.overlayOptions.position == "top-right",
+        "overlay position parsed");
+    expect(parsed.config.overlayOptions.margin == 12,
+        "overlay margin parsed");
+    expect(parsed.config.overlayOptions.opacity == 75,
+        "overlay opacity parsed");
+    expect(parsed.config.overlayOptions.size == 2,
+        "overlay size parsed");
+    expect(parsed.config.overlayOptions.font == "compact",
+        "overlay font parsed");
+    expect(parsed.config.overlayOptions.detail == "detailed",
+        "overlay detail parsed");
+    expect(parsed.config.overlayOptions.items.size() == 3 &&
+        parsed.config.overlayOptions.items[1] == "frametime",
+        "overlay items parsed");
 
     std::string ffxConfig{CONFIG};
     const auto ffxPosition = ffxConfig.find("generator = \"blend\"");
@@ -96,6 +120,10 @@ int main() {
         "pacing defaults to adaptive");
     expect(defaults.config.generator == "ffx",
         "generator defaults to ffx");
+    expect(defaults.config.overlayOptions.position == "bottom-left" &&
+        defaults.config.overlayOptions.opacity == 90 &&
+        defaults.config.overlayOptions.items.size() == 3,
+        "overlay defaults are present");
     expect(parsed.config.maxPresentedFps == -1, "max presented fps parsed");
 
     const auto video = withVideoProfile(parsed.config, { "mpv" });
@@ -168,6 +196,27 @@ int main() {
         "round-trip keeps the overlay hotkey");
     expect(roundTrip.config.hotkeys.pauseGeneration.empty(),
         "round-trip keeps a disabled hotkey");
+    expect(roundTrip.config.overlayOptions.position == "top-right" &&
+        roundTrip.config.overlayOptions.opacity == 75 &&
+        roundTrip.config.overlayOptions.font == "compact" &&
+        roundTrip.config.overlayOptions.items.size() == 3,
+        "round-trip keeps overlay customization");
+
+    std::string badOverlay{CONFIG};
+    const auto opacityPosition = badOverlay.find("opacity = 75");
+    badOverlay.replace(opacityPosition, std::string("opacity = 75").size(),
+        "opacity = 150");
+    expect(!parse(badOverlay, "bad-overlay.toml").error.empty(),
+        "an out-of-range overlay opacity is rejected");
+
+    std::string emptyOverlay{CONFIG};
+    const auto itemsPosition =
+        emptyOverlay.find("items = [\"fps\", \"frametime\", \"overhead\"]");
+    emptyOverlay.replace(itemsPosition,
+        std::string("items = [\"fps\", \"frametime\", \"overhead\"]").size(),
+        "items = []");
+    expect(!parse(emptyOverlay, "empty-overlay.toml").error.empty(),
+        "an empty overlay item list is rejected");
 
     std::string badFill{CONFIG};
     const auto fillPosition = badFill.find("fill_fps = 165");

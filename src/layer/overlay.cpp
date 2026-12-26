@@ -2,10 +2,13 @@
 
 #include "overlay.hpp"
 
+#include "openfg_shaders.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -14,17 +17,23 @@ namespace openfg_layer {
 
 namespace {
 
-    constexpr uint32_t kGlyphWidth = 5;
-    constexpr uint32_t kGlyphHeight = 7;
+    constexpr uint32_t kPixelWidth = 5;
+    constexpr uint32_t kPixelHeight = 7;
+    constexpr uint32_t kCompactWidth = 3;
+    constexpr uint32_t kCompactHeight = 5;
     constexpr uint32_t kPadding = 2;
 
-    struct Glyph {
+    struct PixelGlyph {
         char character;
-        std::array<uint8_t, kGlyphHeight> rows;
+        std::array<uint8_t, kPixelHeight> rows;
     };
 
-    // Only what the overlay says.
-    constexpr Glyph kGlyphs[] = {
+    struct CompactGlyph {
+        char character;
+        std::array<uint8_t, kCompactHeight> rows;
+    };
+
+    constexpr PixelGlyph kPixelGlyphs[] = {
         {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
         {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
         {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
@@ -70,40 +79,247 @@ namespace {
         {':', {0x00, 0x06, 0x06, 0x00, 0x06, 0x06, 0x00}},
         {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
         {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
+        {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
+        {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
+        {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
     };
 
-    /// Opaque black or white as one texel of `format`. Empty when unknown.
-    std::vector<uint8_t> texel(VkFormat format, bool white) {
-        std::vector<uint8_t> bytes;
-        const auto put = [&bytes](auto value) {
-            bytes.resize(sizeof(value));
-            std::memcpy(bytes.data(), &value, sizeof(value));
-        };
-        switch (format) {
-            case VK_FORMAT_R8G8B8A8_UNORM:
-            case VK_FORMAT_R8G8B8A8_SRGB:
-            case VK_FORMAT_B8G8R8A8_UNORM:
-            case VK_FORMAT_B8G8R8A8_SRGB:
-                put(white ? uint32_t{0xFFFFFFFF} : uint32_t{0xFF000000});
-                break;
-            case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-            case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
-                put(white ? uint32_t{0xFFFFFFFF} : uint32_t{0xC0000000});
-                break;
-            case VK_FORMAT_R16G16B16A16_SFLOAT:
-                // Half-float 1.0 is 0x3C00.
-                put(white ? uint64_t{0x3C003C003C003C00} : uint64_t{0x3C00000000000000});
-                break;
-            default:
-                break;
+    constexpr CompactGlyph kCompactGlyphs[] = {
+        {'A', {0x2, 0x5, 0x7, 0x5, 0x5}},
+        {'B', {0x6, 0x5, 0x6, 0x5, 0x6}},
+        {'C', {0x3, 0x4, 0x4, 0x4, 0x3}},
+        {'D', {0x6, 0x5, 0x5, 0x5, 0x6}},
+        {'E', {0x7, 0x4, 0x6, 0x4, 0x7}},
+        {'F', {0x7, 0x4, 0x6, 0x4, 0x4}},
+        {'G', {0x3, 0x4, 0x5, 0x5, 0x3}},
+        {'H', {0x5, 0x5, 0x7, 0x5, 0x5}},
+        {'I', {0x7, 0x2, 0x2, 0x2, 0x7}},
+        {'J', {0x1, 0x1, 0x1, 0x5, 0x2}},
+        {'K', {0x5, 0x5, 0x6, 0x5, 0x5}},
+        {'L', {0x4, 0x4, 0x4, 0x4, 0x7}},
+        {'M', {0x5, 0x7, 0x7, 0x5, 0x5}},
+        {'N', {0x5, 0x7, 0x5, 0x5, 0x5}},
+        {'O', {0x2, 0x5, 0x5, 0x5, 0x2}},
+        {'P', {0x6, 0x5, 0x6, 0x4, 0x4}},
+        {'Q', {0x2, 0x5, 0x5, 0x6, 0x3}},
+        {'R', {0x6, 0x5, 0x6, 0x5, 0x5}},
+        {'S', {0x3, 0x4, 0x2, 0x1, 0x6}},
+        {'T', {0x7, 0x2, 0x2, 0x2, 0x2}},
+        {'U', {0x5, 0x5, 0x5, 0x5, 0x7}},
+        {'V', {0x5, 0x5, 0x5, 0x5, 0x2}},
+        {'W', {0x5, 0x5, 0x7, 0x7, 0x5}},
+        {'X', {0x5, 0x5, 0x2, 0x5, 0x5}},
+        {'Y', {0x5, 0x5, 0x2, 0x2, 0x2}},
+        {'Z', {0x7, 0x1, 0x2, 0x4, 0x7}},
+        {'0', {0x7, 0x5, 0x5, 0x5, 0x7}},
+        {'1', {0x2, 0x6, 0x2, 0x2, 0x7}},
+        {'2', {0x7, 0x1, 0x7, 0x4, 0x7}},
+        {'3', {0x7, 0x1, 0x3, 0x1, 0x7}},
+        {'4', {0x5, 0x5, 0x7, 0x1, 0x1}},
+        {'5', {0x7, 0x4, 0x7, 0x1, 0x7}},
+        {'6', {0x7, 0x4, 0x7, 0x5, 0x7}},
+        {'7', {0x7, 0x1, 0x2, 0x2, 0x2}},
+        {'8', {0x7, 0x5, 0x7, 0x5, 0x7}},
+        {'9', {0x7, 0x5, 0x7, 0x1, 0x7}},
+        {'.', {0x0, 0x0, 0x0, 0x0, 0x2}},
+        {':', {0x0, 0x2, 0x0, 0x2, 0x0}},
+        {'+', {0x0, 0x2, 0x7, 0x2, 0x0}},
+        {'-', {0x0, 0x0, 0x7, 0x0, 0x0}},
+        {'=', {0x0, 0x7, 0x0, 0x7, 0x0}},
+        {'/', {0x1, 0x1, 0x2, 0x4, 0x4}},
+        {'(', {0x1, 0x2, 0x2, 0x2, 0x1}},
+        {')', {0x4, 0x2, 0x2, 0x2, 0x4}},
+        {'%', {0x5, 0x1, 0x2, 0x4, 0x5}},
+    };
+
+    std::string formatDouble(double value, const char* format) {
+        char buffer[64]{};
+        std::snprintf(buffer, sizeof(buffer), format, value);
+        return buffer;
+    }
+
+    std::string overlayStatus(const OverlayInfo& info, int detail) {
+        if (info.paused) {
+            if (detail == 0)
+                return "pause";
+            if (detail == 2)
+                return "paused / real frames only";
+            return "paused";
         }
-        return bytes;
+        if (info.generating) {
+            if (detail == 0)
+                return "run";
+            if (detail == 2)
+                return "generating";
+            return "running";
+        }
+        if (detail == 2)
+            return "idle above gate";
+        return "idle";
+    }
+
+    std::string buildOverlayText(
+        const OverlayInfo& info,
+        const openfg::config::OverlayOptions& options,
+        uint32_t real,
+        uint32_t generated
+    ) {
+        const int detail = options.detail == "compact" ? 0
+            : options.detail == "detailed" ? 2 : 1;
+        const uint32_t total = real + generated;
+        std::string text;
+        auto addLine = [&](const std::string& line) {
+            if (!text.empty())
+                text.push_back('\n');
+            text += line;
+        };
+        for (const auto& item : options.items) {
+            if (item == "fps") {
+                if (detail == 0)
+                    addLine("OpenFG " + std::to_string(total) + " fps");
+                else if (detail == 1)
+                    addLine(std::to_string(real) + " real + " +
+                        std::to_string(generated) + " gen = " +
+                        std::to_string(total));
+                else
+                    addLine("OpenFG  " + std::to_string(real) + " real + " +
+                        std::to_string(generated) + " gen = " +
+                        std::to_string(total) + " fps");
+            } else if (item == "real_fps") {
+                if (detail == 0)
+                    addLine(std::to_string(real));
+                else if (detail == 1)
+                    addLine("real " + std::to_string(real) + " fps");
+                else
+                    addLine("real/app " + std::to_string(real) + " fps");
+            } else if (item == "gen_fps") {
+                if (detail == 0)
+                    addLine(std::to_string(generated));
+                else if (detail == 1)
+                    addLine("gen " + std::to_string(generated) + " fps");
+                else
+                    addLine("generated " + std::to_string(generated) + " fps");
+            } else if (item == "frametime") {
+                const double ms = real > 0 ? 1000.0 / real : 0.0;
+                if (detail == 0)
+                    addLine(formatDouble(ms, "%.1f") + " ms");
+                else if (detail == 1)
+                    addLine("frame " + formatDouble(ms, "%.1f") + " ms");
+                else
+                    addLine("real frame " + formatDouble(ms, "%.1f") +
+                        " ms (" + std::to_string(real) + " fps)");
+            } else if (item == "mode") {
+                if (detail == 0) {
+                    addLine(std::to_string(info.multiplier) + "x");
+                } else if (detail == 1) {
+                    std::string line = std::to_string(info.multiplier) +
+                        "x " + info.generator;
+                    if (info.performanceMode)
+                        line += " perf";
+                    addLine(line);
+                } else {
+                    std::string line = std::to_string(info.multiplier) +
+                        "x " + info.generator;
+                    if (info.generator == "ffx" || info.generator == "flow")
+                        line += info.performanceMode
+                            ? " / performance" : " / quality";
+                    line += " / " + info.pacing;
+                    line += info.crossGpu ? " / cross-GPU" : " / same-GPU";
+                    if (info.videoSafe)
+                        line += " / video-safe";
+                    addLine(line);
+                }
+            } else if (item == "state") {
+                addLine(overlayStatus(info, detail));
+            } else if (item == "fill") {
+                const std::string value = info.fillFps > 0
+                    ? std::to_string(info.fillFps) : "off";
+                if (detail == 0)
+                    addLine(value);
+                else if (detail == 1)
+                    addLine("fill " + value);
+                else
+                    addLine("fill target " + value +
+                        (info.fillFps > 0 ? " fps" : ""));
+            } else if (item == "gate") {
+                const bool off = info.targetFps == 0 &&
+                    info.maxPresentedFps == 0;
+                const std::string below = info.targetFps > 0
+                    ? std::to_string(info.targetFps) : "auto";
+                const std::string cap = info.maxPresentedFps < 0 ? "auto"
+                    : info.maxPresentedFps == 0 ? "off"
+                    : std::to_string(info.maxPresentedFps);
+                if (off) {
+                    if (detail == 0)
+                        addLine("off");
+                    else if (detail == 1)
+                        addLine("gate off");
+                    else
+                        addLine("activation gate off");
+                } else if (detail == 0) {
+                    addLine("below " + below + " / cap " + cap);
+                } else if (detail == 1) {
+                    addLine("gate below " + below + " / cap " + cap);
+                } else {
+                    addLine("start below " +
+                        (info.targetFps > 0
+                            ? std::to_string(info.targetFps) + " fps"
+                            : std::string("auto")) +
+                        " / max presented " +
+                        (info.maxPresentedFps < 0
+                            ? std::string("auto")
+                            : info.maxPresentedFps == 0
+                                ? std::string("off")
+                                : std::to_string(info.maxPresentedFps) + " fps"));
+                }
+            } else if (item == "overhead") {
+                if (detail == 0)
+                    addLine(formatDouble(info.overheadMs, "%.2f") + " ms");
+                else if (detail == 1)
+                    addLine("overhead " + formatDouble(info.overheadMs, "%.2f") +
+                        " ms");
+                else
+                    addLine("layer overhead " +
+                        formatDouble(info.overheadMs, "%.2f") + " ms");
+            }
+        }
+        return text;
+    }
+
+    bool useCompactFont(const std::string& font) {
+        return font == "compact";
+    }
+
+    uint32_t glyphHeight(const std::string& font) {
+        return useCompactFont(font) ? kCompactHeight : kPixelHeight;
+    }
+
+    const PixelGlyph* findPixelGlyph(char character) {
+        for (const auto& glyph : kPixelGlyphs) {
+            if (glyph.character == character)
+                return &glyph;
+        }
+        return nullptr;
+    }
+
+    const CompactGlyph* findCompactGlyph(char character) {
+        const char upper = static_cast<char>(
+            std::toupper(static_cast<unsigned char>(character)));
+        for (const auto& glyph : kCompactGlyphs) {
+            if (glyph.character == upper)
+                return &glyph;
+        }
+        return nullptr;
     }
 
 } // namespace
 
-OverlayText drawOverlayText(const std::string& text, uint32_t scale) {
+OverlayText drawOverlayText(const std::string& text, uint32_t scale,
+                            const std::string& font) {
     scale = std::max(1u, scale);
+    const bool compact = useCompactFont(font);
+    const uint32_t glyphWidth = compact ? kCompactWidth : kPixelWidth;
+    const uint32_t glyphHeightValue = compact ? kCompactHeight : kPixelHeight;
     std::vector<std::string_view> lines;
     std::string_view view{text};
     size_t start = 0;
@@ -124,27 +340,40 @@ OverlayText drawOverlayText(const std::string& text, uint32_t scale) {
 
     OverlayText out;
     out.width = static_cast<uint32_t>(
-        ((columns * (kGlyphWidth + 1) - 1 + 2 * kPadding)) * scale);
+        ((columns * (glyphWidth + 1) - 1 + 2 * kPadding)) * scale);
     out.height = static_cast<uint32_t>(
-        ((lines.size() * kGlyphHeight + (lines.size() - 1) +
+        ((lines.size() * glyphHeightValue + (lines.size() - 1) +
           2 * kPadding)) * scale);
     out.ink.assign(static_cast<size_t>(out.width) * out.height, 0);
 
-    const uint32_t advance = (kGlyphWidth + 1) * scale;
-    const uint32_t lineStep = (kGlyphHeight + 1) * scale;
+    const uint32_t advance = (glyphWidth + 1) * scale;
+    const uint32_t lineStep = (glyphHeightValue + 1) * scale;
     const uint32_t leftPad = kPadding * scale;
     const uint32_t topPad = kPadding * scale;
 
     for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
         const auto line = lines[lineIndex];
         for (size_t i = 0; i < line.size(); i++) {
-            const auto glyph = std::find_if(std::begin(kGlyphs), std::end(kGlyphs),
-                [&](const Glyph& g) { return g.character == line[i]; });
-            if (glyph == std::end(kGlyphs))
+            if (line[i] == ' ')
                 continue;
-            for (uint32_t y = 0; y < kGlyphHeight * scale; y++) {
-                for (uint32_t x = 0; x < kGlyphWidth * scale; x++) {
-                    if (!((glyph->rows[y / scale] >> (kGlyphWidth - 1 - x / scale)) & 1))
+            std::array<uint8_t, 8> rows{};
+            if (compact) {
+                const auto* glyph = findCompactGlyph(line[i]);
+                if (!glyph)
+                    continue;
+                for (uint32_t row = 0; row < kCompactHeight; row++)
+                    rows[row] = glyph->rows[row];
+            } else {
+                const auto* glyph = findPixelGlyph(line[i]);
+                if (!glyph)
+                    continue;
+                for (uint32_t row = 0; row < kPixelHeight; row++)
+                    rows[row] = glyph->rows[row];
+            }
+            for (uint32_t y = 0; y < glyphHeightValue * scale; y++) {
+                const uint8_t bits = rows[y / scale];
+                for (uint32_t x = 0; x < glyphWidth * scale; x++) {
+                    if (!((bits >> (glyphWidth - 1 - x / scale)) & 1))
                         continue;
                     const uint32_t column = leftPad +
                         static_cast<uint32_t>(i) * advance + x;
@@ -164,12 +393,9 @@ void Overlay::frame(
     uint32_t generated,
     VkFormat format,
     VkExtent2D extent,
-    bool enabled,
-    bool paused,
-    unsigned multiplier,
-    unsigned fillFps,
-    const std::string& generator,
-    bool generating
+    const std::vector<VkImage>& images,
+    const OverlayInfo& info,
+    const openfg::config::OverlayOptions& options
 ) {
     const auto now = std::chrono::steady_clock::now();
     if (m_rateSince == std::chrono::steady_clock::time_point{}) {
@@ -192,79 +418,153 @@ void Overlay::frame(
         m_dirty = true;
     }
 
-    if (m_enabled != enabled) {
-        m_enabled = enabled;
+    if (m_enabled != info.enabled) {
+        m_enabled = info.enabled;
         m_dirty = true;
     }
-    if (!m_haveState || m_lastPaused != paused ||
-        m_lastGenerating != generating ||
-        m_lastMultiplier != multiplier || m_lastFillFps != fillFps ||
-        m_lastGenerator != generator || m_lastExtent.width != extent.width ||
-        m_lastExtent.height != extent.height) {
+    const bool infoChanged =
+        m_lastInfo.paused != info.paused ||
+        m_lastInfo.generating != info.generating ||
+        m_lastInfo.performanceMode != info.performanceMode ||
+        m_lastInfo.videoSafe != info.videoSafe ||
+        m_lastInfo.crossGpu != info.crossGpu ||
+        m_lastInfo.multiplier != info.multiplier ||
+        m_lastInfo.fillFps != info.fillFps ||
+        m_lastInfo.targetFps != info.targetFps ||
+        m_lastInfo.maxPresentedFps != info.maxPresentedFps ||
+        m_lastInfo.generator != info.generator ||
+        m_lastInfo.pacing != info.pacing;
+    m_lastInfo = info;
+    if (!m_haveState || infoChanged) {
         m_haveState = true;
-        m_lastPaused = paused;
-        m_lastGenerating = generating;
-        m_lastMultiplier = multiplier;
-        m_lastFillFps = fillFps;
-        m_lastGenerator = generator;
+        m_dirty = true;
+    }
+    if (!m_haveOptions || !(m_lastOptions == options)) {
+        m_lastOptions = options;
+        m_haveOptions = true;
+        m_dirty = true;
+    }
+    if (m_lastExtent.width != extent.width ||
+        m_lastExtent.height != extent.height) {
         m_lastExtent = extent;
         m_dirty = true;
     }
     if (!m_enabled || !m_dirty)
         return;
 
-    const std::string line1 = "OpenFG  " + std::to_string(m_lastReal) +
-        " real + " + std::to_string(m_lastGenerated) + " gen = " +
-        std::to_string(m_lastReal + m_lastGenerated);
-    std::string line2 = std::to_string(multiplier) + "x " + generator;
-    if (fillFps > 0)
-        line2 += "  fill " + std::to_string(fillFps);
-    line2 += "  ";
-    line2 += paused ? "paused" : (generating ? "running" : "idle");
-
-    const uint32_t scale = std::max(2u, extent.height / 360u);
-    auto text = drawOverlayText(line1 + "\n" + line2, scale);
-    m_margin = kGlyphHeight * scale;
-    const auto black = texel(format, false);
-    const auto white = texel(format, true);
-    const size_t size = text.ink.size() * black.size();
-    if (size > 0 && text.width + m_margin <= extent.width &&
-        text.height + m_margin <= extent.height && create(fns, size)) {
-        std::vector<uint8_t> pixels(size);
-        for (size_t i = 0; i < text.ink.size(); i++) {
-            const auto& from = text.ink[i] ? white : black;
-            std::memcpy(pixels.data() + i * from.size(), from.data(), from.size());
-        }
-        std::memcpy(m_pixels, pixels.data(), size);
-        m_text = std::move(text);
-        m_extent = extent;
+    const std::string text = buildOverlayText(
+        m_lastInfo, m_lastOptions, m_lastReal, m_lastGenerated);
+    if (text.empty()) {
+        m_text = {};
         m_dirty = false;
+        return;
     }
+    const uint32_t scale = options.size > 0
+        ? options.size
+        : std::max(2u, extent.height / 360u);
+    auto pixels = drawOverlayText(text, scale, options.font);
+    if (pixels.width == 0 || pixels.height == 0 ||
+        pixels.width > extent.width || pixels.height > extent.height) {
+        m_text = {};
+        m_dirty = false;
+        return;
+    }
+
+    const uint32_t autoMargin = glyphHeight(options.font) * scale;
+    uint32_t margin = options.margin > 0 ? options.margin : autoMargin;
+    const uint32_t maxMarginX = (extent.width - pixels.width) / 2;
+    const uint32_t maxMarginY = (extent.height - pixels.height) / 2;
+    const uint32_t marginX = std::min(margin, maxMarginX);
+    const uint32_t marginY = std::min(margin, maxMarginY);
+    const auto& position = options.position;
+    uint32_t x = marginX;
+    uint32_t y = marginY;
+    if (position.find("center") != std::string::npos) {
+        x = (extent.width - pixels.width) / 2;
+        if (position.find("middle") != std::string::npos)
+            y = (extent.height - pixels.height) / 2;
+        else if (position.find("bottom") != std::string::npos)
+            y = extent.height - pixels.height - marginY;
+    } else {
+        if (position.find("right") != std::string::npos)
+            x = extent.width - pixels.width - marginX;
+        if (position.find("middle") != std::string::npos)
+            y = (extent.height - pixels.height) / 2;
+        else if (position.find("bottom") != std::string::npos)
+            y = extent.height - pixels.height - marginY;
+    }
+    m_rect[0] = static_cast<float>(x);
+    m_rect[1] = static_cast<float>(y);
+    m_rect[2] = static_cast<float>(pixels.width);
+    m_rect[3] = static_cast<float>(pixels.height);
+    m_opacity = static_cast<float>(std::min(100u, options.opacity)) / 100.0f;
+
+    const size_t size = pixels.ink.size() * 4;
+    if (!createBuffer(fns, size)) {
+        m_text = {};
+        m_dirty = false;
+        return;
+    }
+    std::vector<uint8_t> bytes(size);
+    for (size_t i = 0; i < pixels.ink.size(); i++) {
+        const uint8_t value = pixels.ink[i] ? 255 : 0;
+        bytes[i * 4 + 0] = value;
+        bytes[i * 4 + 1] = value;
+        bytes[i * 4 + 2] = value;
+        bytes[i * 4 + 3] = 255;
+    }
+    std::memcpy(m_pixels, bytes.data(), size);
+    if (const auto flush = reinterpret_cast<PFN_vkFlushMappedMemoryRanges>(
+            fns.gdpa(fns.device, "vkFlushMappedMemoryRanges"))) {
+        VkMappedMemoryRange range{};
+        range.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+        range.memory = m_memory;
+        range.offset = 0;
+        range.size = VK_WHOLE_SIZE;
+        flush(fns.device, 1, &range);
+    }
+
+    if (!m_graphicsReady || m_graphicsFormat != format ||
+        m_graphicsExtent.width != extent.width ||
+        m_graphicsExtent.height != extent.height ||
+        m_graphicsImages != images) {
+        if (!createGraphics(fns, format, extent, images)) {
+            m_text = {};
+            m_dirty = false;
+            return;
+        }
+    }
+    m_text.width = pixels.width;
+    m_text.height = pixels.height;
+    m_text.ink.clear();
+    m_dirty = false;
 }
 
-bool Overlay::create(const LayerDeviceFns& fns, VkDeviceSize size) {
+bool Overlay::createBuffer(const LayerDeviceFns& fns, VkDeviceSize size) {
     if (m_size >= size)
         return true;
-    // A previously submitted command may still be reading the old buffer
-    // (especially on the overlay-only path, which has no generation fence).
     if (m_buffer && fns.deviceWaitIdle)
         fns.deviceWaitIdle(fns.device);
-    destroy(fns);
+    destroyBuffer(fns);
     const auto get = [&fns](const char* name) { return fns.gdpa(fns.device, name); };
-    const auto createBuffer = reinterpret_cast<PFN_vkCreateBuffer>(get("vkCreateBuffer"));
+    const auto createBufferFn = reinterpret_cast<PFN_vkCreateBuffer>(
+        get("vkCreateBuffer"));
     const auto requirementsOf = reinterpret_cast<PFN_vkGetBufferMemoryRequirements>(
         get("vkGetBufferMemoryRequirements"));
-    const auto bind = reinterpret_cast<PFN_vkBindBufferMemory>(get("vkBindBufferMemory"));
+    const auto bind = reinterpret_cast<PFN_vkBindBufferMemory>(
+        get("vkBindBufferMemory"));
     const auto map = reinterpret_cast<PFN_vkMapMemory>(get("vkMapMemory"));
-    m_copy = reinterpret_cast<PFN_vkCmdCopyBufferToImage>(get("vkCmdCopyBufferToImage"));
-    if (!createBuffer || !requirementsOf || !bind || !map || !m_copy)
+    const auto createView = reinterpret_cast<PFN_vkCreateBufferView>(
+        get("vkCreateBufferView"));
+    if (!createBufferFn || !requirementsOf || !bind || !map || !createView)
         return false;
 
     VkBufferCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     info.size = size;
-    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-    if (createBuffer(fns.device, &info, nullptr, &m_buffer) != VK_SUCCESS)
+    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+        VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
+    if (createBufferFn(fns.device, &info, nullptr, &m_buffer) != VK_SUCCESS)
         return false;
     VkMemoryRequirements requirements{};
     requirementsOf(fns.device, m_buffer, &requirements);
@@ -288,27 +588,56 @@ bool Overlay::create(const LayerDeviceFns& fns, VkDeviceSize size) {
         fns.allocateMemory(fns.device, &allocate, nullptr, &m_memory) != VK_SUCCESS ||
         bind(fns.device, m_buffer, m_memory, 0) != VK_SUCCESS ||
         map(fns.device, m_memory, 0, VK_WHOLE_SIZE, 0, &m_pixels) != VK_SUCCESS) {
-        destroy(fns);
+        destroyBuffer(fns);
+        return false;
+    }
+    VkBufferViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
+    viewInfo.buffer = m_buffer;
+    viewInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    viewInfo.offset = 0;
+    viewInfo.range = VK_WHOLE_SIZE;
+    if (createView(fns.device, &viewInfo, nullptr, &m_bufferView) != VK_SUCCESS) {
+        destroyBuffer(fns);
         return false;
     }
     m_size = size;
+    if (m_graphicsReady)
+        updateDescriptor(fns);
     return true;
 }
 
-void Overlay::record(VkCommandBuffer cmd, VkImage image) const {
-    VkBufferImageCopy region{};
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    // Bottom left, where it does not cover the middle of the scene.
-    region.imageOffset = {static_cast<int32_t>(m_margin),
-        static_cast<int32_t>(m_extent.height - m_margin - m_text.height), 0};
-    region.imageExtent = {m_text.width, m_text.height, 1};
-    m_copy(cmd, m_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+void Overlay::updateDescriptor(const LayerDeviceFns& fns) {
+    if (!m_descriptorSet || !m_bufferView)
+        return;
+    const auto update = reinterpret_cast<PFN_vkUpdateDescriptorSets>(
+        fns.gdpa(fns.device, "vkUpdateDescriptorSets"));
+    if (!update)
+        return;
+    VkWriteDescriptorSet write{};
+    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    write.dstSet = m_descriptorSet;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    write.pTexelBufferView = &m_bufferView;
+    update(fns.device, 1, &write, 0, nullptr);
 }
 
-void Overlay::destroy(const LayerDeviceFns& fns) {
+void Overlay::destroyBuffer(const LayerDeviceFns& fns) {
+    const auto get = [&fns](const char* name) { return fns.gdpa(fns.device, name); };
+    if (m_bufferView) {
+        const auto destroyView = reinterpret_cast<PFN_vkDestroyBufferView>(
+            get("vkDestroyBufferView"));
+        if (destroyView)
+            destroyView(fns.device, m_bufferView, nullptr);
+        m_bufferView = {};
+    }
     if (m_buffer) {
-        reinterpret_cast<PFN_vkDestroyBuffer>(
-            fns.gdpa(fns.device, "vkDestroyBuffer"))(fns.device, m_buffer, nullptr);
+        const auto destroyBufferFn = reinterpret_cast<PFN_vkDestroyBuffer>(
+            get("vkDestroyBuffer"));
+        if (destroyBufferFn)
+            destroyBufferFn(fns.device, m_buffer, nullptr);
     }
     // Also unmaps it.
     if (m_memory)
@@ -317,8 +646,467 @@ void Overlay::destroy(const LayerDeviceFns& fns) {
     m_memory = {};
     m_size = 0;
     m_pixels = nullptr;
+}
+
+bool Overlay::rebuildFramebuffers(const LayerDeviceFns& fns) {
+    const auto get = [&fns](const char* name) { return fns.gdpa(fns.device, name); };
+    const auto createImageView = reinterpret_cast<PFN_vkCreateImageView>(
+        get("vkCreateImageView"));
+    const auto destroyImageView = reinterpret_cast<PFN_vkDestroyImageView>(
+        get("vkDestroyImageView"));
+    const auto createFramebuffer = reinterpret_cast<PFN_vkCreateFramebuffer>(
+        get("vkCreateFramebuffer"));
+    const auto destroyFramebuffer = reinterpret_cast<PFN_vkDestroyFramebuffer>(
+        get("vkDestroyFramebuffer"));
+    if (!createImageView || !destroyImageView || !createFramebuffer ||
+        !destroyFramebuffer)
+        return false;
+    for (VkFramebuffer framebuffer : m_framebuffers) {
+        if (framebuffer)
+            destroyFramebuffer(fns.device, framebuffer, nullptr);
+    }
+    m_framebuffers.clear();
+    for (VkImageView view : m_imageViews) {
+        if (view)
+            destroyImageView(fns.device, view, nullptr);
+    }
+    m_imageViews.clear();
+    m_imageViews.resize(m_graphicsImages.size(), VkImageView{});
+    m_framebuffers.resize(m_graphicsImages.size(), VkFramebuffer{});
+    for (size_t i = 0; i < m_graphicsImages.size(); i++) {
+        VkImageViewCreateInfo viewInfo{};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = m_graphicsImages[i];
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = m_graphicsFormat;
+        viewInfo.subresourceRange = {
+            VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1
+        };
+        if (createImageView(fns.device, &viewInfo, nullptr,
+                &m_imageViews[i]) != VK_SUCCESS)
+            return false;
+        VkFramebufferCreateInfo framebufferInfo{};
+        framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        framebufferInfo.renderPass = m_renderPass;
+        framebufferInfo.attachmentCount = 1;
+        framebufferInfo.pAttachments = &m_imageViews[i];
+        framebufferInfo.width = m_graphicsExtent.width;
+        framebufferInfo.height = m_graphicsExtent.height;
+        framebufferInfo.layers = 1;
+        if (createFramebuffer(fns.device, &framebufferInfo, nullptr,
+                &m_framebuffers[i]) != VK_SUCCESS)
+            return false;
+    }
+    return true;
+}
+
+bool Overlay::createGraphics(const LayerDeviceFns& fns, VkFormat format,
+                             VkExtent2D extent,
+                             const std::vector<VkImage>& images) {
+    destroyGraphics(fns);
+    if (!fns.gdpa || images.empty())
+        return false;
+    const auto get = [&fns](const char* name) { return fns.gdpa(fns.device, name); };
+    const auto createShaderModule = reinterpret_cast<PFN_vkCreateShaderModule>(
+        get("vkCreateShaderModule"));
+    const auto destroyShaderModule = reinterpret_cast<PFN_vkDestroyShaderModule>(
+        get("vkDestroyShaderModule"));
+    const auto createDescriptorSetLayout =
+        reinterpret_cast<PFN_vkCreateDescriptorSetLayout>(
+            get("vkCreateDescriptorSetLayout"));
+    const auto destroyDescriptorSetLayout =
+        reinterpret_cast<PFN_vkDestroyDescriptorSetLayout>(
+            get("vkDestroyDescriptorSetLayout"));
+    const auto createPipelineLayout = reinterpret_cast<PFN_vkCreatePipelineLayout>(
+        get("vkCreatePipelineLayout"));
+    const auto destroyPipelineLayout = reinterpret_cast<PFN_vkDestroyPipelineLayout>(
+        get("vkDestroyPipelineLayout"));
+    const auto createGraphicsPipelines =
+        reinterpret_cast<PFN_vkCreateGraphicsPipelines>(
+            get("vkCreateGraphicsPipelines"));
+    const auto destroyPipeline = reinterpret_cast<PFN_vkDestroyPipeline>(
+        get("vkDestroyPipeline"));
+    const auto createRenderPass = reinterpret_cast<PFN_vkCreateRenderPass>(
+        get("vkCreateRenderPass"));
+    const auto destroyRenderPass = reinterpret_cast<PFN_vkDestroyRenderPass>(
+        get("vkDestroyRenderPass"));
+    const auto createDescriptorPool = reinterpret_cast<PFN_vkCreateDescriptorPool>(
+        get("vkCreateDescriptorPool"));
+    const auto destroyDescriptorPool = reinterpret_cast<PFN_vkDestroyDescriptorPool>(
+        get("vkDestroyDescriptorPool"));
+    const auto allocateDescriptorSets =
+        reinterpret_cast<PFN_vkAllocateDescriptorSets>(
+            get("vkAllocateDescriptorSets"));
+    const auto cmdBeginRenderPass = reinterpret_cast<PFN_vkCmdBeginRenderPass>(
+        get("vkCmdBeginRenderPass"));
+    const auto cmdEndRenderPass = reinterpret_cast<PFN_vkCmdEndRenderPass>(
+        get("vkCmdEndRenderPass"));
+    const auto cmdBindPipeline = reinterpret_cast<PFN_vkCmdBindPipeline>(
+        get("vkCmdBindPipeline"));
+    const auto cmdBindDescriptorSets = reinterpret_cast<PFN_vkCmdBindDescriptorSets>(
+        get("vkCmdBindDescriptorSets"));
+    const auto cmdPushConstants = reinterpret_cast<PFN_vkCmdPushConstants>(
+        get("vkCmdPushConstants"));
+    const auto cmdSetViewport = reinterpret_cast<PFN_vkCmdSetViewport>(
+        get("vkCmdSetViewport"));
+    const auto cmdSetScissor = reinterpret_cast<PFN_vkCmdSetScissor>(
+        get("vkCmdSetScissor"));
+    const auto cmdDraw = reinterpret_cast<PFN_vkCmdDraw>(get("vkCmdDraw"));
+    if (!createShaderModule || !destroyShaderModule ||
+        !createDescriptorSetLayout || !destroyDescriptorSetLayout ||
+        !createPipelineLayout || !destroyPipelineLayout ||
+        !createGraphicsPipelines || !destroyPipeline ||
+        !createRenderPass || !destroyRenderPass ||
+        !createDescriptorPool || !destroyDescriptorPool ||
+        !allocateDescriptorSets || !cmdBeginRenderPass ||
+        !cmdEndRenderPass || !cmdBindPipeline ||
+        !cmdBindDescriptorSets || !cmdPushConstants ||
+        !cmdSetViewport || !cmdSetScissor || !cmdDraw)
+        return false;
+
+    const auto vertShader = openfg::embeddedShader("overlay_vert");
+    const auto fragShader = openfg::embeddedShader("overlay_frag");
+    if (vertShader.empty() || fragShader.empty() || !m_bufferView)
+        return false;
+
+    VkShaderModule vertModule{};
+    VkShaderModule fragModule{};
+    auto destroyModules = [&] {
+        if (vertModule)
+            destroyShaderModule(fns.device, vertModule, nullptr);
+        if (fragModule)
+            destroyShaderModule(fns.device, fragModule, nullptr);
+        vertModule = {};
+        fragModule = {};
+    };
+    VkShaderModuleCreateInfo moduleInfo{};
+    moduleInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    moduleInfo.codeSize = vertShader.size() * sizeof(uint32_t);
+    moduleInfo.pCode = vertShader.data();
+    if (createShaderModule(fns.device, &moduleInfo, nullptr, &vertModule) !=
+        VK_SUCCESS)
+        return false;
+    moduleInfo.codeSize = fragShader.size() * sizeof(uint32_t);
+    moduleInfo.pCode = fragShader.data();
+    if (createShaderModule(fns.device, &moduleInfo, nullptr, &fragModule) !=
+        VK_SUCCESS) {
+        destroyModules();
+        return false;
+    }
+
+    VkDescriptorSetLayoutBinding binding{};
+    binding.binding = 0;
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo setInfo{};
+    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    setInfo.bindingCount = 1;
+    setInfo.pBindings = &binding;
+    if (createDescriptorSetLayout(fns.device, &setInfo, nullptr,
+            &m_setLayout) != VK_SUCCESS) {
+        destroyModules();
+        return false;
+    }
+    VkPushConstantRange pushRange{};
+    pushRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT |
+        VK_SHADER_STAGE_FRAGMENT_BIT;
+    pushRange.offset = 0;
+    pushRange.size = 32;
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &m_setLayout;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &pushRange;
+    if (createPipelineLayout(fns.device, &layoutInfo, nullptr,
+            &m_pipelineLayout) != VK_SUCCESS) {
+        destroyModules();
+        destroyGraphics(fns);
+        return false;
+    }
+
+    VkAttachmentDescription attachment{};
+    attachment.format = format;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference colorRef{};
+    colorRef.attachment = 0;
+    colorRef.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colorRef;
+    VkSubpassDependency dependency{};
+    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo renderPassInfo{};
+    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    renderPassInfo.attachmentCount = 1;
+    renderPassInfo.pAttachments = &attachment;
+    renderPassInfo.subpassCount = 1;
+    renderPassInfo.pSubpasses = &subpass;
+    renderPassInfo.dependencyCount = 1;
+    renderPassInfo.pDependencies = &dependency;
+    if (createRenderPass(fns.device, &renderPassInfo, nullptr,
+            &m_renderPass) != VK_SUCCESS) {
+        destroyModules();
+        destroyGraphics(fns);
+        return false;
+    }
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vertModule;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = fragModule;
+    stages[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    VkPipelineInputAssemblyStateCreateInfo assembly{};
+    assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{};
+    viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    viewport.viewportCount = 1;
+    viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{};
+    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{};
+    multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState blendAttachment{};
+    blendAttachment.blendEnable = VK_TRUE;
+    blendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
+    blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
+    blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT |
+        VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{};
+    blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    blend.attachmentCount = 1;
+    blend.pAttachments = &blendAttachment;
+    const VkDynamicState dynamicStates[2] = {
+        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR
+    };
+    VkPipelineDynamicStateCreateInfo dynamic{};
+    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic.dynamicStateCount = 2;
+    dynamic.pDynamicStates = dynamicStates;
+    VkGraphicsPipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    pipelineInfo.stageCount = 2;
+    pipelineInfo.pStages = stages;
+    pipelineInfo.pVertexInputState = &vertexInput;
+    pipelineInfo.pInputAssemblyState = &assembly;
+    pipelineInfo.pViewportState = &viewport;
+    pipelineInfo.pRasterizationState = &raster;
+    pipelineInfo.pMultisampleState = &multisample;
+    pipelineInfo.pColorBlendState = &blend;
+    pipelineInfo.pDynamicState = &dynamic;
+    pipelineInfo.layout = m_pipelineLayout;
+    pipelineInfo.renderPass = m_renderPass;
+    pipelineInfo.subpass = 0;
+    const VkResult pipelineResult = createGraphicsPipelines(
+        fns.device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_pipeline);
+    destroyModules();
+    if (pipelineResult != VK_SUCCESS) {
+        destroyGraphics(fns);
+        return false;
+    }
+
+    VkDescriptorPoolSize poolSize{};
+    poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    poolSize.descriptorCount = 1;
+    VkDescriptorPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    poolInfo.maxSets = 1;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &poolSize;
+    if (createDescriptorPool(fns.device, &poolInfo, nullptr,
+            &m_descriptorPool) != VK_SUCCESS) {
+        destroyGraphics(fns);
+        return false;
+    }
+    VkDescriptorSetAllocateInfo allocateSet{};
+    allocateSet.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocateSet.descriptorPool = m_descriptorPool;
+    allocateSet.descriptorSetCount = 1;
+    allocateSet.pSetLayouts = &m_setLayout;
+    if (allocateDescriptorSets(fns.device, &allocateSet,
+            &m_descriptorSet) != VK_SUCCESS) {
+        destroyGraphics(fns);
+        return false;
+    }
+
+    m_graphicsFormat = format;
+    m_graphicsExtent = extent;
+    m_graphicsImages = images;
+    m_cmdBeginRenderPass = cmdBeginRenderPass;
+    m_cmdEndRenderPass = cmdEndRenderPass;
+    m_cmdBindPipeline = cmdBindPipeline;
+    m_cmdBindDescriptorSets = cmdBindDescriptorSets;
+    m_cmdPushConstants = cmdPushConstants;
+    m_cmdSetViewport = cmdSetViewport;
+    m_cmdSetScissor = cmdSetScissor;
+    m_cmdDraw = cmdDraw;
+    if (!rebuildFramebuffers(fns)) {
+        destroyGraphics(fns);
+        return false;
+    }
+    m_graphicsReady = true;
+    updateDescriptor(fns);
+    return true;
+}
+
+void Overlay::destroyGraphics(const LayerDeviceFns& fns) {
+    if (!fns.gdpa)
+        return;
+    if (fns.deviceWaitIdle)
+        fns.deviceWaitIdle(fns.device);
+    const auto get = [&fns](const char* name) { return fns.gdpa(fns.device, name); };
+    const auto destroyFramebuffer = reinterpret_cast<PFN_vkDestroyFramebuffer>(
+        get("vkDestroyFramebuffer"));
+    const auto destroyImageView = reinterpret_cast<PFN_vkDestroyImageView>(
+        get("vkDestroyImageView"));
+    if (destroyFramebuffer) {
+        for (VkFramebuffer framebuffer : m_framebuffers) {
+            if (framebuffer)
+                destroyFramebuffer(fns.device, framebuffer, nullptr);
+        }
+    }
+    if (destroyImageView) {
+        for (VkImageView view : m_imageViews) {
+            if (view)
+                destroyImageView(fns.device, view, nullptr);
+        }
+    }
+    m_framebuffers.clear();
+    m_imageViews.clear();
+    const auto destroyPipeline = reinterpret_cast<PFN_vkDestroyPipeline>(
+        get("vkDestroyPipeline"));
+    if (destroyPipeline && m_pipeline)
+        destroyPipeline(fns.device, m_pipeline, nullptr);
+    const auto destroyPipelineLayout = reinterpret_cast<PFN_vkDestroyPipelineLayout>(
+        get("vkDestroyPipelineLayout"));
+    if (destroyPipelineLayout && m_pipelineLayout)
+        destroyPipelineLayout(fns.device, m_pipelineLayout, nullptr);
+    const auto destroyDescriptorPool =
+        reinterpret_cast<PFN_vkDestroyDescriptorPool>(
+            get("vkDestroyDescriptorPool"));
+    if (destroyDescriptorPool && m_descriptorPool)
+        destroyDescriptorPool(fns.device, m_descriptorPool, nullptr);
+    const auto destroySetLayout = reinterpret_cast<PFN_vkDestroyDescriptorSetLayout>(
+        get("vkDestroyDescriptorSetLayout"));
+    if (destroySetLayout && m_setLayout)
+        destroySetLayout(fns.device, m_setLayout, nullptr);
+    const auto destroyRenderPass = reinterpret_cast<PFN_vkDestroyRenderPass>(
+        get("vkDestroyRenderPass"));
+    if (destroyRenderPass && m_renderPass)
+        destroyRenderPass(fns.device, m_renderPass, nullptr);
+    m_renderPass = {};
+    m_setLayout = {};
+    m_pipelineLayout = {};
+    m_pipeline = {};
+    m_descriptorPool = {};
+    m_descriptorSet = {};
+    m_graphicsFormat = VK_FORMAT_UNDEFINED;
+    m_graphicsExtent = {};
+    m_graphicsImages.clear();
+    m_graphicsReady = false;
+    m_cmdBeginRenderPass = nullptr;
+    m_cmdEndRenderPass = nullptr;
+    m_cmdBindPipeline = nullptr;
+    m_cmdBindDescriptorSets = nullptr;
+    m_cmdPushConstants = nullptr;
+    m_cmdSetViewport = nullptr;
+    m_cmdSetScissor = nullptr;
+    m_cmdDraw = nullptr;
+}
+
+bool Overlay::record(const LayerDeviceFns& fns, VkCommandBuffer cmd,
+                     VkImage image) const {
+    if (!m_graphicsReady || !visible())
+        return false;
+    size_t index = m_graphicsImages.size();
+    for (size_t i = 0; i < m_graphicsImages.size(); i++) {
+        if (m_graphicsImages[i] == image) {
+            index = i;
+            break;
+        }
+    }
+    if (index >= m_framebuffers.size() || !m_framebuffers[index])
+        return false;
+    if (!m_cmdBeginRenderPass || !m_cmdEndRenderPass || !m_cmdBindPipeline ||
+        !m_cmdBindDescriptorSets || !m_cmdPushConstants ||
+        !m_cmdSetViewport || !m_cmdSetScissor || !m_cmdDraw)
+        return false;
+
+    VkViewport viewport{};
+    viewport.width = static_cast<float>(m_graphicsExtent.width);
+    viewport.height = static_cast<float>(m_graphicsExtent.height);
+    viewport.minDepth = 0.0f;
+    viewport.maxDepth = 1.0f;
+    if (fns.cmdPipelineBarrier) {
+        VkMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        fns.cmdPipelineBarrier(cmd,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 1, &barrier, 0, nullptr, 0, nullptr);
+    }
+    m_cmdSetViewport(cmd, 0, 1, &viewport);
+    VkRect2D scissor{{0, 0}, m_graphicsExtent};
+    m_cmdSetScissor(cmd, 0, 1, &scissor);
+    VkRenderPassBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    begin.renderPass = m_renderPass;
+    begin.framebuffer = m_framebuffers[index];
+    begin.renderArea = scissor;
+    m_cmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+    m_cmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeline);
+    m_cmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+        m_pipelineLayout, 0, 1, &m_descriptorSet, 0, nullptr);
+    const float push[8] = {
+        m_rect[0], m_rect[1], m_rect[2], m_rect[3],
+        static_cast<float>(m_graphicsExtent.width),
+        static_cast<float>(m_graphicsExtent.height),
+        m_opacity, 0.0f
+    };
+    m_cmdPushConstants(cmd, m_pipelineLayout,
+        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+        0, sizeof(push), push);
+    m_cmdDraw(cmd, 6, 1, 0, 0);
+    m_cmdEndRenderPass(cmd);
+    return true;
+}
+
+void Overlay::destroy(const LayerDeviceFns& fns) {
+    if (fns.deviceWaitIdle)
+        fns.deviceWaitIdle(fns.device);
+    destroyGraphics(fns);
+    destroyBuffer(fns);
     m_text = {};
-    m_extent = {};
     // Keep the rate counters across a swapchain-state reset, but force the
     // text to be rebuilt with fresh resources on the next frame.
     m_dirty = true;

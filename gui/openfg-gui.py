@@ -29,10 +29,36 @@ from openfg_shared import (
     send_gui_command,
     status_is_stale,
     toggle_osd,
+    update_control,
 )
 
 APP_NAME = "OpenFG Control"
 VERSION = "0.1.0-preview1"
+
+OVERLAY_ITEMS = (
+    ("fps", "FPS summary",
+     "Real + generated + total presented FPS, or one line per detail level"),
+    ("real_fps", "Real FPS", "Application/real frame rate"),
+    ("gen_fps", "Generated FPS", "Inserted/interpolated frame rate"),
+    ("frametime", "Frame time", "Real frame interval in milliseconds"),
+    ("mode", "Mode", "Multiplier, generator, quality, pacing and video-safe"),
+    ("state", "State", "Generating, running/idle or paused"),
+    ("fill", "Fill target", "Fill target FPS (or off)"),
+    ("gate", "Activation gate", "Start-below and max-presented gate values"),
+    ("overhead", "Layer overhead", "Layer present-path overhead in ms"),
+)
+
+OVERLAY_POSITIONS = (
+    ("top-left", "Top left"),
+    ("top-center", "Top center"),
+    ("top-right", "Top right"),
+    ("middle-left", "Middle left"),
+    ("middle-center", "Center"),
+    ("middle-right", "Middle right"),
+    ("bottom-left", "Bottom left"),
+    ("bottom-center", "Bottom center"),
+    ("bottom-right", "Bottom right"),
+)
 
 APP_STYLE = """
 QWidget {
@@ -340,6 +366,13 @@ def load_config(path: Path | None = None) -> dict:
         "multiplier": 2,
         "fill_fps": 0,
         "overlay": False,
+        "overlay_position": "bottom-left",
+        "overlay_margin": 0,
+        "overlay_opacity": 90,
+        "overlay_size": 0,
+        "overlay_font": "pixel",
+        "overlay_detail": "normal",
+        "overlay_items": ["fps", "mode", "state"],
         "extra_swapchain_images": "auto",
         "target_fps": 0,
         "max_presented_fps": 0,
@@ -387,6 +420,27 @@ def load_config(path: Path | None = None) -> dict:
         config["present_timing"] = bool(
             section.get("present_timing", config["present_timing"]))
         config["debug"] = bool(section.get("debug", config["debug"]))
+    overlay = data.get("overlay", {})
+    if isinstance(overlay, dict):
+        if "position" in overlay:
+            config["overlay_position"] = str(overlay["position"])
+        if "font" in overlay:
+            config["overlay_font"] = str(overlay["font"])
+        if "detail" in overlay:
+            config["overlay_detail"] = str(overlay["detail"])
+        for key in ("margin", "opacity", "size"):
+            try:
+                config["overlay_" + key] = int(overlay.get(
+                    key, config["overlay_" + key]))
+            except (TypeError, ValueError):
+                pass
+        if "items" in overlay:
+            items = overlay.get("items", [])
+            if isinstance(items, str):
+                items = [items]
+            if isinstance(items, list):
+                config["overlay_items"] = [
+                    str(v) for v in items if str(v).strip()]
     video = data.get("video", {})
     if isinstance(video, dict):
         values = video.get("processes", [])
@@ -439,6 +493,15 @@ pacing = {quote(config['pacing'])}
 extra_swapchain_images = {quote(config['extra_swapchain_images'])}
 present_timing = {'true' if config['present_timing'] else 'false'}
 debug = {'true' if config['debug'] else 'false'}
+
+[overlay]
+position = {quote(config['overlay_position'])}
+margin = {config['overlay_margin']}
+opacity = {config['overlay_opacity']}
+size = {config['overlay_size']}
+font = {quote(config['overlay_font'])}
+detail = {quote(config['overlay_detail'])}
+items = {array(config['overlay_items'])}
 
 [video]
 processes = {array(config['video_processes'])}
@@ -512,6 +575,13 @@ class ProfileDialog(QtWidgets.QDialog):
         else:
             config = dict(base_config)
         self.base_config = dict(base_config)
+        self.overlay_values = {
+            key: config.get(key, base_config.get(key))
+            for key in (
+                "overlay_position", "overlay_margin", "overlay_opacity",
+                "overlay_size", "overlay_font", "overlay_detail",
+                "overlay_items")
+        }
         self.deleted = False
 
         self.setWindowTitle(f"Profile — {self.process}")
@@ -747,6 +817,7 @@ class ProfileDialog(QtWidgets.QDialog):
 
     def _collect(self) -> dict:
         config = dict(self.base_config)
+        config.update(self.overlay_values)
         config["enabled"] = self.auto_enabled.isChecked()
         config["multiplier"] = int(self.multiplier.currentData())
         config["fill_fps"] = int(self.fill_fps.value())
@@ -1119,20 +1190,134 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         form.addRow("Extra swapchain images:", self.swapchain_images)
 
-        self.overlay = QtWidgets.QCheckBox(
-            "Show FPS overlay (real and generated frames per second)")
-        self.overlay.setChecked(self.config["overlay"])
-        self.overlay.setToolTip(
-            "Show the diagnostic overlay in the game. It can also be toggled "
-            "live from the OSD, tray or global hotkey without restarting."
-        )
-        form.addRow("", self.overlay)
-
         settings_layout.addLayout(form)
         settings_layout.addWidget(hint(
             "FFX falls back to OpenFG flow when the GPU lacks its requirements."))
 
         root.addWidget(settings)
+
+        # In-game overlay customization
+        overlay_group = QtWidgets.QGroupBox("In-game overlay")
+        overlay_layout = QtWidgets.QVBoxLayout(overlay_group)
+        overlay_layout.setSpacing(8)
+        self.overlay = QtWidgets.QCheckBox(
+            "Show the in-game FPS overlay bar")
+        self.overlay.setChecked(self.config["overlay"])
+        self.overlay.setStyleSheet("font-weight:600;")
+        self.overlay.setToolTip(
+            "Show the customizable overlay in the game. It can also be "
+            "toggled live from the OSD, tray or global hotkey; layout "
+            "changes apply when the game starts.")
+        overlay_layout.addWidget(self.overlay)
+
+        overlay_form = QtWidgets.QFormLayout()
+        overlay_form.setFieldGrowthPolicy(
+            QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        overlay_form.setVerticalSpacing(8)
+
+        self.overlay_position = QtWidgets.QComboBox()
+        for value, label in OVERLAY_POSITIONS:
+            self.overlay_position.addItem(label, value)
+        index = self.overlay_position.findData(self.config["overlay_position"])
+        self.overlay_position.setCurrentIndex(index if index >= 0 else 0)
+        self.overlay_position.setToolTip(
+            "Anchor corner/edge of the overlay; the margin controls the "
+            "distance from the chosen edges.")
+        overlay_form.addRow("Position:", self.overlay_position)
+
+        overlay_size_row = QtWidgets.QHBoxLayout()
+        self.overlay_size = QtWidgets.QComboBox()
+        self.overlay_size.addItem("Auto (frame height)", 0)
+        for value in (1, 2, 3, 4):
+            self.overlay_size.addItem(f"{value}x", value)
+        index = self.overlay_size.findData(self.config["overlay_size"])
+        self.overlay_size.setCurrentIndex(index if index >= 0 else 0)
+        self.overlay_size.setToolTip(
+            "Bitmap pixel scale. Auto keeps the old frame-height-based size.")
+        overlay_size_row.addWidget(self.overlay_size, 1)
+
+        self.overlay_margin = QtWidgets.QSpinBox()
+        self.overlay_margin.setRange(0, 512)
+        self.overlay_margin.setSpecialValueText("Auto")
+        self.overlay_margin.setSuffix(" px")
+        self.overlay_margin.setValue(self.config["overlay_margin"])
+        self.overlay_margin.setToolTip(
+            "Margin from the chosen edges. Auto scales with the text size.")
+        overlay_size_row.addWidget(self.overlay_margin, 1)
+        overlay_form.addRow("Size / margin:", overlay_size_row)
+
+        self.overlay_opacity = QtWidgets.QSpinBox()
+        self.overlay_opacity.setRange(0, 100)
+        self.overlay_opacity.setSingleStep(5)
+        self.overlay_opacity.setSuffix(" %")
+        self.overlay_opacity.setValue(self.config["overlay_opacity"])
+        self.overlay_opacity.setToolTip(
+            "Whole overlay opacity (background and text), from transparent "
+            "to fully opaque.")
+        overlay_form.addRow("Opacity:", self.overlay_opacity)
+
+        self.overlay_font = QtWidgets.QComboBox()
+        self.overlay_font.addItem("Pixel 5x7", "pixel")
+        self.overlay_font.addItem("Compact 3x5 (uppercase)", "compact")
+        index = self.overlay_font.findData(self.config["overlay_font"])
+        self.overlay_font.setCurrentIndex(index if index >= 0 else 0)
+        self.overlay_font.setToolTip(
+            "Built-in bitmap font used to draw the overlay.")
+        overlay_form.addRow("Font:", self.overlay_font)
+
+        self.overlay_detail = QtWidgets.QComboBox()
+        self.overlay_detail.addItem("Compact", "compact")
+        self.overlay_detail.addItem("Normal", "normal")
+        self.overlay_detail.addItem("Detailed", "detailed")
+        index = self.overlay_detail.findData(self.config["overlay_detail"])
+        self.overlay_detail.setCurrentIndex(index if index >= 0 else 1)
+        self.overlay_detail.setToolTip(
+            "How much text each selected item prints.")
+        overlay_form.addRow("Detail:", self.overlay_detail)
+        overlay_layout.addLayout(overlay_form)
+
+        overlay_layout.addWidget(hint(
+            "Pick the items to display (one line per item, in the order "
+            "below). Rivatuner-style: fewer items make a smaller bar."))
+        items_grid = QtWidgets.QGridLayout()
+        items_grid.setHorizontalSpacing(14)
+        items_grid.setVerticalSpacing(4)
+        selected_items = set(self.config.get("overlay_items", []))
+        self.overlay_item_checks = {}
+        for index, (item_id, label, tooltip) in enumerate(OVERLAY_ITEMS):
+            check = QtWidgets.QCheckBox(label)
+            check.setChecked(item_id in selected_items)
+            check.setToolTip(tooltip)
+            items_grid.addWidget(check, index // 3, index % 3)
+            self.overlay_item_checks[item_id] = check
+        overlay_layout.addLayout(items_grid)
+        self.overlay_preview = hint("")
+        overlay_layout.addWidget(self.overlay_preview)
+        overlay_actions = QtWidgets.QHBoxLayout()
+        self.apply_overlay_button = QtWidgets.QPushButton(
+            "Apply layout to active game")
+        self.apply_overlay_button.setToolTip(
+            "Write these overlay settings to the active game's live control "
+            "file so position, opacity, size, font, detail, items and the "
+            "overlay toggle update without restarting it. Save also keeps "
+            "them in conf.toml for future launches.")
+        self.apply_overlay_button.clicked.connect(self.apply_overlay_live)
+        overlay_actions.addWidget(self.apply_overlay_button)
+        overlay_actions.addStretch(1)
+        overlay_layout.addLayout(overlay_actions)
+        root.addWidget(overlay_group)
+
+        for combo in (self.overlay_position, self.overlay_font,
+                      self.overlay_detail):
+            combo.currentIndexChanged.connect(self._update_overlay_preview)
+        self.overlay_size.currentIndexChanged.connect(
+            self._update_overlay_preview)
+        self.overlay_margin.valueChanged.connect(self._update_overlay_preview)
+        self.overlay_opacity.valueChanged.connect(
+            self._update_overlay_preview)
+        for check in self.overlay_item_checks.values():
+            check.toggled.connect(self._update_overlay_preview)
+        self._update_overlay_preview()
 
         # Activation gate
         gate = QtWidgets.QGroupBox("Activation gate")
@@ -2065,6 +2250,16 @@ class MainWindow(QtWidgets.QMainWindow):
             "multiplier": int(self.multiplier.currentData()),
             "fill_fps": int(self.fill_fps.value()),
             "overlay": self.overlay.isChecked(),
+            "overlay_position": self.overlay_position.currentData(),
+            "overlay_margin": int(self.overlay_margin.value()),
+            "overlay_opacity": int(self.overlay_opacity.value()),
+            "overlay_size": int(self.overlay_size.currentData()),
+            "overlay_font": self.overlay_font.currentData(),
+            "overlay_detail": self.overlay_detail.currentData(),
+            "overlay_items": [
+                item_id for item_id, _label, _tip in OVERLAY_ITEMS
+                if self.overlay_item_checks[item_id].isChecked()
+            ],
             "extra_swapchain_images": self.swapchain_images.currentData(),
             "target_fps": (int(self.target_fps.value())
                            if self.gate_enabled.isChecked() else 0),
@@ -2096,6 +2291,9 @@ class MainWindow(QtWidgets.QMainWindow):
         return sequence.toString(portable)
 
     def _validate_widgets(self, config: dict) -> bool:
+        if not config["overlay_items"]:
+            self._set_status("Select at least one overlay item.", True)
+            return False
         if config["cross_gpu"] and config["gpu"] == "auto":
             self._set_status("Cross-GPU needs an explicit frame-generation GPU.", True)
             return False
@@ -2106,6 +2304,63 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_status("Video target FPS must be 0 (always) or at least 20.", True)
             return False
         return True
+
+    def _update_overlay_preview(self) -> None:
+        if not hasattr(self, "overlay_preview"):
+            return
+        selected = [
+            label for item_id, label, _tip in OVERLAY_ITEMS
+            if self.overlay_item_checks[item_id].isChecked()
+        ]
+        opacity = self.overlay_opacity.value()
+        size = self.overlay_size.currentText()
+        font = self.overlay_font.currentText()
+        detail = self.overlay_detail.currentText()
+        if not selected:
+            text = "No overlay items selected; choose at least one."
+        else:
+            text = (
+                f"{self.overlay_position.currentText()} · {size} · "
+                f"opacity {opacity}% · {font} · detail {detail.lower()}\n"
+                f"Lines ({len(selected)}): {', '.join(selected)}")
+        self.overlay_preview.setText(text)
+
+    def apply_overlay_live(self) -> None:
+        status = read_status()
+        if not status or status_is_stale(status):
+            self._set_status("No active game to update the overlay layout.", True)
+            return
+        try:
+            pid = int(status.get("pid", 0))
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0:
+            self._set_status("No active game to update the overlay layout.", True)
+            return
+        items = [
+            item_id for item_id, _label, _tip in OVERLAY_ITEMS
+            if self.overlay_item_checks[item_id].isChecked()
+        ]
+        if not items:
+            self._set_status("Select at least one overlay item.", True)
+            return
+        updates = {
+            "overlay": self.overlay.isChecked(),
+            "overlay_position": self.overlay_position.currentData(),
+            "overlay_margin": int(self.overlay_margin.value()),
+            "overlay_opacity": int(self.overlay_opacity.value()),
+            "overlay_size": int(self.overlay_size.currentData()),
+            "overlay_font": self.overlay_font.currentData(),
+            "overlay_detail": self.overlay_detail.currentData(),
+            "overlay_items": items,
+        }
+        if not update_control(pid, updates):
+            self._set_status(
+                f"Cannot write {short_path(openfg_games.control_path())}.", True)
+            return
+        self._set_status(
+            f"Applied overlay layout live to pid {pid}. Press Save to keep "
+            "it for future launches.")
 
     def _set_status(self, text: str, error: bool = False) -> None:
         color = "#e06c75" if error else "#7ec699"
@@ -2241,7 +2496,9 @@ Other launchers: prefix the variables to the command; %command% is Steam's
 placeholder, so replace it with the game command.
 
 Application filter was removed; saved games, profiles and video players are
-config-file managed. Video profile defaults are config-file only.
+config-file managed. Video profile defaults are config-file only. Overlay
+layout (position, size, margin, opacity, font, detail and items) is in the
+In-game overlay section.
 To bypass the layer entirely for one run, use DISABLE_OPENFG=1.
 If display detection fails, add OPENFG_REFRESH=165.
 """
@@ -2363,6 +2620,21 @@ If display detection fails, add OPENFG_REFRESH=165.
             max(0, self.multiplier.findData(self.config["multiplier"])))
         self.fill_fps.setValue(self.config["fill_fps"])
         self.overlay.setChecked(self.config["overlay"])
+        self.overlay_position.setCurrentIndex(max(
+            0, self.overlay_position.findData(
+                self.config["overlay_position"])))
+        self.overlay_margin.setValue(self.config["overlay_margin"])
+        self.overlay_opacity.setValue(self.config["overlay_opacity"])
+        self.overlay_size.setCurrentIndex(max(
+            0, self.overlay_size.findData(self.config["overlay_size"])))
+        self.overlay_font.setCurrentIndex(max(
+            0, self.overlay_font.findData(self.config["overlay_font"])))
+        self.overlay_detail.setCurrentIndex(max(
+            0, self.overlay_detail.findData(self.config["overlay_detail"])))
+        selected_items = set(self.config["overlay_items"])
+        for item_id, check in self.overlay_item_checks.items():
+            check.setChecked(item_id in selected_items)
+        self._update_overlay_preview()
         self.swapchain_images.setCurrentIndex(max(
             0, self.swapchain_images.findData(
                 self.config["extra_swapchain_images"])))

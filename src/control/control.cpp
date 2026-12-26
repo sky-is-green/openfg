@@ -63,11 +63,41 @@ namespace {
         return false;
     }
 
+    std::string unquote(const std::string& value) {
+        if (value.size() >= 2 &&
+            ((value.front() == '"' && value.back() == '"') ||
+             (value.front() == '\'' && value.back() == '\'')))
+            return value.substr(1, value.size() - 2);
+        return value;
+    }
+
+    bool parseItems(const std::string& valueText,
+                    std::vector<std::string>& items) {
+        static const std::vector<std::string> allowed{
+            "fps", "real_fps", "gen_fps", "frametime", "mode", "state",
+            "fill", "gate", "overhead"
+        };
+        items.clear();
+        std::istringstream stream(unquote(valueText));
+        std::string item;
+        while (std::getline(stream, item, ',')) {
+            item = trim(item);
+            if (item.empty())
+                return false;
+            if (std::find(allowed.begin(), allowed.end(), item) == allowed.end())
+                return false;
+            items.push_back(item);
+        }
+        return !items.empty();
+    }
+
 }
 
 bool State::empty() const {
     return pid == 0 && !attached && !overlay && !paused && !multiplier &&
-        !fillFps && !targetFps && !maxPresentedFps;
+        !fillFps && !targetFps && !maxPresentedFps &&
+        !overlayPosition && !overlayMargin && !overlayOpacity &&
+        !overlaySize && !overlayFont && !overlayDetail && !overlayItems;
 }
 
 std::filesystem::path defaultPath() {
@@ -151,6 +181,51 @@ bool parse(const std::string& text, State& state, std::string& error) {
                 return fail(error, "line " + std::to_string(lineNumber) +
                     ": max_presented_fps must be -1, 0 or between 20 and 1000");
             parsed.maxPresentedFps = static_cast<int>(value);
+        } else if (key == "overlay_position") {
+            const std::string value = unquote(valueText);
+            static const std::vector<std::string> allowed{
+                "top-left", "top-center", "top-right",
+                "middle-left", "middle-center", "middle-right",
+                "bottom-left", "bottom-center", "bottom-right"
+            };
+            if (std::find(allowed.begin(), allowed.end(), value) == allowed.end())
+                return fail(error, "line " + std::to_string(lineNumber) +
+                    ": invalid overlay_position");
+            parsed.overlayPosition = value;
+        } else if (key == "overlay_margin" ||
+                   key == "overlay_opacity" ||
+                   key == "overlay_size") {
+            long long value{};
+            const long long max = key == "overlay_margin" ? 512
+                : key == "overlay_opacity" ? 100 : 4;
+            if (!parseInteger(valueText, value) || value < 0 || value > max)
+                return fail(error, "line " + std::to_string(lineNumber) +
+                    ": " + key + " is out of range");
+            if (key == "overlay_margin")
+                parsed.overlayMargin = static_cast<unsigned>(value);
+            else if (key == "overlay_opacity")
+                parsed.overlayOpacity = static_cast<unsigned>(value);
+            else
+                parsed.overlaySize = static_cast<unsigned>(value);
+        } else if (key == "overlay_font") {
+            const std::string value = unquote(valueText);
+            if (value != "pixel" && value != "compact")
+                return fail(error, "line " + std::to_string(lineNumber) +
+                    ": overlay_font must be pixel or compact");
+            parsed.overlayFont = value;
+        } else if (key == "overlay_detail") {
+            const std::string value = unquote(valueText);
+            if (value != "compact" && value != "normal" &&
+                value != "detailed")
+                return fail(error, "line " + std::to_string(lineNumber) +
+                    ": overlay_detail must be compact, normal or detailed");
+            parsed.overlayDetail = value;
+        } else if (key == "overlay_items") {
+            std::vector<std::string> items;
+            if (!parseItems(valueText, items))
+                return fail(error, "line " + std::to_string(lineNumber) +
+                    ": invalid overlay_items list");
+            parsed.overlayItems = std::move(items);
         }
         // Unknown keys are ignored for forward compatibility.
     }
@@ -178,6 +253,27 @@ std::string serialize(const State& state) {
         line("target_fps", std::to_string(*state.targetFps));
     if (state.maxPresentedFps)
         line("max_presented_fps", std::to_string(*state.maxPresentedFps));
+    if (state.overlayPosition)
+        line("overlay_position", *state.overlayPosition);
+    if (state.overlayMargin)
+        line("overlay_margin", std::to_string(*state.overlayMargin));
+    if (state.overlayOpacity)
+        line("overlay_opacity", std::to_string(*state.overlayOpacity));
+    if (state.overlaySize)
+        line("overlay_size", std::to_string(*state.overlaySize));
+    if (state.overlayFont)
+        line("overlay_font", *state.overlayFont);
+    if (state.overlayDetail)
+        line("overlay_detail", *state.overlayDetail);
+    if (state.overlayItems) {
+        std::string joined;
+        for (size_t i = 0; i < state.overlayItems->size(); i++) {
+            if (i)
+                joined += ",";
+            joined += (*state.overlayItems)[i];
+        }
+        line("overlay_items", joined);
+    }
     return result;
 }
 

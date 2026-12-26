@@ -41,6 +41,25 @@ CONTROL_KEYS = (
     "fill_fps",
     "target_fps",
     "max_presented_fps",
+    "overlay_position",
+    "overlay_margin",
+    "overlay_opacity",
+    "overlay_size",
+    "overlay_font",
+    "overlay_detail",
+    "overlay_items",
+)
+
+OVERLAY_POSITIONS = (
+    "top-left", "top-center", "top-right",
+    "middle-left", "middle-center", "middle-right",
+    "bottom-left", "bottom-center", "bottom-right",
+)
+OVERLAY_FONTS = ("pixel", "compact")
+OVERLAY_DETAILS = ("compact", "normal", "detailed")
+OVERLAY_ITEMS = (
+    "fps", "real_fps", "gen_fps", "frametime", "mode", "state",
+    "fill", "gate", "overhead",
 )
 
 
@@ -176,6 +195,29 @@ def read_control(path: Path | None = None) -> dict:
                 state[key] = int(value)
             except ValueError:
                 return {}
+        elif key in ("overlay_position", "overlay_font", "overlay_detail"):
+            value = value.strip().strip("\"'")
+            if not value or "\n" in value or "\r" in value:
+                return {}
+            state[key] = value
+        elif key in ("overlay_margin", "overlay_opacity", "overlay_size"):
+            try:
+                parsed = int(value)
+            except ValueError:
+                return {}
+            if key == "overlay_opacity" and not (0 <= parsed <= 100):
+                return {}
+            if key == "overlay_size" and not (0 <= parsed <= 4):
+                return {}
+            if key == "overlay_margin" and not (0 <= parsed <= 512):
+                return {}
+            state[key] = parsed
+        elif key == "overlay_items":
+            items = [part.strip().strip("\"'")
+                     for part in value.split(",") if part.strip()]
+            if not items:
+                return {}
+            state[key] = items
         # Unknown keys are ignored for forward compatibility.
     return state
 
@@ -192,6 +234,17 @@ def _serialize_control(state: dict) -> str:
                 "max_presented_fps"):
         if key in state:
             lines.append(f"{key} = {int(state[key])}")
+    for key in ("overlay_position", "overlay_font", "overlay_detail"):
+        if key in state:
+            lines.append(f"{key} = {str(state[key]).strip()}")
+    for key in ("overlay_margin", "overlay_opacity", "overlay_size"):
+        if key in state:
+            lines.append(f"{key} = {int(state[key])}")
+    if "overlay_items" in state:
+        items = state["overlay_items"]
+        if isinstance(items, str):
+            items = [part.strip() for part in items.split(",") if part.strip()]
+        lines.append("overlay_items = " + ",".join(str(i) for i in items))
     return "\n".join(lines) + "\n"
 
 

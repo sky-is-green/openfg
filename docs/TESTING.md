@@ -121,7 +121,15 @@ between them:
    `control:` changes. With the FPS overlay on, verify it stays visible while
    the activation gate has generation idle and its real/generated counts do
    not blink to zero after a live multiplier change, pause/resume or gate
-   stop/start.
+   stop/start. In the control panel's **In-game overlay** section, change
+   position (all four corners at least), opacity (e.g. 50%), size, font
+   (`pixel` and `compact`), detail (`compact`/`normal`/`detailed`) and the
+   selected items (fewer vs. more lines), then click **Apply layout to active
+   game**: the bar must move/resize/change without restarting the game and
+   update live. **Reset live** in the OSD should return the layout to the
+   saved config values. Save the config and relaunch the game to confirm the
+   saved `[overlay]` layout persists; verify at least one item is required
+   and invalid values are rejected by `openfg-cli validate`.
 10. **Global hotkeys** — run `openfg-tray`, approve the desktop shortcut dialog
     on first registration (KDE/GNOME Wayland via the GlobalShortcuts portal),
     then test `Meta+Shift+O` (overlay), `Meta+Shift+G` (pause/resume) and
@@ -167,7 +175,8 @@ between them:
     **Efficiency - 2x** preset turns the gate on and the **Always 2x** presets
     turn it off. Reload/reopen the panel and confirm the saved gate state
     persists. Save once with a legacy `[processes]` section in the config and
-    confirm the section is dropped.
+    confirm the section is dropped; confirm custom `[overlay]` settings are
+    written by the GUI and preserved when editing/creating profiles.
 
 ## Synthetic present benchmark
 

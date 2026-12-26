@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace openfg::control {
 
@@ -23,6 +24,15 @@ struct State {
     std::optional<unsigned> fillFps;
     std::optional<unsigned> targetFps;
     std::optional<int> maxPresentedFps;
+
+    // Live layout overrides for the in-game diagnostic overlay.
+    std::optional<std::string> overlayPosition;
+    std::optional<unsigned> overlayMargin;
+    std::optional<unsigned> overlayOpacity;
+    std::optional<unsigned> overlaySize;
+    std::optional<std::string> overlayFont;
+    std::optional<std::string> overlayDetail;
+    std::optional<std::vector<std::string>> overlayItems;
 
     bool empty() const;
 };

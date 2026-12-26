@@ -506,6 +506,51 @@ bool validate(const Config& config, std::string& error) {
             return false;
         }
     }
+    const auto& overlay = config.overlayOptions;
+    static const std::set<std::string> positions{
+        "top-left", "top-center", "top-right",
+        "middle-left", "middle-center", "middle-right",
+        "bottom-left", "bottom-center", "bottom-right"
+    };
+    if (!positions.count(overlay.position)) {
+        error = "overlay.position must be top/middle/bottom + left/center/right";
+        return false;
+    }
+    if (overlay.margin > 512) {
+        error = "overlay.margin must be between 0 and 512";
+        return false;
+    }
+    if (overlay.opacity > 100) {
+        error = "overlay.opacity must be between 0 and 100";
+        return false;
+    }
+    if (overlay.size > 4) {
+        error = "overlay.size must be 0 (auto) or between 1 and 4";
+        return false;
+    }
+    if (overlay.font != "pixel" && overlay.font != "compact") {
+        error = "overlay.font must be pixel or compact";
+        return false;
+    }
+    if (overlay.detail != "compact" && overlay.detail != "normal" &&
+        overlay.detail != "detailed") {
+        error = "overlay.detail must be compact, normal or detailed";
+        return false;
+    }
+    if (overlay.items.empty()) {
+        error = "overlay.items must contain at least one item";
+        return false;
+    }
+    static const std::set<std::string> overlayItems{
+        "fps", "real_fps", "gen_fps", "frametime", "mode", "state",
+        "fill", "gate", "overhead"
+    };
+    for (const auto& item : overlay.items) {
+        if (!overlayItems.count(item)) {
+            error = "overlay.items contains unknown item '" + item + "'";
+            return false;
+        }
+    }
     return true;
 }
 
@@ -543,8 +588,9 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
                         ": empty section name");
                 // Legacy [processes] is accepted below and ignored; the
                 // saved games list and profiles control activation now.
-                if (section != "openfg" && section != "processes" &&
-                    section != "video" && section != "hotkeys")
+                if (section != "openfg" && section != "overlay" &&
+                    section != "processes" && section != "video" &&
+                    section != "hotkeys")
                     throw std::runtime_error(
                         path.string() + ":" + std::to_string(lineNumber) +
                         ": unknown section [" + section + "]");
@@ -623,6 +669,9 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "openfg.performance_mode", "openfg.generator", "openfg.pacing",
             "openfg.extra_swapchain_images",
             "openfg.present_timing", "openfg.debug",
+            "overlay.position", "overlay.margin", "overlay.opacity",
+            "overlay.size", "overlay.font", "overlay.detail",
+            "overlay.items",
             "processes.include", "processes.exclude",
             "video.processes", "video.multiplier", "video.target_fps",
             "video.performance_mode", "video.safe",
@@ -653,6 +702,20 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getBool(values, "openfg", "debug", config.debug, error) ||
             !getUnsigned(values, "openfg", "fill_fps", fillFps, error) ||
             !getBool(values, "openfg", "overlay", config.overlay, error) ||
+            !getString(values, "overlay", "position",
+                config.overlayOptions.position, error) ||
+            !getUnsigned(values, "overlay", "margin",
+                config.overlayOptions.margin, error) ||
+            !getUnsigned(values, "overlay", "opacity",
+                config.overlayOptions.opacity, error) ||
+            !getUnsigned(values, "overlay", "size",
+                config.overlayOptions.size, error) ||
+            !getString(values, "overlay", "font",
+                config.overlayOptions.font, error) ||
+            !getString(values, "overlay", "detail",
+                config.overlayOptions.detail, error) ||
+            !getStringArray(values, "overlay", "items",
+                config.overlayOptions.items, error) ||
             !getStringArray(values, "video", "processes", config.video.processes, error) ||
             !getUnsigned(values, "video", "multiplier", config.video.multiplier, error) ||
             !getUnsigned(values, "video", "target_fps", config.video.targetFps, error) ||
@@ -1118,6 +1181,30 @@ present_timing = false
 # Log generated frames and present results to stderr.
 debug = false
 
+[overlay]
+# Where the in-game diagnostic overlay sits: top/middle/bottom plus
+# left/center/right, for example bottom-left or top-right.
+position = "bottom-left"
+
+# Pixel margin from the chosen edges. 0 = automatic.
+margin = 0
+
+# Whole-overlay opacity in percent (0..100).
+opacity = 90
+
+# Text scale: 0 = automatic from frame height, or 1..4.
+size = 0
+
+# Built-in bitmap font: "pixel" (5x7) or "compact" (3x5).
+font = "pixel"
+
+# How much each item prints: "compact", "normal" or "detailed".
+detail = "normal"
+
+# One line per selected item, in this order. Anything omitted is hidden.
+# Items: fps, real_fps, gen_fps, frametime, mode, state, fill, gate, overhead.
+items = ["fps", "mode", "state"]
+
 [video]
 # Video players (mpv, VLC with a Vulkan output, etc.) are detected
 # automatically and use this profile when enabled. Extra process names can be
@@ -1185,6 +1272,14 @@ std::string toToml(const Config& config) {
     result += std::string("present_timing = ") +
         (config.presentTiming ? "true" : "false") + "\n";
     result += std::string("debug = ") + (config.debug ? "true" : "false") + "\n\n";
+    result += "[overlay]\n";
+    result += "position = " + quote(config.overlayOptions.position) + "\n";
+    result += "margin = " + std::to_string(config.overlayOptions.margin) + "\n";
+    result += "opacity = " + std::to_string(config.overlayOptions.opacity) + "\n";
+    result += "size = " + std::to_string(config.overlayOptions.size) + "\n";
+    result += "font = " + quote(config.overlayOptions.font) + "\n";
+    result += "detail = " + quote(config.overlayOptions.detail) + "\n";
+    result += "items = " + list(config.overlayOptions.items) + "\n\n";
     result += "[video]\n";
     result += "processes = " + list(config.video.processes) + "\n";
     result += "multiplier = " + std::to_string(config.video.multiplier) + "\n";

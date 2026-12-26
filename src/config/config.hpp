@@ -8,6 +8,28 @@
 
 namespace openfg::config {
 
+/// In-game diagnostic overlay layout and appearance.
+struct OverlayOptions {
+    /// top-left, top-center, top-right, middle-left, middle-center,
+    /// middle-right, bottom-left, bottom-center, bottom-right.
+    std::string position{"bottom-left"};
+    /// Pixel margin from the selected edge; 0 = automatic.
+    unsigned margin{0};
+    /// Whole-overlay opacity, 0..100 percent.
+    unsigned opacity{90};
+    /// Text scale 1..4; 0 = automatic (based on frame height).
+    unsigned size{0};
+    /// "pixel" (5x7) or "compact" (3x5).
+    std::string font{"pixel"};
+    /// "compact", "normal" or "detailed".
+    std::string detail{"normal"};
+    /// One line each, in this order: fps, real_fps, gen_fps, frametime,
+    /// mode, state, fill, gate, overhead.
+    std::vector<std::string> items{"fps", "mode", "state"};
+
+    bool operator==(const OverlayOptions&) const = default;
+};
+
 /// Effective layer configuration.
 ///
 /// The file format is a deliberately small TOML subset: sections, string,
@@ -70,6 +92,7 @@ struct Config {
     Video video;
     /// Effective video-safe flag after applying `video` to this process.
     bool videoSafe{false};
+    OverlayOptions overlayOptions;
 };
 
 struct LoadResult {

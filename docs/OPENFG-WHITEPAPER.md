@@ -848,7 +848,8 @@ override individual values.
 | `cross_gpu` | `false` | DMA-BUF transport |
 | `multiplier` | `2` | 2, 3 or 4 |
 | `fill_fps` | `0` | Fill generated frames to this presented rate; 0 = off |
-| `overlay` | `false` | Diagnostic in-game real/generated FPS overlay |
+| `overlay` | `false` | Diagnostic in-game FPS overlay (live toggle) |
+| `[overlay]` | defaults | Customizable HUD: position, margin, opacity, size, built-in font, detail, items |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold`, `off` |
 | `performance_mode` | `false` | Half-resolution flow |
 | `pacing` | `"adaptive"` | `adaptive` or `capped` |
@@ -913,6 +914,19 @@ that exits with the app. Global shortcuts are registered by the tray through
 the GlobalShortcuts portal. The overlay-only path is fenced and preserves its
 rate window and text across generator restarts, so the HUD stays visible while
 generation is idle and does not reset to zero on live changes.
+
+The in-game overlay is configurable through `[overlay]` and live control
+overrides: nine screen anchors with an automatic/fixed pixel margin, whole-bar
+opacity, bitmap scale, built-in `pixel` (5×7) or `compact` (3×5) fonts, a
+detail level, and an ordered list of selectable items (`fps`, `real_fps`,
+`gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate`, `overhead`) with one
+line per item. Text is rendered into a host-coherent RGBA texel buffer and
+composited into the swapchain by a small alpha-blended graphics pipeline over
+a load/store render pass, so opacity is real blending rather than an opaque
+box; the previous transfer-copy overlay path is replaced. The control panel's
+**Apply layout to active game** button writes layout fields to the runtime
+control file for immediate updates without restarting the game, while
+`[overlay]` in `conf.toml`/profiles holds the persistent defaults.
 
 ### 9.2 Failure handling
 

@@ -66,6 +66,17 @@ present_timing = false
 # Log generated frames and present results to stderr.
 debug = false
 
+[overlay]
+# Where the in-game diagnostic overlay sits: top/middle/bottom plus
+# left/center/right, for example bottom-left or top-right.
+position = "bottom-left"
+margin = 0
+opacity = 90
+size = 0
+font = "pixel"
+detail = "normal"
+items = ["fps", "mode", "state"]
+
 [video]
 # Common Vulkan video players (mpv, VLC with a Vulkan output, etc.) are
 # detected automatically and use these settings. Extra player names can be

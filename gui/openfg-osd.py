@@ -410,6 +410,13 @@ class OsdWindow(QtWidgets.QWidget):
                 "fill_fps": None,
                 "target_fps": None,
                 "max_presented_fps": None,
+                "overlay_position": None,
+                "overlay_margin": None,
+                "overlay_opacity": None,
+                "overlay_size": None,
+                "overlay_font": None,
+                "overlay_detail": None,
+                "overlay_items": None,
             })
         else:
             ok = clear_control(self.active_pid)

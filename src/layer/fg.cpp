@@ -176,6 +176,7 @@ namespace {
         double fillFps{0.0};
         unsigned targetFps{0};
         int maxPresentedFps{0};
+        openfg::config::OverlayOptions overlayOptions;
         bool controlMatches{false};
         bool attachedSet{false};
         bool attached{false};
@@ -199,6 +200,7 @@ namespace {
         next.fillFps = config.fillFps;
         next.targetFps = config.targetFps;
         next.maxPresentedFps = config.maxPresentedFps;
+        next.overlayOptions = config.overlayOptions;
 
         openfg::control::State control;
         if (openfg::control::load(openfg::control::defaultPath(), control) &&
@@ -221,6 +223,20 @@ namespace {
                 next.targetFps = *control.targetFps;
             if (control.maxPresentedFps)
                 next.maxPresentedFps = *control.maxPresentedFps;
+            if (control.overlayPosition)
+                next.overlayOptions.position = *control.overlayPosition;
+            if (control.overlayMargin)
+                next.overlayOptions.margin = *control.overlayMargin;
+            if (control.overlayOpacity)
+                next.overlayOptions.opacity = *control.overlayOpacity;
+            if (control.overlaySize)
+                next.overlayOptions.size = *control.overlaySize;
+            if (control.overlayFont)
+                next.overlayOptions.font = *control.overlayFont;
+            if (control.overlayDetail)
+                next.overlayOptions.detail = *control.overlayDetail;
+            if (control.overlayItems)
+                next.overlayOptions.items = *control.overlayItems;
         }
 
         const bool changed = haveCached &&
@@ -229,6 +245,7 @@ namespace {
              cached.fillFps != next.fillFps ||
              cached.targetFps != next.targetFps ||
              cached.maxPresentedFps != next.maxPresentedFps ||
+             cached.overlayOptions != next.overlayOptions ||
              cached.controlMatches != next.controlMatches ||
              cached.attachedSet != next.attachedSet ||
              cached.attached != next.attached);
@@ -253,6 +270,29 @@ namespace {
         if (live.controlMatches && live.attachedSet)
             return live.attached;
         return enabled();
+    }
+
+    openfg_layer::OverlayInfo overlayInfo(
+        const openfg::config::Config& config,
+        const LiveSettings& live,
+        bool generating,
+        double overheadMs
+    ) {
+        openfg_layer::OverlayInfo info;
+        info.enabled = live.overlay;
+        info.paused = live.paused;
+        info.generating = generating;
+        info.performanceMode = config.performanceMode;
+        info.videoSafe = config.videoSafe;
+        info.crossGpu = config.crossGpu;
+        info.multiplier = live.multiplier;
+        info.fillFps = static_cast<unsigned>(live.fillFps);
+        info.targetFps = live.targetFps;
+        info.maxPresentedFps = live.maxPresentedFps;
+        info.overheadMs = overheadMs;
+        info.generator = config.generator;
+        info.pacing = config.pacing;
+        return info;
     }
 
     bool hasExtension(
@@ -1277,12 +1317,21 @@ namespace {
         // Only now, so the text is never interpolated.
         if (sourceFromPresent && overlay.visible()) {
             imageBarrier(fns, cmd, src,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, srcLayer, 1);
-            overlay.record(cmd, src);
-            imageBarrier(fns, cmd, src,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_ACCESS_TRANSFER_WRITE_BIT, 0, srcLayer, 1);
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, srcLayer, 1);
+            if (overlay.record(fns, cmd, src)) {
+                imageBarrier(fns, cmd, src,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0, srcLayer, 1);
+            } else {
+                imageBarrier(fns, cmd, src,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 0, srcLayer, 1);
+            }
         } else if (sourceFromPresent) {
             imageBarrier(fns, cmd, src,
                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -1291,13 +1340,26 @@ namespace {
         if (destinationToPresent) {
             if (overlay.visible()) {
                 imageBarrier(fns, cmd, dst,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, dstLayer, 1);
-                overlay.record(cmd, dst);
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, dstLayer, 1);
+                if (overlay.record(fns, cmd, dst)) {
+                    imageBarrier(fns, cmd, dst,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0, dstLayer, 1);
+                } else {
+                    imageBarrier(fns, cmd, dst,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 0, dstLayer, 1);
+                }
+            } else {
+                imageBarrier(fns, cmd, dst,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, 0, dstLayer, 1);
             }
-            imageBarrier(fns, cmd, dst,
-                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                VK_ACCESS_TRANSFER_WRITE_BIT, 0, dstLayer, 1);
         }
 
         fns.endCommandBuffer(cmd);
@@ -1517,9 +1579,8 @@ VkResult presentOverlayOnly(
     PFN_vkQueuePresentKHR nextPresent,
     const SwapchainInfo& swapInfo,
     uint32_t queueFamily,
-    const LiveSettings& live,
-    const std::string& generator,
-    bool generating
+    const openfg::config::Config& config,
+    const LiveSettings& live
 ) {
     const uint32_t appImage = presentInfo->pImageIndices[0];
     if (appImage >= swapInfo.images.size())
@@ -1534,8 +1595,9 @@ VkResult presentOverlayOnly(
         return presentNext(fns, queue, presentInfo, nextPresent);
 
     state.overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
-        live.overlay, live.paused, live.multiplier,
-        static_cast<unsigned>(live.fillFps), generator, generating);
+        swapInfo.images,
+        overlayInfo(config, live, state.adaptive.generating, 0.0),
+        live.overlayOptions);
     if (!state.overlay.visible() || !fns.resetCommandBuffer)
         return presentNext(fns, queue, presentInfo, nextPresent);
     if (!ensureOverlayPath(state, fns, queueFamily, swapInfo.images.size()) ||
@@ -1552,12 +1614,21 @@ VkResult presentOverlayOnly(
 
     const VkImage image = swapInfo.images[appImage];
     imageBarrier(fns, cmd, image,
-        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        0, VK_ACCESS_TRANSFER_WRITE_BIT, 0, 1);
-    state.overlay.record(cmd, image);
+        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        0, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0, 1);
+    if (!state.overlay.record(fns, cmd, image)) {
+        imageBarrier(fns, cmd, image,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0, 0, 0, 1);
+        fns.endCommandBuffer(cmd);
+        return presentNext(fns, queue, presentInfo, nextPresent);
+    }
     imageBarrier(fns, cmd, image,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        VK_ACCESS_TRANSFER_WRITE_BIT, 0, 0, 1);
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, 0, 0, 1);
     fns.endCommandBuffer(cmd);
 
     std::vector<VkPipelineStageFlags> waitStages(
@@ -1853,8 +1924,9 @@ VkResult present(
         state->adaptive.overheadMs = 0.0;
         maybeWriteStatus(*state, config, live);
         state->overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
-            false, live.paused, live.multiplier,
-            static_cast<unsigned>(live.fillFps), generatorName, false);
+            swapInfo.images,
+            overlayInfo(config, live, false, 0.0),
+            live.overlayOptions);
         uint64_t appPresentId{};
         const VkResult result = presentNext(
             fns, queue, presentInfo, nextPresent, &appPresentId);
@@ -1867,8 +1939,7 @@ VkResult present(
         state->adaptive.overheadMs = 0.0;
         maybeWriteStatus(*state, config, live);
         return presentOverlayOnly(*state, fns, queue, presentInfo,
-            nextPresent, swapInfo, swapInfo.queueFamily, live, generatorName,
-            state->adaptive.generating);
+            nextPresent, swapInfo, swapInfo.queueFamily, config, live);
     }
 
     if (state->adaptive.resetPending) {
@@ -1975,9 +2046,10 @@ VkResult present(
     }
 
     state->overlay.frame(fns, generatedCount, swapInfo.format, swapInfo.extent,
-        live.overlay, live.paused, live.multiplier,
-        static_cast<unsigned>(live.fillFps), generatorName,
-        state->adaptive.generating);
+        swapInfo.images,
+        overlayInfo(config, live, state->adaptive.generating,
+            state->adaptive.overheadMs),
+        live.overlayOptions);
 
     const uint32_t layer = state->iteration % 2;
     if (activeConfig().debug && trace())

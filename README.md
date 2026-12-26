@@ -34,7 +34,7 @@ validation and distribution packages remain open. Read the
 | **Profiles and status** | Per-game TOML profiles, a status tray with autostart, live status JSON, and a saved-games list built from click-to-window attachment |
 | **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device |
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
-| **HUD** | Static-UI mask removes doubled HUD text on generated frames; diagnostic FPS overlay |
+| **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
 | **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model, SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
@@ -145,6 +145,27 @@ The **Activation gate** section has an on/off checkbox. Turning it off hides
 the gate controls and sets `target_fps = 0` and `max_presented_fps = 0` (always
 generate on every real frame). Turning it on restores the last values, or
 defaults to **Max presented FPS: Auto** if there are none.
+
+### In-game overlay layout
+
+The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
+
+- **Position**: nine anchors (top/middle/bottom × left/center/right), with an
+  automatic or explicit pixel **margin**.
+- **Opacity**: 0–100% applied to both the box and text through alpha blending,
+  so the game remains visible behind the bar.
+- **Size**: `Auto` (frame-height based) or `1x`–`4x` bitmap scale.
+- **Font**: built-in `pixel` (5×7) or `compact` (3×5 uppercase) bitmap fonts.
+- **Detail**: `compact`, `normal` or `detailed` wording for every item.
+- **Items**: pick any number of lines from `fps` (summary), `real_fps`,
+  `gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate` and `overhead`.
+  Each selected item prints on its own line, so fewer items make a smaller
+  bar.
+
+**Apply layout to active game** writes the settings to the live control file,
+so position, opacity, size, font, detail, items and the overlay toggle update
+without restarting the game. **Save** persists them under `[overlay]` in
+`conf.toml` for future launches (including future profiles).
 
 Nothing is written until **Save**. Config changes apply to applications started
 afterwards. Use the live OSD and runtime control below to change the overlay,
@@ -438,7 +459,14 @@ config, not a partial override, so copy the settings you want it to use.
 | `cross_gpu` | `false` | Run on `gpu` and share frames with the display GPU over DMA-BUF. |
 | `multiplier` | `2` | Generated frames per real frame: 2, 3 or 4. |
 | `fill_fps` | `0` | Fill generated frames up to this presented frame rate. `0` = off. The multiplier still bounds frames per real frame. Live via OSD/control. |
-| `overlay` | `false` | Show the in-game real/generated FPS overlay. Live via OSD/tray/hotkey. |
+| `overlay` | `false` | Show the customizable in-game FPS overlay. Live via OSD/tray/hotkey/control. |
+| `[overlay] position` | `"bottom-left"` | Overlay anchor: top/middle/bottom × left/center/right. |
+| `[overlay] margin` | `0` | Margin in pixels; `0` = automatic from text size. |
+| `[overlay] opacity` | `90` | Whole-overlay opacity, 0–100%. |
+| `[overlay] size` | `0` | Bitmap scale `1`–`4`; `0` = automatic from frame height. |
+| `[overlay] font` | `"pixel"` | Built-in bitmap font: `pixel` (5×7) or `compact` (3×5 uppercase). |
+| `[overlay] detail` | `"normal"` | Item wording: `compact`, `normal` or `detailed`. |
+| `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate`, `overhead`. |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold` or `off`. |
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
@@ -851,6 +879,10 @@ Flatpak packages are not published yet.
   portal and python-dbus/python-gobject; the OSD is a normal Qt window, so a
   compositor with an exclusive fullscreen bypass may hide it until the game
   is borderless/fullscreen-windowed.
+- Overlay fonts are the built-in bitmap `pixel` and `compact` faces; loading
+  arbitrary TTF fonts is not implemented. Live layout overrides are applied by
+  the control panel's **Apply layout to active game** button; editing
+  `conf.toml` by hand applies on the next game launch.
 - Click-to-window picking uses KWin's `queryWindowInfo` on KDE Wayland; other
   desktops fall back to a list of running Vulkan processes with the layer
   loaded. Selected windows that do not have the layer loaded are rejected
