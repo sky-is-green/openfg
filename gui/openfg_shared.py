@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Shared paths and runtime-state helpers for the OpenFG GUI helpers.
+
+The control file here is the same little key = value format read live by the
+Vulkan layer (`src/control/control.cpp`).
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+STALE_MS = 8000
+OSD_STALE_MS = 5000
+
+DEFAULT_HOTKEYS = {
+    "toggle_overlay": "Meta+Shift+O",
+    "pause_generation": "Meta+Shift+G",
+    "toggle_osd": "Meta+Shift+F",
+}
+
+HOTKEY_LABELS = {
+    "toggle_overlay": "Toggle FPS overlay",
+    "pause_generation": "Pause / resume generation",
+    "toggle_osd": "Open / hide live OSD",
+}
+
+CONTROL_KEYS = (
+    "attached",
+    "overlay",
+    "paused",
+    "multiplier",
+    "fill_fps",
+    "target_fps",
+    "max_presented_fps",
+)
+
+
+def state_dir() -> Path:
+    """Shared host/container state directory.
+
+    XDG_RUNTIME_DIR is private inside Steam/Proton containers, so status and
+    control files must live in XDG_STATE_HOME (or ~/.local/state) instead.
+    """
+    state = os.environ.get("XDG_STATE_HOME")
+    if state:
+        return Path(state)
+    return Path.home() / ".local" / "state"
+
+
+def runtime_dir() -> Path:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return Path(runtime)
+    return state_dir()
+
+
+def status_path() -> Path:
+    return state_dir() / "openfg" / "status.json"
+
+
+def control_path() -> Path:
+    override = os.environ.get("OPENFG_CONTROL")
+    if override:
+        return Path(override)
+    return state_dir() / "openfg" / "control"
+
+
+def config_path() -> Path:
+    override = os.environ.get("OPENFG_CONFIG")
+    if override:
+        return Path(override)
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "openfg" / "conf.toml"
+
+
+def profiles_dir() -> Path:
+    override = os.environ.get("OPENFG_PROFILE_DIR")
+    if override:
+        return Path(override)
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "openfg" / "profiles"
+
+
+def autostart_path() -> Path:
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "autostart" / "openfg-tray.desktop"
+
+
+def osd_pid_path() -> Path:
+    return runtime_dir() / "openfg" / "osd.pid"
+
+
+def gui_socket_path() -> Path:
+    return runtime_dir() / "openfg" / "gui.sock"
+
+
+def read_status(path: Path | None = None):
+    path = path or status_path()
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def status_is_stale(status, now_ms: int | None = None,
+                    stale_ms: int = STALE_MS) -> bool:
+    if not status:
+        return True
+    now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
+    try:
+        updated = int(status.get("updated", 0))
+    except (TypeError, ValueError):
+        return True
+    return now_ms - updated > stale_ms
+
+
+def active_pid(status=None, stale_ms: int = STALE_MS) -> int:
+    if status is None:
+        status = read_status()
+    if status_is_stale(status, stale_ms=stale_ms):
+        return 0
+    try:
+        pid = int(status.get("pid", 0))
+    except (TypeError, ValueError):
+        return 0
+    return pid if pid > 0 else 0
+
+
+def _parse_bool(text: str):
+    value = text.strip().lower()
+    if value in ("true", "1", "on", "yes"):
+        return True
+    if value in ("false", "0", "off", "no"):
+        return False
+    return None
+
+
+def read_control(path: Path | None = None) -> dict:
+    """Return the explicit runtime overrides (empty on missing/invalid)."""
+    path = path or control_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    state: dict = {}
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if "=" not in line:
+            return {}
+        key, value = (part.strip() for part in line.split("=", 1))
+        if key == "pid":
+            try:
+                state["pid"] = int(value)
+            except ValueError:
+                return {}
+        elif key in ("attached", "overlay", "paused"):
+            parsed = _parse_bool(value)
+            if parsed is None:
+                return {}
+            state[key] = parsed
+        elif key in ("multiplier", "fill_fps", "target_fps",
+                     "max_presented_fps"):
+            try:
+                state[key] = int(value)
+            except ValueError:
+                return {}
+        # Unknown keys are ignored for forward compatibility.
+    return state
+
+
+def _serialize_control(state: dict) -> str:
+    lines = [f"pid = {int(state.get('pid', 0))}"]
+    if "attached" in state:
+        lines.append(f"attached = {'true' if state['attached'] else 'false'}")
+    if "overlay" in state:
+        lines.append(f"overlay = {'true' if state['overlay'] else 'false'}")
+    if "paused" in state:
+        lines.append(f"paused = {'true' if state['paused'] else 'false'}")
+    for key in ("multiplier", "fill_fps", "target_fps",
+                "max_presented_fps"):
+        if key in state:
+            lines.append(f"{key} = {int(state[key])}")
+    return "\n".join(lines) + "\n"
+
+
+def update_control(pid: int, updates: dict, path: Path | None = None) -> bool:
+    """Update runtime overrides for `pid`.
+
+    When `pid` changes, old overrides are discarded so a new game does not
+    inherit the previous session's live state.
+    """
+    path = path or control_path()
+    state = read_control(path)
+    if int(state.get("pid", 0)) != int(pid):
+        state = {}
+    state["pid"] = int(pid)
+    for key, value in updates.items():
+        if key not in CONTROL_KEYS:
+            continue
+        if value is None:
+            state.pop(key, None)
+        else:
+            state[key] = value
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+        temporary.write_text(_serialize_control(state), encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError:
+        return False
+    return True
+
+
+def clear_control(pid: int | None = None, path: Path | None = None) -> bool:
+    """Remove runtime overrides (only if they target `pid` when given)."""
+    path = path or control_path()
+    if pid is not None:
+        state = read_control(path)
+        owner = int(state.get("pid", 0))
+        if owner not in (0, int(pid)):
+            return False
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def current_control_value(pid: int, key: str, status=None):
+    """Effective value for toggles: runtime override, else layer status."""
+    state = read_control()
+    if int(state.get("pid", 0)) == int(pid) and key in state:
+        return state[key]
+    if status is None:
+        status = read_status()
+    if status and int(status.get("pid", 0)) == int(pid):
+        mapping = {"overlay": "overlay", "paused": "paused"}
+        field = mapping.get(key)
+        if field and field in status:
+            return bool(status[field])
+        if key in status:
+            return status[key]
+    return None
+
+
+def load_hotkeys(path: Path | None = None) -> dict:
+    result = dict(DEFAULT_HOTKEYS)
+    path = path or config_path()
+    try:
+        import tomllib
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return result
+    section = data.get("hotkeys")
+    if isinstance(section, dict):
+        for key in result:
+            if key in section:
+                result[key] = str(section[key])
+    return result
+
+
+def config_stamp(path: Path | None = None):
+    path = path or config_path()
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+_TRIGGER_KEYS = {
+    "Space": "space",
+    "Esc": "Escape",
+    "Escape": "Escape",
+    "Tab": "Tab",
+    "Backtab": "ISO_Left_Tab",
+    "Backspace": "BackSpace",
+    "Return": "Return",
+    "Enter": "Return",
+    "Ins": "Insert",
+    "Insert": "Insert",
+    "Del": "Delete",
+    "Delete": "Delete",
+    "Home": "Home",
+    "End": "End",
+    "PgUp": "Prior",
+    "PgDown": "Next",
+    "Up": "Up",
+    "Down": "Down",
+    "Left": "Left",
+    "Right": "Right",
+    "Print": "Print",
+    "Pause": "Pause",
+    "Menu": "Menu",
+    "CapsLock": "Caps_Lock",
+    "NumLock": "Num_Lock",
+    "ScrollLock": "Scroll_Lock",
+}
+
+_MODIFIERS = {
+    "meta": "LOGO",
+    "super": "LOGO",
+    "logo": "LOGO",
+    "win": "LOGO",
+    "ctrl": "CTRL",
+    "control": "CTRL",
+    "alt": "ALT",
+    "shift": "SHIFT",
+    "num": "NUM",
+}
+
+
+def hotkey_to_trigger(sequence: str) -> str | None:
+    """Convert Qt portable key sequence text to the shortcuts XDG trigger."""
+    sequence = (sequence or "").strip()
+    if not sequence:
+        return None
+    parts = [part.strip() for part in sequence.split("+") if part.strip()]
+    if not parts:
+        return None
+    key = parts[-1]
+    modifiers = []
+    for part in parts[:-1]:
+        modifier = _MODIFIERS.get(part.lower())
+        if not modifier:
+            return None
+        if modifier not in modifiers:
+            modifiers.append(modifier)
+    if len(key) == 1 and key.isalpha():
+        symbol = key.lower()
+    elif len(key) == 1 and key.isdigit():
+        symbol = key
+    else:
+        symbol = _TRIGGER_KEYS.get(key, key)
+    if not re.fullmatch(r"[A-Za-z0-9_]+", symbol):
+        return None
+    return "+".join(modifiers + [symbol])
+
+
+def osd_script() -> Path | None:
+    candidate = Path(__file__).resolve().with_name("openfg-osd.py")
+    return candidate if candidate.is_file() else None
+
+
+def osd_launcher() -> list[str] | None:
+    found = shutil.which("openfg-osd")
+    if found:
+        return [found]
+    script = osd_script()
+    if script:
+        return [sys.executable, str(script)]
+    return None
+
+
+def read_osd_pid() -> int:
+    try:
+        pid = int(osd_pid_path().read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0
+    if pid <= 0:
+        return 0
+    try:
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return 0
+    if b"openfg-osd" not in cmdline:
+        return 0
+    return pid
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    marker = stat.rfind(")")
+    if marker < 0 or marker + 2 >= len(stat):
+        return False
+    return stat[marker + 2] not in ("Z", "X")
+
+
+def _reap_later(proc: subprocess.Popen) -> None:
+    """Reap a fire-and-forget helper so it does not linger as a zombie."""
+    threading.Thread(target=proc.wait, name="openfg-reaper", daemon=True).start()
+
+
+def launch_osd(parent_pid: int | None = None) -> bool:
+    command = osd_launcher()
+    if not command:
+        return False
+    env = os.environ.copy()
+    if parent_pid:
+        env["OPENFG_OSD_PARENT_PID"] = str(int(parent_pid))
+    else:
+        env.pop("OPENFG_OSD_PARENT_PID", None)
+    try:
+        proc = subprocess.Popen(
+            command, start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    except OSError:
+        return False
+    _reap_later(proc)
+    return True
+
+
+def toggle_osd(parent_pid: int | None = None) -> bool:
+    pid = read_osd_pid()
+    if pid:
+        try:
+            os.kill(pid, signal.SIGUSR1)
+            return True
+        except OSError:
+            pass
+    return launch_osd(parent_pid=parent_pid)
+
+
+def send_gui_command(command: str, timeout: float = 0.75) -> bool:
+    """Deliver a command to the running control panel, if there is one."""
+    command = (command or "").strip()
+    if not command:
+        return False
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(gui_socket_path()))
+        sock.sendall((command + "\n").encode("utf-8"))
+        reply = sock.recv(16)
+        return reply.startswith(b"ok")
+    except OSError:
+        return False
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def launch_gui(args: list[str] | None = None) -> bool:
+    args = list(args or [])
+    command = "pick" if "--pick" in args else "show"
+    if send_gui_command(command):
+        return True
+    found = shutil.which("openfg-gui")
+    if found:
+        command_line = [found]
+    else:
+        script = Path(__file__).resolve().with_name("openfg-gui.py")
+        if not script.is_file():
+            return False
+        command_line = [sys.executable, str(script)]
+    if args:
+        command_line.extend(args)
+    try:
+        proc = subprocess.Popen(
+            command_line, start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    _reap_later(proc)
+    return True

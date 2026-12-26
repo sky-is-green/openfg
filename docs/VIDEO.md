@@ -2,9 +2,12 @@
 
 ## What works today
 
-The layer works with video players that present through Vulkan. The tested
-case is **mpv 0.41** with its Vulkan output. mpv commonly picks a 10-bit
-swapchain even for 8-bit files; that now runs on the half-float path.
+The layer works with videos that present through a Vulkan video player. The
+tested case is **mpv 0.41** with its Vulkan output. A short run with mpv on a
+25 fps test source was auto-detected as a video player (even with an empty
+games list) and reported 25 real / 100 presented fps at 4x with the scene-cut
+guard. mpv commonly picks a 10-bit swapchain even for 8-bit files; that now
+runs on the half-float path.
 
 ```sh
 mpv --no-config \
@@ -15,9 +18,10 @@ mpv --no-config \
     /path/to/video.mkv
 ```
 
-Give the player a dedicated profile. It overrides the game settings only for
-the named processes, and `video.processes` is matched in addition to the normal
-include list:
+Common player names (mpv, VLC with a Vulkan output, mplayer,
+celluloid, haruna, etc.) are auto-detected along with the config's
+`video.processes` extra list; a per-game profile can also turn on video mode
+for any process. VLC 3/OpenGL is not visible to the layer.
 
 ```toml
 [openfg]
@@ -29,11 +33,8 @@ target_fps = 0
 max_presented_fps = -1
 performance_mode = false
 
-[processes]
-include = ["helldivers2.exe"]
-
 [video]
-processes = ["mpv"]
+processes = []   # optional extra player names beyond built-in detection
 multiplier = 4
 target_fps = 0
 performance_mode = false
@@ -47,9 +48,9 @@ setting: 24 fps becomes roughly 96 presented frames/s before display pacing.
 = -1` is useful, because it leaves 50/60 fps material native instead of
 quadrupling it past the display refresh.
 
-The GUI's **Video · 4x** preset fills in `processes = ["mpv"]` and enables the
-cut guard. The player's process name is the native executable or the
-Wine/Proton `.exe` name, not the window title.
+The GUI's **Video · 4x** preset sets the video defaults and enables the cut
+guard. The player's process name is the native executable or the Wine/Proton
+`.exe` name, not the window title.
 
 ## Scene-cut guard
 
@@ -134,8 +135,9 @@ low-fps and not GPU-bound; `false` is the better starting point for quality.
 - `generator = "ffx"` (the default; includes the static-UI mask). This is a
   global `[openfg]` setting; the `[video]` profile inherits it.
 - `safe = true` (scene-cut guard)
-- Name the player in `video.processes` (it is matched in addition to
-  `processes.include`)
+- Common player processes (mpv, VLC with a Vulkan output, etc.) are detected
+  automatically; add unusual player names to `video.processes` or enable
+  video mode in the saved game's profile
 - Start with mpv’s default/audio sync. `--video-sync=display-resample` can
   duplicate frames before the layer sees them, which is not what the
   interpolator wants.

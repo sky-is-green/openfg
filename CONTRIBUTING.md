@@ -55,7 +55,7 @@ cmake --build build-clang -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 ./build/openfg-cli validate
 ./build/openfg-cli test mpv game.exe
-python3 -m py_compile gui/openfg-gui.py gui/openfg-tray.py tools/*.py tools/scaler-lab/*.py
+python3 -m py_compile gui/*.py tools/*.py tools/scaler-lab/*.py
 git diff --check
 ```
 
@@ -80,7 +80,10 @@ OPENFG_CONFIG=/tmp/openfg-test.toml OPENFG_ENABLE=1 \
 
 Test the modes your change affects. If you change one option, also check it
 combined with the options that interact with it (for example fill-fps,
-non-blocking present, the activation gate, and the overlay).
+non-blocking present, the activation gate, and the overlay). For live control
+changes, test the OSD/CLI without restarting the game (overlay, pause/resume,
+multiplier, fill target, start below) and the global hotkeys through
+`openfg-tray` when they are available.
 
 For a companion scaler change, at least run the headless test path:
 

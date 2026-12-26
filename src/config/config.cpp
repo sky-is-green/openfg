@@ -458,6 +458,12 @@ bool validate(const Config& config, std::string& error) {
         error = "openfg.pacing must be adaptive or capped";
         return false;
     }
+    if (config.extraSwapchainImages != "auto" &&
+        config.extraSwapchainImages != "always" &&
+        config.extraSwapchainImages != "never") {
+        error = "openfg.extra_swapchain_images must be auto, always or never";
+        return false;
+    }
     if (config.gpu.empty()) {
         error = "openfg.gpu must not be empty (use \"auto\" for the default device)";
         return false;
@@ -466,17 +472,24 @@ bool validate(const Config& config, std::string& error) {
         error = "openfg.gpu must not contain whitespace";
         return false;
     }
-    for (const auto& pattern : config.include) {
-        if (pattern.empty()) {
-            error = "processes.include contains an empty pattern";
-            return false;
-        }
+    if (config.fillFps < 0.0 || config.fillFps > 1000.0) {
+        error = "openfg.fill_fps must be between 0 and 1000";
+        return false;
     }
-    for (const auto& pattern : config.exclude) {
-        if (pattern.empty()) {
-            error = "processes.exclude contains an empty pattern";
+    auto validHotkey = [](const std::string& value) {
+        if (value.size() > 120)
             return false;
+        for (const unsigned char c : value) {
+            if (c < 0x20 || c == 0x7f)
+                return false;
         }
+        return true;
+    };
+    if (!validHotkey(config.hotkeys.toggleOverlay) ||
+        !validHotkey(config.hotkeys.pauseGeneration) ||
+        !validHotkey(config.hotkeys.toggleOsd)) {
+        error = "hotkey bindings must be printable and at most 120 characters";
+        return false;
     }
     if (config.video.multiplier < 2 || config.video.multiplier > 4) {
         error = "video.multiplier must be 2, 3 or 4";
@@ -528,7 +541,10 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
                     throw std::runtime_error(
                         path.string() + ":" + std::to_string(lineNumber) +
                         ": empty section name");
-                if (section != "openfg" && section != "processes" && section != "video")
+                // Legacy [processes] is accepted below and ignored; the
+                // saved games list and profiles control activation now.
+                if (section != "openfg" && section != "processes" &&
+                    section != "video" && section != "hotkeys")
                     throw std::runtime_error(
                         path.string() + ":" + std::to_string(lineNumber) +
                         ": unknown section [" + section + "]");
@@ -602,12 +618,16 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
         // ignored. This also catches keys outside any section.
         static const std::set<std::string> known{
             "openfg.enabled", "openfg.gpu", "openfg.cross_gpu",
-            "openfg.multiplier", "openfg.target_fps", "openfg.max_presented_fps",
+            "openfg.multiplier", "openfg.fill_fps", "openfg.overlay",
+            "openfg.target_fps", "openfg.max_presented_fps",
             "openfg.performance_mode", "openfg.generator", "openfg.pacing",
+            "openfg.extra_swapchain_images",
             "openfg.present_timing", "openfg.debug",
             "processes.include", "processes.exclude",
             "video.processes", "video.multiplier", "video.target_fps",
-            "video.performance_mode", "video.safe"
+            "video.performance_mode", "video.safe",
+            "hotkeys.toggle_overlay", "hotkeys.pause_generation",
+            "hotkeys.toggle_osd"
         };
         for (const auto& [key, value] : values) {
             (void)value;
@@ -617,6 +637,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
 
         std::string error;
         Config& config = result.config;
+        unsigned fillFps{0};
         if (!getBool(values, "openfg", "enabled", config.enabled, error) ||
             !getString(values, "openfg", "gpu", config.gpu, error) ||
             !getBool(values, "openfg", "cross_gpu", config.crossGpu, error) ||
@@ -626,16 +647,22 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getBool(values, "openfg", "performance_mode", config.performanceMode, error) ||
             !getString(values, "openfg", "generator", config.generator, error) ||
             !getString(values, "openfg", "pacing", config.pacing, error) ||
+            !getString(values, "openfg", "extra_swapchain_images",
+                config.extraSwapchainImages, error) ||
             !getBool(values, "openfg", "present_timing", config.presentTiming, error) ||
             !getBool(values, "openfg", "debug", config.debug, error) ||
-            !getStringArray(values, "processes", "include", config.include, error) ||
-            !getStringArray(values, "processes", "exclude", config.exclude, error) ||
+            !getUnsigned(values, "openfg", "fill_fps", fillFps, error) ||
+            !getBool(values, "openfg", "overlay", config.overlay, error) ||
             !getStringArray(values, "video", "processes", config.video.processes, error) ||
             !getUnsigned(values, "video", "multiplier", config.video.multiplier, error) ||
             !getUnsigned(values, "video", "target_fps", config.video.targetFps, error) ||
             !getBool(values, "video", "performance_mode", config.video.performanceMode, error) ||
-            !getBool(values, "video", "safe", config.video.safe, error))
+            !getBool(values, "video", "safe", config.video.safe, error) ||
+            !getString(values, "hotkeys", "toggle_overlay", config.hotkeys.toggleOverlay, error) ||
+            !getString(values, "hotkeys", "pause_generation", config.hotkeys.pauseGeneration, error) ||
+            !getString(values, "hotkeys", "toggle_osd", config.hotkeys.toggleOsd, error))
             throw std::runtime_error(path.string() + ": " + error);
+        config.fillFps = static_cast<double>(fillFps);
 
         if (!validate(config, error))
             throw std::runtime_error(path.string() + ": " + error);
@@ -682,11 +709,13 @@ LoadResult load(const std::filesystem::path& path) {
             result.warnings.push_back("OPENFG_MULTIPLIER must be 2, 3 or 4; ignored");
     }
     if (const auto value = envInt("OPENFG_FILL_FPS"); value) {
-        if (*value >= 0)
+        if (*value >= 0 && *value <= 1000)
             config.fillFps = static_cast<double>(*value);
         else
-            result.warnings.push_back("OPENFG_FILL_FPS must not be negative; ignored");
+            result.warnings.push_back("OPENFG_FILL_FPS must be between 0 and 1000; ignored");
     }
+    if (const auto value = envBool("OPENFG_OVERLAY"); value)
+        config.overlay = *value;
     if (const auto value = envInt("OPENFG_TARGET_FPS"); value) {
         if (*value >= 0 && *value <= 1000)
             config.targetFps = static_cast<unsigned>(*value);
@@ -719,6 +748,15 @@ LoadResult load(const std::filesystem::path& path) {
         else
             result.warnings.push_back(
                 "OPENFG_PACING must be adaptive or capped; ignored");
+    }
+    if (const char* images = std::getenv("OPENFG_EXTRA_SWAPCHAIN_IMAGES");
+        images && *images) {
+        const std::string value{images};
+        if (value == "auto" || value == "always" || value == "never")
+            config.extraSwapchainImages = value;
+        else
+            result.warnings.push_back(
+                "OPENFG_EXTRA_SWAPCHAIN_IMAGES must be auto, always or never; ignored");
     }
     if (const auto value = envBool("OPENFG_PRESENT_TIMING"); value)
         config.presentTiming = *value;
@@ -753,7 +791,11 @@ const LoadResult& processConfig() {
             return load();
         const auto names = processNames();
         const auto profile = profilePath(names);
-        return profile.empty() ? load() : load(profile);
+        if (profile.empty())
+            return load();
+        auto loaded = load(profile);
+        loaded.profile = true;
+        return loaded;
     }();
     return result;
 }
@@ -855,29 +897,151 @@ namespace {
         return {};
     }
 
-    bool matchesConfig(const Config& config, const std::vector<std::string>& names) {
-        if (listMatches(config.exclude, names))
+    std::filesystem::path gamesFile() {
+        if (const char* xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+            return std::filesystem::path(xdg) / "openfg" / "games.json";
+        if (const char* home = std::getenv("HOME"); home && *home)
+            return std::filesystem::path(home) / ".config" / "openfg" / "games.json";
+        return "/etc/openfg/games.json";
+    }
+
+    std::string processBasename(std::string_view value) {
+        const size_t separator = value.find_last_of("/\\");
+        return std::string(separator == std::string_view::npos
+            ? value : value.substr(separator + 1));
+    }
+
+    bool jsonString(const std::string& text, size_t quote, std::string& out,
+                    size_t& end) {
+        if (quote >= text.size() || text[quote] != '"')
             return false;
-        // Video players are matched in addition to the normal include list, so
-        // adding [video].processes is enough to activate the layer for them.
-        return config.include.empty() ||
-            listMatches(config.include, names) ||
-            listMatches(config.video.processes, names);
+        out.clear();
+        for (size_t i = quote + 1; i < text.size(); i++) {
+            const char c = text[i];
+            if (c == '"') {
+                end = i + 1;
+                return true;
+            }
+            if (c != '\\') {
+                out.push_back(c);
+                continue;
+            }
+            if (++i >= text.size())
+                return false;
+            const char escaped = text[i];
+            switch (escaped) {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'b': out.push_back('\b'); break;
+                case 'f': out.push_back('\f'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                case 'u': {
+                    if (i + 4 >= text.size())
+                        return false;
+                    unsigned value{};
+                    for (size_t j = 1; j <= 4; j++) {
+                        const char h = text[i + j];
+                        value <<= 4;
+                        if (h >= '0' && h <= '9') value |= static_cast<unsigned>(h - '0');
+                        else if (h >= 'a' && h <= 'f') value |= static_cast<unsigned>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') value |= static_cast<unsigned>(h - 'A' + 10);
+                        else return false;
+                    }
+                    i += 4;
+                    if (value < 0x80)
+                        out.push_back(static_cast<char>(value));
+                    else
+                        out.push_back('?');
+                    break;
+                }
+                default: out.push_back(escaped); break;
+            }
+        }
+        return false;
     }
 }
 
-bool processMatches(const Config& config) {
-    return matchesConfig(config, processNames());
+bool isVideoPlayer(const std::string& name) {
+    std::string base = lower(processBasename(name));
+    if (base.size() > 4 && base.ends_with(".exe"))
+        base.resize(base.size() - 4);
+    static const std::set<std::string> players{
+        "mpv", "mpvnet", "vlc", "mplayer", "smplayer", "celluloid",
+        "haruna", "totem", "kodi", "mpc-hc", "mpc-hc64", "potplayer",
+        "mpc-be", "mpc-be64"
+    };
+    return players.count(base) != 0;
 }
 
-bool matchesName(const Config& config, const std::string& name) {
-    return matchesConfig(config, { name });
+bool matchesVideoProfile(const Config& config,
+                         const std::vector<std::string>& names) {
+    for (const auto& name : names)
+        if (isVideoPlayer(name))
+            return true;
+    return listMatches(config.video.processes, names);
+}
+
+bool savedGameMatches(const std::vector<std::string>& names) {
+    if (names.empty())
+        return false;
+    std::ifstream file(gamesFile());
+    if (!file.is_open())
+        return false;
+    std::ostringstream contents;
+    contents << file.rdbuf();
+    const std::string text = contents.str();
+    size_t pos{0};
+    while ((pos = text.find("\"process\"", pos)) != std::string::npos) {
+        // A JSON key follows '{', ',' or '[' (ignoring whitespace); skip a
+        // string value that happens to equal "process".
+        size_t previous = pos;
+        while (previous > 0 &&
+               std::isspace(static_cast<unsigned char>(text[previous - 1])))
+            previous--;
+        const bool keyPosition = previous == 0 ||
+            text[previous - 1] == '{' || text[previous - 1] == ',' ||
+            text[previous - 1] == '[';
+        size_t i = pos + 9;
+        if (!keyPosition) {
+            pos = i;
+            continue;
+        }
+        while (i < text.size() &&
+               std::isspace(static_cast<unsigned char>(text[i])))
+            i++;
+        if (i >= text.size() || text[i] != ':') {
+            pos = i;
+            continue;
+        }
+        i++;
+        while (i < text.size() &&
+               std::isspace(static_cast<unsigned char>(text[i])))
+            i++;
+        std::string saved;
+        size_t end{};
+        if (!jsonString(text, i, saved, end)) {
+            pos = i;
+            continue;
+        }
+        pos = end;
+        const std::string target = lower(processBasename(saved));
+        if (target.empty())
+            continue;
+        for (const auto& name : names) {
+            if (lower(processBasename(name)) == target)
+                return true;
+        }
+    }
+    return false;
 }
 
 Config withVideoProfile(const Config& config, const std::vector<std::string>& names) {
     Config result = config;
     result.videoSafe = false;
-    if (result.video.processes.empty() || !listMatches(result.video.processes, names))
+    if (!matchesVideoProfile(result, names))
         return result;
     result.multiplier = result.video.multiplier;
     result.targetFps = result.video.targetFps;
@@ -889,7 +1053,9 @@ Config withVideoProfile(const Config& config, const std::vector<std::string>& na
 std::string defaultFile() {
     return R"(# openfg configuration
 #
-# The layer is inactive unless enabled = true, or OPENFG_ENABLE=1 is set.
+# enabled = true starts saved games (games.json), detected video players and
+# per-game profiles. OPENFG_ENABLE=1 forces it for one launch. Live window
+# attach from the control panel works even when enabled = false.
 # The file is read once per process, early in device startup.
 
 [openfg]
@@ -905,6 +1071,13 @@ cross_gpu = false
 
 # Generated frames per real frame: 2, 3 or 4.
 multiplier = 2
+
+# Fill generated frames up to this presented frame rate. 0 = off. The
+# multiplier above still bounds the generated frames per real frame.
+fill_fps = 0
+
+# Show the diagnostic overlay (real and generated frames per second).
+overlay = false
 
 # Manual activation threshold. 0 = no manual threshold; the presented cap
 # still applies. The effective threshold is min(target_fps,
@@ -932,6 +1105,12 @@ generator = "ffx"
 # generating immediately, with only the over-refresh stop as a safety.
 pacing = "adaptive"
 
+# Extra swapchain images give the layer more free images for 3x/4x and fill.
+# "auto" adds them to non-sRGB swapchains and leaves sRGB swapchains at the
+# application's requested count (some native Vulkan games, for example
+# Path of Exile 2, crash when the count changes). "always" / "never".
+extra_swapchain_images = "auto"
+
 # Enable present-id/wait instrumentation. This can make the compositor pace
 # presents, so leave it off for normal use.
 present_timing = false
@@ -939,18 +1118,10 @@ present_timing = false
 # Log generated frames and present results to stderr.
 debug = false
 
-[processes]
-# Enable only for these process names. Empty means all processes.
-# '*' and '?' wildcards are supported; matching is case-insensitive.
-include = []
-
-# Always keep frame generation off for these processes.
-exclude = []
-
 [video]
-# Players that should use the video profile. Empty disables it.
-# These names are matched in addition to [processes].include, and the profile
-# overrides multiplier, target_fps and performance_mode below.
+# Video players (mpv, VLC with a Vulkan output, etc.) are detected
+# automatically and use this profile when enabled. Extra process names can be
+# listed here; a per-game profile can also select video mode.
 processes = []
 
 multiplier = 4
@@ -959,6 +1130,13 @@ performance_mode = false
 
 # Detect scene cuts and show the current frame instead of blending them.
 safe = true
+
+[hotkeys]
+# Global shortcuts registered by openfg-tray. Qt key sequence syntax; an
+# empty string disables that shortcut. They act on the active game only.
+toggle_overlay = "Meta+Shift+O"
+pause_generation = "Meta+Shift+G"
+toggle_osd = "Meta+Shift+F"
 )";
 }
 
@@ -995,25 +1173,29 @@ std::string toToml(const Config& config) {
     result += "gpu = " + quote(config.gpu) + "\n";
     result += std::string("cross_gpu = ") + (config.crossGpu ? "true" : "false") + "\n";
     result += "multiplier = " + std::to_string(config.multiplier) + "\n";
+    result += "fill_fps = " + std::to_string(static_cast<unsigned>(config.fillFps)) + "\n";
+    result += std::string("overlay = ") + (config.overlay ? "true" : "false") + "\n";
     result += "target_fps = " + std::to_string(config.targetFps) + "\n";
     result += "max_presented_fps = " + std::to_string(config.maxPresentedFps) + "\n";
     result += std::string("performance_mode = ") +
         (config.performanceMode ? "true" : "false") + "\n";
     result += "generator = " + quote(config.generator) + "\n";
     result += "pacing = " + quote(config.pacing) + "\n";
+    result += "extra_swapchain_images = " + quote(config.extraSwapchainImages) + "\n";
     result += std::string("present_timing = ") +
         (config.presentTiming ? "true" : "false") + "\n";
     result += std::string("debug = ") + (config.debug ? "true" : "false") + "\n\n";
-    result += "[processes]\n";
-    result += "include = " + list(config.include) + "\n";
-    result += "exclude = " + list(config.exclude) + "\n\n";
     result += "[video]\n";
     result += "processes = " + list(config.video.processes) + "\n";
     result += "multiplier = " + std::to_string(config.video.multiplier) + "\n";
     result += "target_fps = " + std::to_string(config.video.targetFps) + "\n";
     result += std::string("performance_mode = ") +
         (config.video.performanceMode ? "true" : "false") + "\n";
-    result += std::string("safe = ") + (config.video.safe ? "true" : "false") + "\n";
+    result += std::string("safe = ") + (config.video.safe ? "true" : "false") + "\n\n";
+    result += "[hotkeys]\n";
+    result += "toggle_overlay = " + quote(config.hotkeys.toggleOverlay) + "\n";
+    result += "pause_generation = " + quote(config.hotkeys.pauseGeneration) + "\n";
+    result += "toggle_osd = " + quote(config.hotkeys.toggleOsd) + "\n";
     return result;
 }
 

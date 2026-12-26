@@ -5,6 +5,7 @@
 #include "config/config.hpp"
 
 #include <chrono>
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -14,10 +15,10 @@
 namespace openfg_layer {
 namespace {
 
+    // Keep status in the state directory: XDG_RUNTIME_DIR is private inside
+    // the Proton/Steam Linux Runtime container, so a runtime-dir file is not
+    // visible to the host tray, OSD or CLI.
     std::filesystem::path statusPath() {
-        if (const char* runtime = std::getenv("XDG_RUNTIME_DIR");
-            runtime && *runtime)
-            return std::filesystem::path(runtime) / "openfg" / "status.json";
         if (const char* state = std::getenv("XDG_STATE_HOME"); state && *state)
             return std::filesystem::path(state) / "openfg" / "status.json";
         if (const char* home = std::getenv("HOME"); home && *home)
@@ -45,18 +46,23 @@ namespace {
     std::string processName() {
         const auto names = openfg::config::processNames();
         for (const auto& name : names) {
-            if (name.size() > 4 &&
-                (name.ends_with(".exe") || name.ends_with(".EXE")))
-                return name;
+            if (name.size() <= 4)
+                continue;
+            std::string lower = name;
+            for (char& c : lower)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (!lower.ends_with(".exe"))
+                continue;
+            const size_t separator = name.find_last_of("/\\");
+            return separator == std::string::npos
+                ? name : name.substr(separator + 1);
         }
         return names.empty() ? "unknown" : names.front();
     }
 
 } // namespace
 
-void writeStatus(const std::string& state, unsigned multiplier,
-                 double appFps, double presentedFps, double overheadMs
-) {
+void writeStatus(const Status& status) {
     const auto path = statusPath();
     std::error_code error;
     std::filesystem::create_directories(path.parent_path(), error);
@@ -65,18 +71,27 @@ void writeStatus(const std::string& state, unsigned multiplier,
 
     const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    const auto temporary = path.string() + ".tmp";
+    const auto temporary = path.string() + ".tmp." +
+        std::to_string(static_cast<long long>(::getpid()));
     std::ofstream out{temporary, std::ios::trunc};
     if (!out)
         return;
     out << "{\n"
         << "  \"pid\": " << static_cast<long long>(::getpid()) << ",\n"
         << "  \"process\": \"" << escape(processName()) << "\",\n"
-        << "  \"state\": \"" << escape(state) << "\",\n"
-        << "  \"multiplier\": " << multiplier << ",\n"
-        << "  \"app_fps\": " << appFps << ",\n"
-        << "  \"presented_fps\": " << presentedFps << ",\n"
-        << "  \"overhead_ms\": " << overheadMs << ",\n"
+        << "  \"state\": \"" << escape(status.state) << "\",\n"
+        << "  \"multiplier\": " << status.multiplier << ",\n"
+        << "  \"app_fps\": " << status.appFps << ",\n"
+        << "  \"presented_fps\": " << status.presentedFps << ",\n"
+        << "  \"overhead_ms\": " << status.overheadMs << ",\n"
+        << "  \"overlay\": " << (status.overlay ? "true" : "false") << ",\n"
+        << "  \"paused\": " << (status.paused ? "true" : "false") << ",\n"
+        << "  \"fill_fps\": " << static_cast<unsigned>(status.fillFps) << ",\n"
+        << "  \"target_fps\": " << status.targetFps << ",\n"
+        << "  \"max_presented_fps\": " << status.maxPresentedFps << ",\n"
+        << "  \"generator\": \"" << escape(status.generator) << "\",\n"
+        << "  \"performance_mode\": "
+        << (status.performanceMode ? "true" : "false") << ",\n"
         << "  \"updated\": " << now << "\n"
         << "}\n";
     out.close();
@@ -85,6 +100,22 @@ void writeStatus(const std::string& state, unsigned multiplier,
     std::filesystem::rename(temporary, path, error);
     if (error)
         std::filesystem::remove(temporary, error);
+}
+
+void clearStatus() {
+    const auto path = statusPath();
+    std::ifstream input{path};
+    if (!input)
+        return;
+    const std::string text((std::istreambuf_iterator<char>(input)),
+        std::istreambuf_iterator<char>());
+    input.close();
+    const std::string pid = "\"pid\": " + std::to_string(
+        static_cast<long long>(::getpid())) + ",";
+    if (text.find(pid) == std::string::npos)
+        return;
+    std::error_code error;
+    std::filesystem::remove(path, error);
 }
 
 } // namespace openfg_layer

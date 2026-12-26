@@ -76,6 +76,12 @@ target_include_directories(openfg-config PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_target_properties(openfg-config PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(openfg-control STATIC
+  "src/control/control.cpp")
+target_include_directories(openfg-control PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set_target_properties(openfg-control PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(vkutil STATIC
   "src/vkutil/vkutil.cpp")
 target_include_directories(vkutil PUBLIC
@@ -112,7 +118,7 @@ set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
 
 add_executable(openfg-cli
   "tools/openfg-cli/main.cpp")
-target_link_libraries(openfg-cli PRIVATE openfg-config)
+target_link_libraries(openfg-cli PRIVATE openfg-config openfg-control)
 
 add_executable(openfg-gate-test
   "tools/gate-test/main.cpp"
@@ -136,6 +142,10 @@ target_include_directories(openfg-status-test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(openfg-status-test PRIVATE openfg-config)
 add_test(NAME status COMMAND openfg-status-test)
+
+add_executable(openfg-control-test "tests/control_test.cpp")
+target_link_libraries(openfg-control-test PRIVATE openfg-control)
+add_test(NAME control COMMAND openfg-control-test)
 
 add_executable(openfg-gpu-probe
   "tools/gpu-probe/main.cpp")
@@ -214,7 +224,7 @@ add_library(openfg-layer SHARED
 target_include_directories(openfg-layer PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
-target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config)
+target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config openfg-control)
 set_target_properties(openfg-layer PROPERTIES
   PREFIX "lib"
   OUTPUT_NAME "openfg-layer"

@@ -50,11 +50,8 @@ target_fps = 0
 max_presented_fps = -1
 pacing = "adaptive"
 performance_mode = false
+extra_swapchain_images = "auto"
 debug = false
-
-[processes]
-include = ["your-game.exe"]
-exclude = []
 
 [video]
 processes = []
@@ -64,8 +61,12 @@ performance_mode = false
 safe = true
 ```
 
-Wine/Proton games are matched by their `.exe` name. `openfg-cli test
-your-game.exe` prints whether the name matches and which profile applies.
+Wine/Proton games are matched by their `.exe` name and saved games (from
+click-to-attach) auto-start when `enabled = true`; profiles are matched by
+filename `<process>.toml`. `openfg-cli test your-game.exe` prints whether the
+name matches a saved game or video profile, and `openfg-cli show` reports the
+effective settings. Legacy `[processes] include/exclude` sections are accepted
+and ignored.
 
 ## What to test
 
@@ -91,9 +92,82 @@ between them:
    `ffx`). At 1440p: 1.56 → 0.85 ms with flow, 0.98 → 0.49 ms with FFX.
 6. **Cross-GPU** — only with two GPUs from the same vendor/driver. Set
    `cross_gpu = true` and `gpu` to the second card's PCI address.
-7. **Video** — the `[video]` profile with mpv, including a scene cut.
+7. **Video** — the `[video]` profile with mpv (`--vo=gpu-next --gpu-api=vulkan`),
+   including a scene cut. Common video players are auto-detected even with an
+   empty games list (25 fps test source → ~100 presented at 4x, video-safe).
+   Right-click a saved video entry to create/edit a video profile. Picking VLC
+   3/OpenGL must reject the window immediately with a Vulkan-video explanation
+   rather than attaching or crashing.
 8. **10-bit/HDR** — if available, play a 10-bit/HDR file with mpv; the log
    should say `half-float interpolation path`.
+9. **Live OSD and control** — with the test game running, open
+   `openfg-osd` or use the tray. Confirm the OSD background is translucent and
+   stays above the game, drag it, change opacity, then without restarting:
+   toggle **FPS overlay** (it appears/disappears steadily, including while
+   paused), pause generation (app keeps presenting the real rate; status shows
+   `paused`), pick 2x/3x/4x directly, change fill target and start below, and
+   press **Reset live** to return to config values. Check that generator,
+   performance mode and GPU remain marked restart-only. Scroll the wheel over
+   an unfocused multiplier/fill/start-below control: its value must not change
+   until the control is clicked/focused. Close the OSD with its **✕** button
+   and verify the process exits and removes `osd.pid`; reopen it from the
+   tray/hotkey/control panel. Press Esc to hide it, then use the same
+   toggle/hotkey to show it again. Open the control panel, open the OSD from
+   it, and click **Pick game** in the OSD: the existing control panel performs
+   the picker (no second `openfg-gui` process appears), and closing the panel
+   exits the OSD child. Run the same live changes
+   from `openfg-cli control` with the status pid and verify `status.json`
+   updates each second and the layer log (with `debug = true`) prints
+   `control:` changes. With the FPS overlay on, verify it stays visible while
+   the activation gate has generation idle and its real/generated counts do
+   not blink to zero after a live multiplier change, pause/resume or gate
+   stop/start.
+10. **Global hotkeys** — run `openfg-tray`, approve the desktop shortcut dialog
+    on first registration (KDE/GNOME Wayland via the GlobalShortcuts portal),
+    then test `Meta+Shift+O` (overlay), `Meta+Shift+G` (pause/resume) and
+    `Meta+Shift+F` (OSD show/hide) while the game is focused. Remap one in the
+    control panel, save, and verify the tray reloads the bindings; clear a
+    binding to disable it. With no active game the overlay/pause hotkeys are
+    no-ops. Never send input to the game from a test script; these are user
+    key presses.
+11. **Pause/resume first frame** — pause during motion, wait a few seconds,
+    resume, and check there is no ghost frame interpolated across the pause
+    gap (the layer resets the pair on resume).
+12. **Swapchain image mode** — the default `extra_swapchain_images = "auto"`
+    adds extra swapchain images to non-sRGB swapchains and leaves sRGB ones at
+    the app's requested count. Verify a native sRGB title (Path of Exile 2 is
+    the reference) starts and runs without crashing; try `"never"` if a game
+    still crashes and `"always"` to compare 3x/4x/fill acquisition on a game
+    that tolerates extra images.
+13. **Dormant start, saved-game auto-start and live attach** — run a Vulkan
+    game that is not yet saved/profile-matched (or with `enabled = false`).
+    Confirm the game starts normally and no `status.json` is written while
+    dormant. In the control panel's **Games** section click **Pick game
+    window…** and click the game window (do not script input into the game;
+    this is a user click). Confirm status appears with the right `.exe` name,
+    generation starts (`generating` and nonzero app/presented fps), the game
+    stays responsive, and the entry is added automatically to
+    `~/.config/openfg/games.json`. Click **Stop frame generation**: status
+    disappears while the game keeps running (passthrough), and `control`
+    records `attached = false`. Double-click the saved entry or use **Attach
+    running game** to attach it again without a restart. Relaunch the game
+    with `enabled = true`: it should now auto-start from the saved list.
+    This was validated with Path of Exile 2 (sRGB, dormant start: attaching
+    reached ~164 app fps / ~327 presented at 2x without crashing) and with
+    Monster Hunter Wilds (VKD3D).
+14. **Saved games, profiles and gate toggle** — right-click a saved game and
+    choose **Set up profile…**: verify a full `profiles/<process>.toml` is
+    written with `enabled = true` and no `[processes]` include/exclude,
+    edit it again, and delete it from the editor/context menu. **Set up video
+    profile…** should write video mode (`video.processes`, multiplier, target,
+    safe) into that profile. Toggle **Activation
+    gate** off: the gate controls hide and saving writes `target_fps = 0` and
+    `max_presented_fps = 0`. Toggle it back on: the previous target/cap values
+    are restored (or it defaults to **Max presented FPS: Auto**). Verify the
+    **Efficiency - 2x** preset turns the gate on and the **Always 2x** presets
+    turn it off. Reload/reopen the panel and confirm the saved gate state
+    persists. Save once with a legacy `[processes]` section in the config and
+    confirm the section is dropped.
 
 ## Synthetic present benchmark
 
@@ -190,8 +264,13 @@ openfg-cli show output:
 
 and:
 
-- The exact test: multiplier, `target_fps`, `max_presented_fps`, `pacing`,
-  `performance_mode`, cross-GPU.
+- The test: multiplier, `fill_fps`, `target_fps`, `max_presented_fps`,
+  `pacing`, `performance_mode`, cross-GPU, overlay and live-OSD control
+  changes (including pause/resume and hotkeys).
+- Live-attach results: `games.json` contents (process names/titles/paths
+  only), profile filenames, and whether click-to-window picking worked on
+  your desktop/compositor (KWin Wayland uses window picking; others fall back
+  to a process list).
 - Frame rate and frame time with the layer on and off.
 - `OPENFG_DEBUG=1 your-game 2>openfg.log` (or the player's command) and the
   first 40 lines around startup plus any error lines.
@@ -207,7 +286,9 @@ and:
   requirements but have not been validated on real hardware here.
 - Mixed-vendor cross-GPU (AMD + NVIDIA, Intel + AMD) is unsupported: the
   current timeline-semaphore handoff uses driver-private `OPAQUE_FD` handles.
-- Video is limited to Vulkan-presenting players. 10-bit and HDR swapchains
+- Video is limited to Vulkan-presenting players. VLC 3/OpenGL has no Vulkan
+  presentation path and is rejected by the picker with an explanation. 10-bit
+  and HDR swapchains
   use the half-float path; HDR10 PQ is interpolated in code values, not
   linear light. Test HDR with an HDR display and an HDR file. PTS-aware
   cadence is not implemented; scene cuts are guarded by `safe = true`.

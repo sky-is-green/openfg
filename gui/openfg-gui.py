@@ -12,13 +12,24 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
+
+import openfg_games
+from openfg_shared import (
+    gui_socket_path,
+    read_status,
+    send_gui_command,
+    status_is_stale,
+    toggle_osd,
+)
 
 APP_NAME = "OpenFG Control"
 VERSION = "0.1.0-preview1"
@@ -321,12 +332,15 @@ def gpu_label(gpu: dict) -> str:
     return f'[{gpu["vendor"]}] {gpu["name"]}  ·  {pci}  ({role})'
 
 
-def load_config() -> dict:
+def load_config(path: Path | None = None) -> dict:
     config = {
         "enabled": False,
         "gpu": "auto",
         "cross_gpu": False,
         "multiplier": 2,
+        "fill_fps": 0,
+        "overlay": False,
+        "extra_swapchain_images": "auto",
         "target_fps": 0,
         "max_presented_fps": 0,
         "performance_mode": False,
@@ -334,15 +348,16 @@ def load_config() -> dict:
         "pacing": "adaptive",
         "present_timing": False,
         "debug": False,
-        "include": [],
-        "exclude": [],
         "video_processes": [],
         "video_multiplier": 4,
         "video_target_fps": 0,
         "video_performance_mode": False,
         "video_safe": True,
+        "hotkey_toggle_overlay": "Meta+Shift+O",
+        "hotkey_pause_generation": "Meta+Shift+G",
+        "hotkey_toggle_osd": "Meta+Shift+F",
     }
-    path = config_path()
+    path = Path(path) if path is not None else config_path()
     if not path.is_file():
         return config
     try:
@@ -356,11 +371,15 @@ def load_config() -> dict:
         config["enabled"] = bool(section.get("enabled", config["enabled"]))
         config["gpu"] = str(section.get("gpu", config["gpu"]))
         config["cross_gpu"] = bool(section.get("cross_gpu", config["cross_gpu"]))
-        for key in ("multiplier", "target_fps", "max_presented_fps"):
+        for key in ("multiplier", "fill_fps", "target_fps",
+                    "max_presented_fps"):
             try:
                 config[key] = int(section.get(key, config[key]))
             except (TypeError, ValueError):
                 pass
+        config["overlay"] = bool(section.get("overlay", config["overlay"]))
+        config["extra_swapchain_images"] = str(section.get(
+            "extra_swapchain_images", config["extra_swapchain_images"]))
         config["performance_mode"] = bool(
             section.get("performance_mode", config["performance_mode"]))
         config["generator"] = str(section.get("generator", config["generator"]))
@@ -368,14 +387,6 @@ def load_config() -> dict:
         config["present_timing"] = bool(
             section.get("present_timing", config["present_timing"]))
         config["debug"] = bool(section.get("debug", config["debug"]))
-    processes = data.get("processes", {})
-    if isinstance(processes, dict):
-        for key in ("include", "exclude"):
-            values = processes.get(key, [])
-            if isinstance(values, str):
-                values = [values]
-            if isinstance(values, list):
-                config[key] = [str(v) for v in values if str(v).strip()]
     video = data.get("video", {})
     if isinstance(video, dict):
         values = video.get("processes", [])
@@ -391,6 +402,12 @@ def load_config() -> dict:
         config["video_performance_mode"] = bool(
             video.get("performance_mode", config["video_performance_mode"]))
         config["video_safe"] = bool(video.get("safe", config["video_safe"]))
+    hotkeys = data.get("hotkeys", {})
+    if isinstance(hotkeys, dict):
+        for key in ("toggle_overlay", "pause_generation", "toggle_osd"):
+            config_key = "hotkey_" + key
+            if key in hotkeys:
+                config[config_key] = str(hotkeys[key])
     return config
 
 
@@ -412,17 +429,16 @@ enabled = {'true' if config['enabled'] else 'false'}
 gpu = {quote(config['gpu'])}
 cross_gpu = {'true' if config['cross_gpu'] else 'false'}
 multiplier = {config['multiplier']}
+fill_fps = {config['fill_fps']}
+overlay = {'true' if config['overlay'] else 'false'}
 target_fps = {config['target_fps']}
 max_presented_fps = {config['max_presented_fps']}
 performance_mode = {'true' if config['performance_mode'] else 'false'}
 generator = {quote(config['generator'])}
 pacing = {quote(config['pacing'])}
+extra_swapchain_images = {quote(config['extra_swapchain_images'])}
 present_timing = {'true' if config['present_timing'] else 'false'}
 debug = {'true' if config['debug'] else 'false'}
-
-[processes]
-include = {array(config['include'])}
-exclude = {array(config['exclude'])}
 
 [video]
 processes = {array(config['video_processes'])}
@@ -430,6 +446,11 @@ multiplier = {config['video_multiplier']}
 target_fps = {config['video_target_fps']}
 performance_mode = {'true' if config['video_performance_mode'] else 'false'}
 safe = {'true' if config['video_safe'] else 'false'}
+
+[hotkeys]
+toggle_overlay = {quote(config['hotkey_toggle_overlay'])}
+pause_generation = {quote(config['hotkey_pause_generation'])}
+toggle_osd = {quote(config['hotkey_toggle_osd'])}
 """
     path.write_text(text, encoding="utf-8")
 
@@ -458,6 +479,345 @@ def hint(text: str) -> QtWidgets.QLabel:
     return label
 
 
+class WheelGuard(QtCore.QObject):
+    """Ignore scroll-wheel changes on combo/spin/slider widgets without focus."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QtCore.QEvent.Wheel and isinstance(
+                obj, (QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox,
+                      QtWidgets.QSlider)):
+            if not obj.hasFocus():
+                event.ignore()
+                return True
+        return False
+
+
+def _set_combo_data(combo: QtWidgets.QComboBox, value) -> None:
+    index = combo.findData(value)
+    combo.setCurrentIndex(index if index >= 0 else 0)
+
+
+class ProfileDialog(QtWidgets.QDialog):
+    """Per-game profile editor opened from the stored games list."""
+
+    def __init__(self, parent, game: dict, base_config: dict,
+                 video_hint: bool = False):
+        super().__init__(parent)
+        self.game = game
+        self.process = game["process"]
+        self.profile_path = openfg_games.profile_path_for(self.process)
+        existing = self.profile_path.is_file()
+        if existing:
+            config = load_config(self.profile_path)
+        else:
+            config = dict(base_config)
+        self.base_config = dict(base_config)
+        self.deleted = False
+
+        self.setWindowTitle(f"Profile — {self.process}")
+        self.resize(560, 840)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+        title = QtWidgets.QLabel(self.process)
+        title.setStyleSheet("font-size:16px; font-weight:700; color:#f2f4f7;")
+        layout.addWidget(title)
+        if game.get("title"):
+            subtitle = QtWidgets.QLabel(game["title"])
+            subtitle.setStyleSheet("color:#9aa0a6; font-size:12px;")
+            layout.addWidget(subtitle)
+        layout.addWidget(hint(
+            "A profile is a complete config for this game only. Enabled "
+            "profiles start automatically when the game launches; saving "
+            "changes applies on the next game start. Use video mode for a "
+            "Vulkan video player."))
+
+        form = QtWidgets.QFormLayout()
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
+
+        self.auto_enabled = QtWidgets.QCheckBox(
+            "Start frame generation automatically for this game")
+        self.auto_enabled.setChecked(bool(config.get("enabled", True)))
+        form.addRow("", self.auto_enabled)
+
+        self.multiplier = QtWidgets.QComboBox()
+        for value in (2, 3, 4):
+            self.multiplier.addItem(
+                f"{value}x  ({value - 1} generated per real frame)", value)
+        _set_combo_data(self.multiplier, config.get("multiplier", 2))
+        form.addRow("Multiplier:", self.multiplier)
+
+        self.fill_fps = QtWidgets.QSpinBox()
+        self.fill_fps.setRange(0, 1000)
+        self.fill_fps.setSingleStep(5)
+        self.fill_fps.setSpecialValueText("Off")
+        self.fill_fps.setSuffix(" fps")
+        self.fill_fps.setValue(int(config.get("fill_fps", 0)))
+        form.addRow("Fill target:", self.fill_fps)
+
+        self.overlay = QtWidgets.QCheckBox("Show FPS overlay")
+        self.overlay.setChecked(bool(config.get("overlay", False)))
+        form.addRow("", self.overlay)
+
+        self.generator = QtWidgets.QComboBox()
+        for value, label in (
+            ("ffx", "FidelityFX optical flow (default, fast)"),
+            ("flow", "OpenFG optical flow (alternative, slower)"),
+            ("blend", "Linear blend (testing baseline)"),
+            ("hold", "Hold current frame (testing)"),
+            ("off", "Off / timing only"),
+        ):
+            self.generator.addItem(label, value)
+        _set_combo_data(self.generator, config.get("generator", "ffx"))
+        form.addRow("Generator:", self.generator)
+
+        self.performance = QtWidgets.QCheckBox(
+            "Performance mode (half-resolution flow)")
+        self.performance.setChecked(bool(config.get("performance_mode", False)))
+        form.addRow("", self.performance)
+
+        self.extra_images = QtWidgets.QComboBox()
+        for value, label in (
+            ("auto", "Auto (skip sRGB swapchains)"),
+            ("always", "Always add extra images"),
+            ("never", "Never add extra images"),
+        ):
+            self.extra_images.addItem(label, value)
+        _set_combo_data(self.extra_images,
+                        config.get("extra_swapchain_images", "auto"))
+        form.addRow("Extra swapchain images:", self.extra_images)
+
+        self.video_mode = QtWidgets.QCheckBox(
+            "Video player profile (video multiplier, target and scene-cut guard)")
+        self.video_mode.setToolTip(
+            "Apply the video profile to this process. Common players such as "
+            "mpv and VLC with a Vulkan output are also detected automatically.")
+        form.addRow("", self.video_mode)
+
+        self.gate_enabled = QtWidgets.QCheckBox("Enable activation gate")
+        self.gate_enabled.setStyleSheet("font-weight:600;")
+        form.addRow("", self.gate_enabled)
+        layout.addLayout(form)
+
+        self.gate_panel = QtWidgets.QWidget()
+        gate_form = QtWidgets.QFormLayout(self.gate_panel)
+        gate_form.setContentsMargins(14, 2, 0, 2)
+        gate_form.setFieldGrowthPolicy(
+            QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.target_fps = QtWidgets.QSpinBox()
+        self.target_fps.setRange(0, 1000)
+        self.target_fps.setSingleStep(5)
+        self.target_fps.setSpecialValueText("Auto")
+        self.target_fps.setSuffix(" fps")
+        self.target_fps.setToolTip(
+            "Manual source-rate gate: generate only below this native fps. "
+            "0 = auto/off.")
+        gate_form.addRow("Start below (source):", self.target_fps)
+
+        self.max_presented = QtWidgets.QComboBox()
+        self.max_presented.addItem("Off", 0)
+        self.max_presented.addItem("Auto (display refresh)", -1)
+        self.max_presented.addItem("Custom", 1)
+        self.max_presented_spin = QtWidgets.QSpinBox()
+        self.max_presented_spin.setRange(20, 1000)
+        self.max_presented_spin.setSingleStep(5)
+        self.max_presented_spin.setSuffix(" presented fps")
+        cap_row = QtWidgets.QHBoxLayout()
+        cap_row.addWidget(self.max_presented, 1)
+        cap_row.addWidget(self.max_presented_spin)
+        gate_form.addRow("Max presented FPS:", cap_row)
+
+        self.pacing = QtWidgets.QComboBox()
+        self.pacing.addItem("Adaptive (wait for a sustained drop)", "adaptive")
+        self.pacing.addItem("Capped source (start immediately)", "capped")
+        _set_combo_data(self.pacing, config.get("pacing", "adaptive"))
+        gate_form.addRow("Pacing:", self.pacing)
+        layout.addWidget(self.gate_panel)
+
+        cap = int(config.get("max_presented_fps", 0))
+        if cap == -1:
+            self.max_presented.setCurrentIndex(1)
+        elif cap >= 20:
+            self.max_presented.setCurrentIndex(2)
+            self.max_presented_spin.setValue(cap)
+        else:
+            self.max_presented.setCurrentIndex(0)
+        if not (20 <= self.max_presented_spin.value() <= 1000):
+            self.max_presented_spin.setValue(165)
+        self.target_fps.setValue(int(config.get("target_fps", 0)))
+        self.max_presented_spin.setVisible(self.max_presented.currentData() == 1)
+        self._gate_restore = None
+        gate_on = self.target_fps.value() != 0 or cap != 0
+        if gate_on:
+            self._gate_restore = (
+                self.target_fps.value(), self.max_presented.currentData(),
+                self.max_presented_spin.value())
+        self._loading_gate = True
+        self.gate_enabled.setChecked(gate_on)
+        self._loading_gate = False
+        self.gate_panel.setVisible(gate_on)
+        self.gate_enabled.toggled.connect(self._gate_toggled)
+        self.max_presented.currentIndexChanged.connect(
+            lambda: self.max_presented_spin.setVisible(
+                self.max_presented.currentData() == 1))
+
+        self.video_panel = QtWidgets.QWidget()
+        video_form = QtWidgets.QFormLayout(self.video_panel)
+        video_form.setContentsMargins(14, 2, 0, 2)
+        video_form.setFieldGrowthPolicy(
+            QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.video_multiplier = QtWidgets.QComboBox()
+        for value in (2, 3, 4):
+            self.video_multiplier.addItem(f"{value}x", value)
+        _set_combo_data(self.video_multiplier,
+                        config.get("video_multiplier", 4))
+        video_form.addRow("Video multiplier:", self.video_multiplier)
+        self.video_target_fps = QtWidgets.QSpinBox()
+        self.video_target_fps.setRange(0, 1000)
+        self.video_target_fps.setSingleStep(5)
+        self.video_target_fps.setSpecialValueText("Always generate")
+        self.video_target_fps.setSuffix(" fps")
+        self.video_target_fps.setValue(int(config.get("video_target_fps", 0)))
+        self.video_target_fps.setToolTip(
+            "Video source-rate limit. 0 = always generate (recommended for 24 fps video).")
+        video_form.addRow("Video target FPS:", self.video_target_fps)
+        self.video_performance = QtWidgets.QCheckBox(
+            "Video performance mode (half-resolution flow)")
+        self.video_performance.setChecked(
+            bool(config.get("video_performance_mode", False)))
+        video_form.addRow("", self.video_performance)
+        self.video_safe = QtWidgets.QCheckBox(
+            "Scene-cut guard (show the current frame on a hard cut)")
+        self.video_safe.setChecked(bool(config.get("video_safe", True)))
+        video_form.addRow("", self.video_safe)
+        layout.addWidget(self.video_panel)
+        video_names = {
+            str(v).replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+            for v in config.get("video_processes", [])}
+        video_on = (video_hint or openfg_games.is_video_process(self.process) or
+                    self.process.lower() in video_names)
+        self.video_mode.setChecked(video_on)
+        self.video_panel.setVisible(video_on)
+        self.video_mode.toggled.connect(self.video_panel.setVisible)
+
+        self.debug = QtWidgets.QCheckBox("Debug logging")
+        self.debug.setChecked(bool(config.get("debug", False)))
+        layout.addWidget(self.debug)
+        layout.addStretch(1)
+
+        buttons = QtWidgets.QHBoxLayout()
+        if existing:
+            delete = QtWidgets.QPushButton("Delete profile")
+            delete.setToolTip("Remove this game's profile file")
+            delete.clicked.connect(self._delete)
+            buttons.addWidget(delete)
+        buttons.addStretch(1)
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        save = QtWidgets.QPushButton("Save profile")
+        save.setDefault(True)
+        save.clicked.connect(self._save)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout.addLayout(buttons)
+
+    def _gate_toggled(self, checked):
+        if self._loading_gate:
+            return
+        if checked:
+            if self._gate_restore:
+                target, mode, spin = self._gate_restore
+                self.target_fps.setValue(target)
+                self.max_presented.setCurrentIndex(
+                    max(0, self.max_presented.findData(mode)))
+                self.max_presented_spin.setValue(spin)
+            else:
+                self.target_fps.setValue(0)
+                self.max_presented.setCurrentIndex(
+                    self.max_presented.findData(-1))
+            self.gate_panel.setVisible(True)
+        else:
+            self._gate_restore = (
+                self.target_fps.value(), self.max_presented.currentData(),
+                self.max_presented_spin.value())
+            self.target_fps.setValue(0)
+            self.max_presented.setCurrentIndex(
+                self.max_presented.findData(0))
+            self.gate_panel.setVisible(False)
+
+    def _collect(self) -> dict:
+        config = dict(self.base_config)
+        config["enabled"] = self.auto_enabled.isChecked()
+        config["multiplier"] = int(self.multiplier.currentData())
+        config["fill_fps"] = int(self.fill_fps.value())
+        config["overlay"] = self.overlay.isChecked()
+        config["generator"] = self.generator.currentData()
+        config["performance_mode"] = self.performance.isChecked()
+        config["extra_swapchain_images"] = self.extra_images.currentData()
+        config["video_processes"] = (
+            [self.process] if self.video_mode.isChecked() else [])
+        config["video_multiplier"] = int(self.video_multiplier.currentData())
+        config["video_target_fps"] = int(self.video_target_fps.value())
+        config["video_performance_mode"] = self.video_performance.isChecked()
+        config["video_safe"] = self.video_safe.isChecked()
+        if self.gate_enabled.isChecked():
+            config["target_fps"] = int(self.target_fps.value())
+            mode = int(self.max_presented.currentData())
+            config["max_presented_fps"] = (
+                int(self.max_presented_spin.value()) if mode == 1 else mode)
+        else:
+            config["target_fps"] = 0
+            config["max_presented_fps"] = 0
+        config["pacing"] = self.pacing.currentData()
+        config["debug"] = self.debug.isChecked()
+        return config
+
+    def _save(self):
+        config = self._collect()
+        if config["target_fps"] != 0 and config["target_fps"] < 20:
+            QtWidgets.QMessageBox.warning(
+                self, "Profile", "Start below must be 0 (auto) or at least 20 fps.")
+            return
+        if config["video_target_fps"] != 0 and config["video_target_fps"] < 20:
+            QtWidgets.QMessageBox.warning(
+                self, "Profile", "Video target FPS must be 0 or at least 20 fps.")
+            return
+        try:
+            directory = self.profile_path.parent
+            with tempfile.TemporaryDirectory(prefix="openfg-profile-") as temp:
+                probe = Path(temp) / "profile.toml"
+                save_config_to(probe, config)
+                ok, message = run_cli_validate(probe)
+            if not ok:
+                QtWidgets.QMessageBox.warning(self, "Profile", message)
+                return
+            directory.mkdir(parents=True, exist_ok=True)
+            save_config_to(self.profile_path, config)
+        except OSError as error:
+            QtWidgets.QMessageBox.warning(
+                self, "Profile", f"Cannot write {self.profile_path}: {error}")
+            return
+        self.accept()
+
+    def _delete(self):
+        answer = QtWidgets.QMessageBox.question(
+            self, "Delete profile",
+            f"Delete the profile for {self.process}?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+        if answer != QtWidgets.QMessageBox.Yes:
+            return
+        try:
+            self.profile_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            QtWidgets.QMessageBox.warning(
+                self, "Profile", f"Cannot delete {self.profile_path}: {error}")
+            return
+        self.deleted = True
+        self.accept()
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -465,6 +825,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.resize(1100, 1000)
         self.gpus = enumerate_gpus()
         self.config = load_config()
+        self._pick_proc = None
+        self._pick_timer = QtCore.QTimer(self)
+        self._pick_timer.setInterval(100)
+        self._pick_timer.timeout.connect(self._poll_pick)
+        self._attach_pending = None
+        self._attach_timer = QtCore.QTimer(self)
+        self._attach_timer.setInterval(150)
+        self._attach_timer.timeout.connect(self._poll_attach)
+        self._live_timer = QtCore.QTimer(self)
+        self._live_timer.setInterval(500)
+        self._live_timer.timeout.connect(self._refresh_live_status)
+        self._last_status_key = None
 
         outer = QtWidgets.QWidget()
         outer_layout = QtWidgets.QVBoxLayout(outer)
@@ -512,20 +884,80 @@ class MainWindow(QtWidgets.QMainWindow):
 
         path_label = QtWidgets.QLabel(
             f"Config: {short_path(config_path())}  ·  "
-            "changes apply to newly started applications")
+            "settings apply to newly started applications; attach a running "
+            "window from Games below")
         path_label.setStyleSheet("color:#7f8790; font-size:11px;")
         root.addWidget(path_label)
 
         # Master switch
-        self.enabled = QtWidgets.QCheckBox("Enable frame generation")
+        self.enabled = QtWidgets.QCheckBox(
+            "Auto-start configured games and profiles")
         self.enabled.setChecked(self.config["enabled"])
         self.enabled.setStyleSheet(
             "font-size:14px; font-weight:600; padding:2px 0;")
+        self.enabled.setToolTip(
+            "Saved games, automatically detected video players and per-game "
+            "profiles start frame generation when they launch. Live window "
+            "attach in Games works even when this is off.")
         root.addWidget(self.enabled)
 
         self.summary = QtWidgets.QLabel("")
         self.summary.setWordWrap(True)
         root.addWidget(self.summary)
+
+        # Games picker and stored list
+        games_group = QtWidgets.QGroupBox("Games")
+        games_layout = QtWidgets.QVBoxLayout(games_group)
+        games_layout.addWidget(hint(
+            "Click Pick game window, then click the running game or Vulkan "
+            "video window. Frame generation starts live for that process and "
+            "the game is saved to this list automatically; no need to find "
+            "its .exe. Saved games start automatically on later launches when "
+            "Auto-start is on. Right-click a saved entry to set up its game "
+            "or video profile, attach it again or remove it."))
+        pick_row = QtWidgets.QHBoxLayout()
+        pick_row.setSpacing(8)
+        self.pick_game_button = QtWidgets.QPushButton("Pick game window…")
+        self.pick_game_button.setMinimumHeight(34)
+        self.pick_game_button.setToolTip(
+            "Hide this window, click the game window (Esc cancels), and "
+            "start frame generation for it without restarting the game.")
+        self.pick_game_button.clicked.connect(self.pick_game_window)
+        self.detach_button = QtWidgets.QPushButton("Stop frame generation")
+        self.detach_button.setToolTip(
+            "Detach live and return the active game to its native presentation")
+        self.detach_button.clicked.connect(self.stop_attached_game)
+        self.detach_button.setEnabled(False)
+        pick_row.addWidget(self.pick_game_button)
+        pick_row.addWidget(self.detach_button)
+        pick_row.addStretch(1)
+        games_layout.addLayout(pick_row)
+
+        self.game_status_label = QtWidgets.QLabel("No game attached.")
+        self.game_status_label.setWordWrap(True)
+        self.game_status_label.setStyleSheet(
+            "color:#aab3bf; padding:7px 9px; background:#1a1f26; "
+            "border:1px solid #2b333d; border-radius:6px; font-size:12px;")
+        games_layout.addWidget(self.game_status_label)
+
+        self.games_list = QtWidgets.QListWidget()
+        self.games_list.setMinimumHeight(84)
+        self.games_list.setMaximumHeight(170)
+        self.games_list.setContextMenuPolicy(QtCore.Qt.CustomContextMenu)
+        self.games_list.customContextMenuRequested.connect(
+            self.show_game_context_menu)
+        self.games_list.itemDoubleClicked.connect(self._game_double_clicked)
+        self.games_list.setToolTip(
+            "Saved games are added when you pick/attach a window. Right-click "
+            "for its profile; double-click to attach a running game.")
+        games_layout.addWidget(self.games_list)
+        games_layout.addWidget(hint(
+            "Stored games live in ~/.config/openfg/games.json. Per-game "
+            "profiles are full configs in ~/.config/openfg/profiles/; a "
+            "profile overrides the defaults when enabled at the next game "
+            "launch."))
+        root.addWidget(games_group)
+        self.refresh_games_list()
 
         # Presets
         presets = QtWidgets.QGroupBox("Presets")
@@ -619,6 +1051,22 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         form.addRow("Multiplier:", self.multiplier)
 
+        self.fill_fps = QtWidgets.QSpinBox()
+        self.fill_fps.setRange(0, 1000)
+        self.fill_fps.setSingleStep(5)
+        self.fill_fps.setSpecialValueText("Off")
+        self.fill_fps.setSuffix(" fps")
+        self.fill_fps.setValue(self.config["fill_fps"])
+        self.fill_fps.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.fill_fps.setToolTip(
+            "Fill generated frames up to this presented frame rate (real + "
+            "generated). 0 = off. The multiplier still bounds the frames "
+            "inserted before each real frame. Can also be changed live in "
+            "the OSD."
+        )
+        form.addRow("Fill target:", self.fill_fps)
+
         self.generator = QtWidgets.QComboBox()
         for value, label in (
             ("ffx", "FidelityFX optical flow (default, fast)"),
@@ -649,6 +1097,37 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         form.addRow("", self.performance)
 
+        self.swapchain_images = QtWidgets.QComboBox()
+        for value, label in (
+            ("auto", "Auto (skip sRGB swapchains)"),
+            ("always", "Always add extra images"),
+            ("never", "Never add extra images"),
+        ):
+            self.swapchain_images.addItem(label, value)
+        self.swapchain_images.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        index = self.swapchain_images.findData(
+            self.config["extra_swapchain_images"])
+        self.swapchain_images.setCurrentIndex(index if index >= 0 else 0)
+        self.swapchain_images.setToolTip(
+            "Extra swapchain images give the layer more free images to "
+            "acquire for 3x/4x and fill targets. Auto adds them to non-sRGB "
+            "swapchains and leaves sRGB swapchains at the app's requested "
+            "count (some native Vulkan games, such as Path of Exile 2, crash "
+            "if the count changes). Always is the old behaviour; Never keeps "
+            "the requested count everywhere."
+        )
+        form.addRow("Extra swapchain images:", self.swapchain_images)
+
+        self.overlay = QtWidgets.QCheckBox(
+            "Show FPS overlay (real and generated frames per second)")
+        self.overlay.setChecked(self.config["overlay"])
+        self.overlay.setToolTip(
+            "Show the diagnostic overlay in the game. It can also be toggled "
+            "live from the OSD, tray or global hotkey without restarting."
+        )
+        form.addRow("", self.overlay)
+
         settings_layout.addLayout(form)
         settings_layout.addWidget(hint(
             "FFX falls back to OpenFG flow when the GPU lacks its requirements."))
@@ -658,6 +1137,18 @@ class MainWindow(QtWidgets.QMainWindow):
         # Activation gate
         gate = QtWidgets.QGroupBox("Activation gate")
         gate_layout = QtWidgets.QVBoxLayout(gate)
+        self.gate_enabled = QtWidgets.QCheckBox("Enable activation gate")
+        self.gate_enabled.setStyleSheet(
+            "font-size:14px; font-weight:600; padding:2px 0;")
+        self.gate_enabled.setToolTip(
+            "When on, generation starts only below the gate and these "
+            "settings control it. When off, generation runs on every real "
+            "frame and the gate controls are hidden.")
+        gate_layout.addWidget(self.gate_enabled)
+        self.gate_panel = QtWidgets.QWidget()
+        gate_panel_layout = QtWidgets.QVBoxLayout(self.gate_panel)
+        gate_panel_layout.setContentsMargins(0, 0, 0, 0)
+        gate_panel_layout.setSpacing(8)
         gate_form = QtWidgets.QFormLayout()
         gate_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
 
@@ -724,46 +1215,38 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.target_note = hint("")
         self.cadence_note = hint("")
-        gate_layout.addLayout(gate_form)
-        gate_layout.addWidget(self.target_note)
-        gate_layout.addWidget(self.cadence_note)
-        gate_layout.addWidget(hint(
+        gate_panel_layout.addLayout(gate_form)
+        gate_panel_layout.addWidget(self.target_note)
+        gate_panel_layout.addWidget(self.cadence_note)
+        gate_panel_layout.addWidget(hint(
             "Above the gate, generation is off; below it, generated frames "
             "are inserted. This controls efficiency, not input latency. "
             "2x adds the least display delay; 3x/4x add more."))
+        gate_layout.addWidget(self.gate_panel)
         root.addWidget(gate)
 
-        # Process filters
-        processes = QtWidgets.QGroupBox("Application filter")
-        process_layout = QtWidgets.QGridLayout(processes)
-        process_layout.addWidget(QtWidgets.QLabel("Apply to (one per line):"), 0, 0)
-        process_layout.addWidget(QtWidgets.QLabel("Never apply to (one per line):"), 0, 1)
-        self.include = QtWidgets.QPlainTextEdit("\n".join(self.config["include"]))
-        self.exclude = QtWidgets.QPlainTextEdit("\n".join(self.config["exclude"]))
-        self.include.setPlaceholderText("empty = all applications")
-        self.exclude.setPlaceholderText("empty = none")
-        for edit in (self.include, self.exclude):
-            edit.setMinimumHeight(80)
-            edit.setMaximumHeight(110)
-        process_layout.addWidget(self.include, 1, 0)
-        process_layout.addWidget(self.exclude, 1, 1)
-        process_layout.addWidget(hint(
-            "Limits which Vulkan applications OpenFG attaches to. Wine/Proton "
-            "games use their .exe name. Case-insensitive; * and ? wildcards. "
-            "Exclude wins."
-        ), 2, 0, 1, 2)
-        root.addWidget(processes)
+        self._gate_restore = None
+        gate_on = (int(self.config["target_fps"]) != 0 or
+                   int(self.config["max_presented_fps"]) != 0)
+        if gate_on:
+            self._gate_restore = (
+                int(self.target_fps.value()),
+                int(self.max_presented.currentData()),
+                int(self.max_presented_spin.value()))
+        self._loading_gate = True
+        self.gate_enabled.setChecked(gate_on)
+        self._loading_gate = False
+        self.gate_panel.setVisible(gate_on)
+        self.gate_enabled.toggled.connect(self._gate_toggled)
 
         # Video profile
         video = QtWidgets.QGroupBox("Video profile")
         video_layout = QtWidgets.QGridLayout(video)
-        video_layout.addWidget(QtWidgets.QLabel("Players (one per line):"), 0, 0, 1, 2)
-        self.video_processes = QtWidgets.QPlainTextEdit(
-            "\n".join(self.config["video_processes"]))
-        self.video_processes.setPlaceholderText("empty = video profile disabled")
-        self.video_processes.setMinimumHeight(56)
-        self.video_processes.setMaximumHeight(70)
-        video_layout.addWidget(self.video_processes, 1, 0, 1, 2)
+        video_layout.addWidget(hint(
+            "Vulkan video players (mpv --vo=gpu-next --gpu-api=vulkan, VLC "
+            "with a Vulkan output, etc.) are detected automatically and use "
+            "these defaults. A per-game profile can also select video mode."),
+            0, 0, 1, 2)
 
         self.video_multiplier = QtWidgets.QComboBox()
         self.video_multiplier.setSizePolicy(
@@ -772,8 +1255,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.video_multiplier.addItem(f"{value}x", value)
         index = self.video_multiplier.findData(self.config["video_multiplier"])
         self.video_multiplier.setCurrentIndex(index if index >= 0 else 2)
-        video_layout.addWidget(QtWidgets.QLabel("Multiplier:"), 2, 0)
-        video_layout.addWidget(self.video_multiplier, 2, 1)
+        video_layout.addWidget(QtWidgets.QLabel("Multiplier:"), 1, 0)
+        video_layout.addWidget(self.video_multiplier, 1, 1)
 
         self.video_target_fps = QtWidgets.QSpinBox()
         self.video_target_fps.setSizePolicy(
@@ -783,13 +1266,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.video_target_fps.setSpecialValueText("Always generate")
         self.video_target_fps.setSuffix(" fps")
         self.video_target_fps.setValue(self.config["video_target_fps"])
-        video_layout.addWidget(QtWidgets.QLabel("Target FPS:"), 3, 0)
-        video_layout.addWidget(self.video_target_fps, 3, 1)
+        video_layout.addWidget(QtWidgets.QLabel("Target FPS:"), 2, 0)
+        video_layout.addWidget(self.video_target_fps, 2, 1)
 
         self.video_performance = QtWidgets.QCheckBox(
             "Performance mode (half-resolution flow)")
         self.video_performance.setChecked(self.config["video_performance_mode"])
-        video_layout.addWidget(self.video_performance, 4, 0, 1, 2)
+        video_layout.addWidget(self.video_performance, 3, 0, 1, 2)
 
         self.video_safe = QtWidgets.QCheckBox(
             "Scene-cut guard (show the current frame on a hard cut)")
@@ -798,11 +1281,12 @@ class MainWindow(QtWidgets.QMainWindow):
             "Detect unrelated frames and show the current one instead of "
             "blending across a hard cut. Small per-frame cost."
         )
-        video_layout.addWidget(self.video_safe, 5, 0, 1, 2)
+        video_layout.addWidget(self.video_safe, 4, 0, 1, 2)
         video_layout.addWidget(hint(
-            "Overrides multiplier, target and performance mode for these "
-            "players. Requires a Vulkan-presenting player (mpv/gpu-next)."
-        ), 6, 0, 1, 2)
+            "Overrides the game multiplier, target and performance mode for "
+            "detected video players. Requires a Vulkan-presenting player; "
+            "VLC 3/OpenGL is not visible to the Vulkan layer."
+        ), 5, 0, 1, 2)
         root.addWidget(video)
 
         # Benchmarking and logs
@@ -828,6 +1312,56 @@ class MainWindow(QtWidgets.QMainWindow):
             "Present timing adds VK_KHR_present_id/present_wait and can "
             "change compositor pacing. Keep it separate from normal play."))
         root.addWidget(diagnostics)
+
+        # Live OSD and global hotkeys
+        live = QtWidgets.QGroupBox("Live OSD and hotkeys")
+        live_layout = QtWidgets.QVBoxLayout(live)
+        live_layout.addWidget(hint(
+            "OpenFG OSD is a small translucent always-on-top helper that "
+            "toggles the overlay, pauses generation and changes the "
+            "multiplier/fill/start-below live, without restarting the game. "
+            "It is a separate window, not part of the game."))
+        hotkey_form = QtWidgets.QFormLayout()
+        hotkey_form.setFieldGrowthPolicy(
+            QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.hotkey_edits = {}
+        for key, label, tooltip in (
+            ("hotkey_toggle_overlay", "Toggle overlay",
+             "Show/hide the in-game FPS overlay"),
+            ("hotkey_pause_generation", "Pause generation",
+             "Pause/resume frame generation without restarting"),
+            ("hotkey_toggle_osd", "Open / hide OSD",
+             "Show or hide the live control OSD"),
+        ):
+            row = QtWidgets.QHBoxLayout()
+            edit = QtWidgets.QKeySequenceEdit()
+            edit.setKeySequence(QtGui.QKeySequence(self.config[key]))
+            edit.setToolTip(tooltip + ". Click and press a shortcut; clear to disable.")
+            edit.setSizePolicy(
+                QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+            clear = QtWidgets.QPushButton("Clear")
+            clear.setToolTip("Disable this shortcut")
+            clear.clicked.connect(lambda checked=False, e=edit: e.clear())
+            row.addWidget(edit, 1)
+            row.addWidget(clear)
+            hotkey_form.addRow(label + ":", row)
+            self.hotkey_edits[key] = edit
+        live_layout.addLayout(hotkey_form)
+        live_layout.addWidget(hint(
+            "Global shortcuts are registered by openfg-tray through the "
+            "desktop GlobalShortcuts portal (KDE/GNOME Wayland). Leave a "
+            "binding empty to disable it. Changes apply when the tray is "
+            "running and reloads the saved config."))
+        live_actions = QtWidgets.QHBoxLayout()
+        osd_button = QtWidgets.QPushButton("Open live OSD")
+        osd_button.setToolTip(
+            "Show or hide the translucent live control window for the "
+            "active game. When opened here it stays attached to this app.")
+        osd_button.clicked.connect(lambda: toggle_osd(os.getpid()))
+        live_actions.addWidget(osd_button)
+        live_actions.addStretch(1)
+        live_layout.addLayout(live_actions)
+        root.addWidget(live)
 
         # Status and buttons
         self.status = QtWidgets.QLabel("")
@@ -887,13 +1421,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.target_fps.valueChanged,
             self.max_presented_spin.valueChanged,
             self.multiplier.currentIndexChanged,
+            self.fill_fps.valueChanged,
             self.gpu.currentIndexChanged,
             self.gpu.editTextChanged,
             self.video_multiplier.currentIndexChanged,
             self.video_safe.toggled,
         ):
             signal.connect(self._update_summary)
-        self.video_processes.textChanged.connect(self._update_summary)
         self.target_fps.valueChanged.connect(self._update_target_note)
         self.max_presented.currentIndexChanged.connect(self._update_cap_state)
         self.max_presented_spin.valueChanged.connect(self._update_target_note)
@@ -901,12 +1435,426 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pacing.currentIndexChanged.connect(self._update_target_note)
         self._update_target_note()
         self._update_summary()
+        self._live_timer.start()
+        self._refresh_live_status()
 
     def _wrap_tooltips(self) -> None:
         for widget in self.findChildren(QtWidgets.QWidget):
             text = widget.toolTip()
             if text:
                 widget.setToolTip(wrap_tooltip(text))
+
+    def _gate_toggled(self, checked: bool) -> None:
+        if self._loading_gate:
+            return
+        if checked:
+            if self._gate_restore:
+                target, mode, spin = self._gate_restore
+                self.target_fps.setValue(int(target))
+                self.max_presented.setCurrentIndex(
+                    max(0, self.max_presented.findData(mode)))
+                self.max_presented_spin.setValue(int(spin))
+            else:
+                self.target_fps.setValue(0)
+                self.max_presented.setCurrentIndex(
+                    self.max_presented.findData(-1))
+            self._gate_restore = (
+                int(self.target_fps.value()),
+                int(self.max_presented.currentData()),
+                int(self.max_presented_spin.value()))
+            self.gate_panel.setVisible(True)
+        else:
+            self._gate_restore = (
+                int(self.target_fps.value()),
+                int(self.max_presented.currentData()),
+                int(self.max_presented_spin.value()))
+            self.target_fps.setValue(0)
+            self.max_presented.setCurrentIndex(self.max_presented.findData(0))
+            self.gate_panel.setVisible(False)
+        self._update_target_note()
+        self._update_summary()
+
+    def _apply_gate(self, enabled: bool, target: int = 0,
+                    max_mode: int | None = None,
+                    max_spin: int | None = None) -> None:
+        self._loading_gate = True
+        self.gate_enabled.setChecked(bool(enabled))
+        self._loading_gate = False
+        if enabled:
+            self.target_fps.setValue(int(target))
+            if max_mode is not None:
+                self.max_presented.setCurrentIndex(
+                    max(0, self.max_presented.findData(max_mode)))
+            if max_spin is not None:
+                self.max_presented_spin.setValue(int(max_spin))
+            self._gate_restore = (
+                int(self.target_fps.value()),
+                int(self.max_presented.currentData()),
+                int(self.max_presented_spin.value()))
+        else:
+            self._gate_restore = None
+            self.target_fps.setValue(0)
+            self.max_presented.setCurrentIndex(self.max_presented.findData(0))
+        self.gate_panel.setVisible(bool(enabled))
+        self._update_target_note()
+        self._update_summary()
+
+    # ---- games list, live attach and profiles ---------------------------
+
+    def refresh_games_list(self) -> None:
+        if not hasattr(self, "games_list"):
+            return
+        self.games_list.clear()
+        for game in openfg_games.load_games():
+            process = game["process"]
+            profile = openfg_games.has_profile(process)
+            label = process
+            title = game.get("title", "")
+            if title and title.lower() != process.lower():
+                label = f"{title}  ·  {process}"
+            if openfg_games.is_video_process(process):
+                label += "   [video]"
+            if profile:
+                label += "   [profile]"
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, game)
+            tip = process
+            if game.get("path"):
+                tip += f"\n{game['path']}"
+            if profile:
+                tip += ("\nProfile: " +
+                        short_path(openfg_games.profile_path_for(process)))
+            item.setToolTip(tip)
+            self.games_list.addItem(item)
+
+    def _game_double_clicked(self, item) -> None:
+        game = item.data(QtCore.Qt.UserRole)
+        if isinstance(game, dict):
+            self.attach_stored_game(game)
+
+    def show_game_context_menu(self, position) -> None:
+        item = self.games_list.itemAt(position)
+        if item is None:
+            return
+        game = item.data(QtCore.Qt.UserRole)
+        if not isinstance(game, dict):
+            return
+        profile = openfg_games.has_profile(game["process"])
+        menu = QtWidgets.QMenu(self)
+        edit = menu.addAction("Set up profile…" if not profile else "Edit profile…")
+        video_edit = None
+        if not profile and not openfg_games.is_video_process(game["process"]):
+            video_edit = menu.addAction("Set up video profile…")
+        attach = menu.addAction("Attach running game")
+        menu.addSeparator()
+        remove = menu.addAction("Remove from list")
+        delete = menu.addAction("Delete profile") if profile else None
+        chosen = menu.exec(self.games_list.mapToGlobal(position))
+        if chosen == edit:
+            self.open_profile_editor(game)
+        elif video_edit is not None and chosen == video_edit:
+            self.open_profile_editor(game, video_hint=True)
+        elif chosen == attach:
+            self.attach_stored_game(game)
+        elif chosen == remove:
+            openfg_games.remove_game(game["process"])
+            self.refresh_games_list()
+            self._set_status(f"Removed {game['process']} from the games list.")
+        elif delete is not None and chosen == delete:
+            answer = QtWidgets.QMessageBox.question(
+                self, "Delete profile",
+                f"Delete the profile for {game['process']}?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+            if answer != QtWidgets.QMessageBox.Yes:
+                return
+            try:
+                openfg_games.profile_path_for(game["process"]).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                self._set_status(f"Cannot delete profile: {error}", True)
+                return
+            self.refresh_games_list()
+            self._set_status(f"Deleted profile for {game['process']}.")
+
+    def open_profile_editor(self, game: dict, video_hint: bool = False) -> None:
+        dialog = ProfileDialog(self, game, self._collect(), video_hint=video_hint)
+        dialog.exec()
+        self.refresh_games_list()
+        if dialog.deleted:
+            self._set_status(f"Deleted profile for {game['process']}.")
+        elif dialog.result() == QtWidgets.QDialog.Accepted:
+            self._set_status(
+                f"Saved profile for {game['process']}; it applies at the "
+                "next game launch.")
+
+    def attach_stored_game(self, game: dict) -> None:
+        if self._pick_proc is not None or self._attach_pending:
+            return
+        pids = openfg_games.find_running_pids(game["process"])
+        if not pids:
+            self._set_status(
+                f"{game['process']} is not running. Start it first, or "
+                "right-click the entry to set up its profile.", True)
+            self._last_status_key = None
+            self._refresh_live_status()
+            return
+        status = read_status()
+        active_pid = 0
+        if status and not status_is_stale(status):
+            try:
+                active_pid = int(status.get("pid", 0))
+            except (TypeError, ValueError):
+                active_pid = 0
+        pid = active_pid if active_pid in pids else pids[0]
+        self.start_attach(pid, game.get("title", ""), game["process"],
+                          game.get("path", ""))
+
+    def start_attach(self, pid: int, title: str, process_hint: str = "",
+                     path_hint: str = "") -> None:
+        if self._attach_pending is not None:
+            return
+        pid = int(pid)
+        ok, snapshot = openfg_games.attach_pid(pid)
+        if not ok:
+            self._set_status(
+                f"Cannot write {short_path(openfg_games.control_path())}.", True)
+            self._last_status_key = None
+            self._refresh_live_status()
+            return
+        self._attach_pending = {
+            "pid": pid,
+            "title": title or "",
+            "process": process_hint or "",
+            "path": path_hint or "",
+            "snapshot": snapshot,
+            "deadline": time.monotonic() + 3.5,
+            "started_ms": int(time.time() * 1000),
+        }
+        self.pick_game_button.setEnabled(False)
+        self.detach_button.setEnabled(False)
+        name = process_hint or title or f"pid {pid}"
+        self.game_status_label.setText(
+            f"Attaching to {name} (pid {pid})…")
+        self._attach_timer.start()
+
+    def _poll_attach(self) -> None:
+        pending = self._attach_pending
+        if not pending:
+            self._attach_timer.stop()
+            return
+        status = read_status()
+        if status and not status_is_stale(status):
+            try:
+                same_pid = int(status.get("pid", 0)) == pending["pid"]
+                updated = int(status.get("updated", 0))
+            except (TypeError, ValueError):
+                same_pid, updated = False, 0
+            if same_pid and updated >= pending["started_ms"] - 1500:
+                canonical = str(status.get("process") or
+                                pending["process"] or "unknown")
+                openfg_games.remember_game(
+                    canonical, pending["title"], pending["path"])
+                self._attach_pending = None
+                self._attach_timer.stop()
+                self.pick_game_button.setEnabled(True)
+                self.refresh_games_list()
+                self._last_status_key = None
+                self._refresh_live_status()
+                self._set_status(
+                    f"Attached {canonical} (pid {pending['pid']}); frame "
+                    "generation is live.")
+                return
+        if time.monotonic() > pending["deadline"]:
+            self._attach_pending = None
+            self._attach_timer.stop()
+            self.pick_game_button.setEnabled(True)
+            openfg_games.restore_control_snapshot(pending["snapshot"])
+            name = (pending["process"] or pending["title"] or
+                    f"pid {pending['pid']}")
+            self._set_status(
+                f"Could not attach to {name}. Use a Vulkan application with "
+                "the OpenFG layer loaded (DISABLE_OPENFG=1 prevents it).",
+                True)
+            self._last_status_key = None
+            self._refresh_live_status()
+
+    def stop_attached_game(self) -> None:
+        if self._attach_pending is not None:
+            pending = self._attach_pending
+            self._attach_pending = None
+            self._attach_timer.stop()
+            self.pick_game_button.setEnabled(True)
+            openfg_games.restore_control_snapshot(pending["snapshot"])
+            self._refresh_live_status()
+            return
+        status = read_status()
+        if not status or status_is_stale(status):
+            self._refresh_live_status()
+            return
+        try:
+            pid = int(status.get("pid", 0))
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0:
+            return
+        openfg_games.detach_pid(pid)
+        process = status.get("process", "game")
+        self._last_status_key = None
+        self.game_status_label.setText(
+            f"Stopped frame generation for {process} (pid {pid}).")
+        self._set_status(
+            "Detached live; the game continues with native presentation.")
+
+    def _refresh_live_status(self) -> None:
+        if not hasattr(self, "game_status_label"):
+            return
+        if self._attach_pending is not None or self._pick_proc is not None:
+            return
+        status = read_status()
+        if not status or status_is_stale(status):
+            self.detach_button.setEnabled(False)
+            if (self._last_status_key is not None or
+                    self.game_status_label.text() != "No game attached."):
+                self.game_status_label.setText("No game attached.")
+            self._last_status_key = None
+            return
+        try:
+            pid = int(status.get("pid", 0))
+            app_fps = float(status.get("app_fps", 0.0) or 0.0)
+            presented = float(status.get("presented_fps", 0.0) or 0.0)
+            multiplier = int(status.get("multiplier", 2) or 2)
+        except (TypeError, ValueError):
+            self.detach_button.setEnabled(False)
+            return
+        if pid <= 0:
+            self.detach_button.setEnabled(False)
+            return
+        process = str(status.get("process", "unknown"))
+        state = str(status.get("state", "idle"))
+        key = (pid, process, state, round(app_fps, 1), round(presented, 1),
+               multiplier)
+        self.detach_button.setEnabled(True)
+        if key == self._last_status_key:
+            return
+        self._last_status_key = key
+        self.game_status_label.setText(
+            f"Attached: {process} (pid {pid}) · {state} · {multiplier}x · "
+            f"{app_fps:.1f} → {presented:.1f} fps")
+
+    def handle_gui_command(self, command: str) -> None:
+        if command == "pick":
+            self.pick_game_window()
+            return
+        self.setWindowState(
+            (self.windowState() & ~QtCore.Qt.WindowMinimized)
+            | QtCore.Qt.WindowActive)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def pick_game_window(self) -> None:
+        if self._pick_proc is not None or self._attach_pending is not None:
+            return
+        if not openfg_games.kwin_available():
+            self._fallback_pick(
+                "KWin window picking is not available on this desktop")
+            return
+        script = Path(__file__).resolve().with_name("openfg_games.py")
+        try:
+            self._pick_proc = subprocess.Popen(
+                [sys.executable, str(script), "pick"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        except OSError as error:
+            self._fallback_pick(f"Cannot start window picker: {error}")
+            return
+        self.pick_game_button.setText("Click the game window…")
+        self.pick_game_button.setEnabled(False)
+        self.detach_button.setEnabled(False)
+        self.game_status_label.setText(
+            "Click the game window to attach it (Esc cancels).")
+        self.hide()
+        self._pick_timer.start()
+
+    def _poll_pick(self) -> None:
+        proc = self._pick_proc
+        if proc is None:
+            self._pick_timer.stop()
+            return
+        if proc.poll() is None:
+            return
+        try:
+            out, err = proc.communicate(timeout=1)
+        except Exception:
+            out, err = "", ""
+        self._pick_proc = None
+        self._pick_timer.stop()
+        self.pick_game_button.setText("Pick game window…")
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        data = None
+        for line in reversed(out.splitlines()):
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    data = json.loads(line)
+                    break
+                except ValueError:
+                    pass
+        if not data:
+            self.pick_game_button.setEnabled(True)
+            self._fallback_pick(
+                f"Window picker failed: {err.strip() or 'no response'}")
+            return
+        if not data.get("ok"):
+            self.pick_game_button.setEnabled(True)
+            if data.get("cancelled"):
+                self._set_status("Window pick cancelled.")
+                self._last_status_key = None
+                self._refresh_live_status()
+            else:
+                self._fallback_pick(data.get("error", "Window pick failed"))
+            return
+        self.pick_game_button.setEnabled(True)
+        if data.get("layer_loaded") is False:
+            name = data.get("process") or data.get("title") or (
+                f"pid {data.get('pid', '?')}")
+            self._set_status(
+                f"{name} is not a Vulkan application with the OpenFG layer "
+                "loaded. VLC 3/OpenGL is not visible to the Vulkan layer; "
+                "video needs a Vulkan-presenting player such as mpv with "
+                "--vo=gpu-next --gpu-api=vulkan.", True)
+            self._last_status_key = None
+            self._refresh_live_status()
+            return
+        self.start_attach(
+            data["pid"], data.get("title", ""), data.get("process", ""),
+            data.get("path", ""))
+
+    def _fallback_pick(self, error: str) -> None:
+        self.pick_game_button.setEnabled(True)
+        processes = openfg_games.list_attachable_processes()
+        if not processes:
+            self._set_status(
+                f"{error}. No running Vulkan applications with OpenFG loaded "
+                "were found.", True)
+            self._last_status_key = None
+            self._refresh_live_status()
+            return
+        items = [f"{item['process']}  (pid {item['pid']})"
+                 for item in processes]
+        choice, ok = QtWidgets.QInputDialog.getItem(
+            self, "Pick game window",
+            f"{error}.\nChoose a running Vulkan application:",
+            items, 0, False)
+        if not ok or choice not in items:
+            self._refresh_live_status()
+            return
+        item = processes[items.index(choice)]
+        self.start_attach(
+            item["pid"], item.get("process", ""), item.get("process", ""),
+            item.get("path", ""))
 
     def _update_cap_state(self) -> None:
         self.max_presented_spin.setVisible(self.max_presented.currentData() == 1)
@@ -940,34 +1888,29 @@ class MainWindow(QtWidgets.QMainWindow):
         self.cross_gpu.setChecked(False)
         self.multiplier.setCurrentIndex(self.multiplier.findData(2))
         self.generator.setCurrentIndex(self.generator.findData("ffx"))
-        self.max_presented.setCurrentIndex(self.max_presented.findData(0))
         self.pacing.setCurrentIndex(self.pacing.findData("adaptive"))
         if name == "video":
-            self.target_fps.setValue(0)
+            self._apply_gate(False)
             self.performance.setChecked(False)
-            if not self.video_processes.toPlainText().strip():
-                self.video_processes.setPlainText("mpv")
             self.video_multiplier.setCurrentIndex(
                 self.video_multiplier.findData(4))
             self.video_target_fps.setValue(0)
             self.video_performance.setChecked(False)
             self.video_safe.setChecked(True)
             self._set_status(
-                "Video profile set to 4x with the scene-cut guard. "
-                "Add the player's process name if it is not mpv.")
+                "Video profile set to 4x with the scene-cut guard for "
+                "detected Vulkan video players.")
             self._update_summary()
             return
         if name == "latency":
-            self.target_fps.setValue(0)
-            self.max_presented.setCurrentIndex(
-                self.max_presented.findData(-1))
+            self._apply_gate(True, target=0, max_mode=-1)
             self.pacing.setCurrentIndex(self.pacing.findData("capped"))
             self.performance.setChecked(False)
         elif name == "quality":
-            self.target_fps.setValue(0)
+            self._apply_gate(False)
             self.performance.setChecked(False)
         else:
-            self.target_fps.setValue(0)
+            self._apply_gate(False)
             self.performance.setChecked(True)
         self._set_status("Preset applied. Press Save to write it.")
         self._update_summary()
@@ -981,7 +1924,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_summary(self) -> None:
         if not self.enabled.isChecked():
-            text = "Frame generation disabled."
+            text = ("Auto-start off; live window attach in Games still works.")
             color = "#9aa0a6"
         else:
             multiplier = int(self.multiplier.currentData())
@@ -1014,12 +1957,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if pacing_text:
                 text += f"{pacing_text} · "
             text += f"{target_text} · {gen_text}"
-            video_players = [line.strip() for line in
-                             self.video_processes.toPlainText().splitlines() if line.strip()]
-            if video_players:
-                text += f"  ·  video: {self.video_multiplier.currentData()}x"
-                if self.video_safe.isChecked():
-                    text += " + cut guard"
+            fill = int(self.fill_fps.value())
+            if fill > 0:
+                text += f" · fill {fill}"
             color = "#7ec699"
         self.summary.setText(text)
         self.summary.setStyleSheet(
@@ -1028,6 +1968,8 @@ class MainWindow(QtWidgets.QMainWindow):
             "border-radius:6px;")
 
     def _cap_threshold(self) -> float:
+        if hasattr(self, "gate_enabled") and not self.gate_enabled.isChecked():
+            return 0.0
         multiplier = max(2, int(self.multiplier.currentData()))
         cap = int(self.max_presented.currentData())
         refresh = self.display_refresh if self.display_refresh >= 20 else 165.0
@@ -1043,6 +1985,8 @@ class MainWindow(QtWidgets.QMainWindow):
         The manual target and the presented cap are both limits; the stricter
         one wins. 0 means no automatic threshold.
         """
+        if hasattr(self, "gate_enabled") and not self.gate_enabled.isChecked():
+            return 0.0
         target = int(self.target_fps.value())
         cap_threshold = self._cap_threshold()
         if target > 0 and cap_threshold > 0:
@@ -1119,28 +2063,37 @@ class MainWindow(QtWidgets.QMainWindow):
             "gpu": self._selected_gpu(),
             "cross_gpu": self.cross_gpu.isChecked(),
             "multiplier": int(self.multiplier.currentData()),
-            "target_fps": int(self.target_fps.value()),
+            "fill_fps": int(self.fill_fps.value()),
+            "overlay": self.overlay.isChecked(),
+            "extra_swapchain_images": self.swapchain_images.currentData(),
+            "target_fps": (int(self.target_fps.value())
+                           if self.gate_enabled.isChecked() else 0),
             "max_presented_fps": (
-                int(self.max_presented_spin.value())
-                if self.max_presented.currentData() == 1
-                else int(self.max_presented.currentData())),
+                (int(self.max_presented_spin.value())
+                 if self.max_presented.currentData() == 1
+                 else int(self.max_presented.currentData()))
+                if self.gate_enabled.isChecked() else 0),
             "performance_mode": self.performance.isChecked(),
             "generator": self.generator.currentData(),
             "pacing": self.pacing.currentData(),
             "present_timing": self.present_timing.isChecked(),
             "debug": self.debug.isChecked(),
-            "include": [line.strip() for line in self.include.toPlainText().splitlines()
-                        if line.strip()],
-            "exclude": [line.strip() for line in self.exclude.toPlainText().splitlines()
-                        if line.strip()],
-            "video_processes": [line.strip() for line in
-                                self.video_processes.toPlainText().splitlines()
-                                if line.strip()],
+            "video_processes": list(self.config.get("video_processes", [])),
             "video_multiplier": int(self.video_multiplier.currentData()),
             "video_target_fps": int(self.video_target_fps.value()),
             "video_performance_mode": self.video_performance.isChecked(),
             "video_safe": self.video_safe.isChecked(),
+            "hotkey_toggle_overlay": self._hotkey_text("hotkey_toggle_overlay"),
+            "hotkey_pause_generation": self._hotkey_text("hotkey_pause_generation"),
+            "hotkey_toggle_osd": self._hotkey_text("hotkey_toggle_osd"),
         }
+
+    def _hotkey_text(self, key: str) -> str:
+        sequence = self.hotkey_edits[key].keySequence()
+        mode = getattr(QtGui.QKeySequence, "SequenceFormat",
+                       QtGui.QKeySequence)
+        portable = getattr(mode, "PortableText", QtGui.QKeySequence.PortableText)
+        return sequence.toString(portable)
 
     def _validate_widgets(self, config: dict) -> bool:
         if config["cross_gpu"] and config["gpu"] == "auto":
@@ -1267,6 +2220,9 @@ class MainWindow(QtWidgets.QMainWindow):
             f"OPENFG_GPU={shlex.quote(gpu)}",
             f"OPENFG_CROSS_GPU={1 if self.cross_gpu.isChecked() else 0}",
             f"OPENFG_MULTIPLIER={int(self.multiplier.currentData())}",
+            f"OPENFG_FILL_FPS={int(self.fill_fps.value())}",
+            f"OPENFG_OVERLAY={1 if self.overlay.isChecked() else 0}",
+            f"OPENFG_EXTRA_SWAPCHAIN_IMAGES={self.swapchain_images.currentData()}",
             f"OPENFG_TARGET_FPS={int(self.target_fps.value())}",
             f"OPENFG_MAX_PRESENTED_FPS={cap}",
             f"OPENFG_PERFORMANCE_MODE={1 if self.performance.isChecked() else 0}",
@@ -1284,7 +2240,8 @@ Steam: paste into Properties -> Launch Options.
 Other launchers: prefix the variables to the command; %command% is Steam's
 placeholder, so replace it with the game command.
 
-Application filter and video profile are config-file only.
+Application filter was removed; saved games, profiles and video players are
+config-file managed. Video profile defaults are config-file only.
 To bypass the layer entirely for one run, use DISABLE_OPENFG=1.
 If display detection fails, add OPENFG_REFRESH=165.
 """
@@ -1351,8 +2308,6 @@ If display detection fails, add OPENFG_REFRESH=165.
                 return
             config = self._collect()
             config["enabled"] = True
-            config["include"] = [process]
-            config["exclude"] = []
             if not self._validate_widgets(config):
                 return
             directory.mkdir(parents=True, exist_ok=True)
@@ -1406,6 +2361,11 @@ If display detection fails, add OPENFG_REFRESH=165.
         self._select_gpu(self.config["gpu"])
         self.multiplier.setCurrentIndex(
             max(0, self.multiplier.findData(self.config["multiplier"])))
+        self.fill_fps.setValue(self.config["fill_fps"])
+        self.overlay.setChecked(self.config["overlay"])
+        self.swapchain_images.setCurrentIndex(max(
+            0, self.swapchain_images.findData(
+                self.config["extra_swapchain_images"])))
         self.generator.setCurrentIndex(
             max(0, self.generator.findData(self.config["generator"])))
         self.pacing.setCurrentIndex(
@@ -1425,10 +2385,17 @@ If display detection fails, add OPENFG_REFRESH=165.
             self.max_presented.setCurrentIndex(2)
         else:
             self.max_presented.setCurrentIndex(0)
-        self.include.setPlainText("\n".join(self.config["include"]))
-        self.exclude.setPlainText("\n".join(self.config["exclude"]))
-        self.video_processes.setPlainText(
-            "\n".join(self.config["video_processes"]))
+        gate_on = (int(self.config["target_fps"]) != 0 or
+                   int(self.config["max_presented_fps"]) != 0)
+        self._loading_gate = True
+        self.gate_enabled.setChecked(gate_on)
+        self._loading_gate = False
+        self._gate_restore = (
+            int(self.target_fps.value()),
+            int(self.max_presented.currentData()),
+            int(self.max_presented_spin.value())) if gate_on else None
+        self.gate_panel.setVisible(gate_on)
+        self.video_processes = list(self.config["video_processes"])
         self.video_multiplier.setCurrentIndex(
             max(0, self.video_multiplier.findData(
                 self.config["video_multiplier"])))
@@ -1436,10 +2403,94 @@ If display detection fails, add OPENFG_REFRESH=165.
         self.video_performance.setChecked(
             self.config["video_performance_mode"])
         self.video_safe.setChecked(self.config["video_safe"])
+        for key, edit in self.hotkey_edits.items():
+            edit.setKeySequence(QtGui.QKeySequence(self.config[key]))
         self._update_cap_state()
         self._set_status(f"Reverted to {short_path(config_path())}.")
 
+
+class GuiServer(QtCore.QObject):
+    """Single-instance command socket for the control panel.
+
+    The tray and OSD forward Show/Pick commands here instead of launching a
+    second OpenFG window.
+    """
+
+    def __init__(self, window: MainWindow):
+        super().__init__(window)
+        self.window = window
+        self.path = gui_socket_path()
+        self.sock = None
+        self.notifier = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.unlink()
+        except OSError:
+            pass
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.bind(str(self.path))
+            sock.listen(8)
+            sock.setblocking(False)
+        except OSError:
+            sock.close()
+            return
+        self.sock = sock
+        self.notifier = QtCore.QSocketNotifier(
+            sock.fileno(), QtCore.QSocketNotifier.Type.Read, self)
+        self.notifier.activated.connect(self._on_ready)
+
+    def _on_ready(self, *_args) -> None:
+        while self.sock is not None:
+            try:
+                conn, _ = self.sock.accept()
+            except (BlockingIOError, OSError):
+                break
+            conn.settimeout(0.25)
+            data = b""
+            try:
+                while b"\n" not in data and len(data) < 4096:
+                    chunk = conn.recv(256)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError:
+                pass
+            for raw in data.decode("utf-8", "replace").splitlines():
+                command = raw.strip()
+                if command:
+                    self.window.handle_gui_command(command)
+            try:
+                conn.sendall(b"ok\n")
+            except OSError:
+                pass
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        if self.notifier is not None:
+            self.notifier.setEnabled(False)
+            self.notifier = None
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+
+
 def main() -> int:
+    pick_on_start = "--pick" in sys.argv[1:]
+    if send_gui_command("pick" if pick_on_start else "show"):
+        return 0
+    if pick_on_start:
+        sys.argv.remove("--pick")
     app = QtWidgets.QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(app_style())
@@ -1451,8 +2502,18 @@ def main() -> int:
         if icon_path.is_file():
             icon = QtGui.QIcon(str(icon_path))
     app.setWindowIcon(icon)
+    wheel_guard = WheelGuard(app)
+    app.installEventFilter(wheel_guard)
     window = MainWindow()
+    server = GuiServer(window)
+    app.aboutToQuit.connect(server.close)
+    for widget_type in (QtWidgets.QComboBox, QtWidgets.QAbstractSpinBox,
+                        QtWidgets.QSlider):
+        for widget in window.findChildren(widget_type):
+            widget.setFocusPolicy(QtCore.Qt.StrongFocus)
     window.show()
+    if pick_on_start:
+        QtCore.QTimer.singleShot(200, window.pick_game_window)
     return app.exec()
 
 

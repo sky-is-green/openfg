@@ -86,6 +86,7 @@ bool debug();
 unsigned multiplier();
 bool crossGpu();
 bool presentTiming();
+std::string extraSwapchainImages();
 
 void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info);
 void removeSwapchain(VkDevice device, VkSwapchainKHR swapchain);

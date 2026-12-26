@@ -28,6 +28,9 @@ enabled = true
 gpu = "auto"
 cross_gpu = false
 multiplier = 2
+fill_fps = 165
+overlay = true
+extra_swapchain_images = "auto"
 target_fps = 120
 max_presented_fps = -1
 performance_mode = false
@@ -36,16 +39,17 @@ pacing = "capped"
 present_timing = true
 debug = false
 
-[processes]
-include = ["game.exe"]
-exclude = ["blocked.exe"]
-
 [video]
-processes = ["mpv"]
+processes = ["customplayer.exe"]
 multiplier = 4
 target_fps = 0
 performance_mode = false
 safe = true
+
+[hotkeys]
+toggle_overlay = "Meta+Shift+O"
+pause_generation = ""
+toggle_osd = "Meta+Shift+F"
 )";
 
 }
@@ -59,12 +63,24 @@ int main() {
         return 1;
 
     expect(parsed.config.video.processes.size() == 1, "video processes parsed");
+    expect(parsed.config.video.processes.front() == "customplayer.exe",
+        "extra video player name parsed");
     expect(parsed.config.video.multiplier == 4, "video multiplier parsed");
     expect(parsed.config.video.safe, "video safe parsed");
     expect(parsed.config.multiplier == 2, "global multiplier stays separate");
     expect(parsed.config.generator == "blend", "generator parsed");
     expect(parsed.config.pacing == "capped", "pacing parsed");
     expect(parsed.config.presentTiming, "present timing parsed");
+    expect(parsed.config.fillFps == 165.0, "fill_fps parsed");
+    expect(parsed.config.overlay, "overlay parsed");
+    expect(parsed.config.extraSwapchainImages == "auto",
+        "extra swapchain image mode parsed");
+    expect(parsed.config.hotkeys.toggleOverlay == "Meta+Shift+O",
+        "overlay hotkey parsed");
+    expect(parsed.config.hotkeys.pauseGeneration.empty(),
+        "empty hotkey disables the binding");
+    expect(parsed.config.hotkeys.toggleOsd == "Meta+Shift+F",
+        "OSD hotkey parsed");
 
     std::string ffxConfig{CONFIG};
     const auto ffxPosition = ffxConfig.find("generator = \"blend\"");
@@ -83,19 +99,57 @@ int main() {
     expect(parsed.config.maxPresentedFps == -1, "max presented fps parsed");
 
     const auto video = withVideoProfile(parsed.config, { "mpv" });
+    expect(isVideoPlayer("mpv"), "built-in video player detected");
+    expect(isVideoPlayer("C:\\Program Files\\VideoLAN\\VLC\\vlc.exe"),
+        "Windows video player basename detected");
+    expect(!isVideoPlayer("Spyro-Win64-Shipping.exe"),
+        "games are not video players");
     expect(video.multiplier == 4, "video profile overrides the multiplier");
     expect(video.targetFps == 0, "video profile overrides target_fps");
     expect(video.videoSafe, "video profile enables safe mode");
+
+    const auto customVideo = withVideoProfile(parsed.config, { "customplayer.exe" });
+    expect(customVideo.multiplier == 4,
+        "extra video.processes player gets the video profile");
 
     const auto game = withVideoProfile(parsed.config, { "game.exe" });
     expect(game.multiplier == 2, "games keep the global multiplier");
     expect(!game.videoSafe, "games do not get the cut guard");
 
-    expect(matchesName(parsed.config, "game.exe"), "include matches a game");
-    expect(matchesName(parsed.config, "mpv"),
-        "video.processes also activates the layer");
-    expect(!matchesName(parsed.config, "blocked.exe"), "exclude wins");
-    expect(!matchesName(parsed.config, "other.exe"), "unlisted process does not match");
+    expect(matchesVideoProfile(parsed.config, { "mpv" }),
+        "built-in player matches the video profile");
+    expect(!matchesVideoProfile(parsed.config, { "Spyro-Win64-Shipping.exe" }),
+        "unlisted game has no video profile");
+
+    const auto legacy = parse(
+        "[openfg]\nenabled = true\n"
+        "[processes]\ninclude = [\"old.exe\"]\nexclude = [\"blocked.exe\"]\n",
+        "legacy.toml");
+    expect(legacy.error.empty(), "legacy [processes] section is accepted");
+    expect(toToml(legacy.config).find("[processes]") == std::string::npos,
+        "toToml no longer emits the removed application filter");
+
+    const auto gamesDirectory = std::filesystem::temp_directory_path() /
+        ("openfg-games-test-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(gamesDirectory);
+    std::filesystem::create_directories(gamesDirectory / "openfg");
+    {
+        std::ofstream games{gamesDirectory / "openfg" / "games.json"};
+        games << R"({"version": 1, "games": [{"process": "Spyro-Win64-Shipping.exe",
+            "title": "process", "path": "", "last_used": 1}]})";
+    }
+    const char* oldXdg = std::getenv("XDG_CONFIG_HOME");
+    const std::string savedXdg = oldXdg ? oldXdg : "";
+    setenv("XDG_CONFIG_HOME", gamesDirectory.c_str(), 1);
+    expect(savedGameMatches({ "Spyro-Win64-Shipping.exe" }),
+        "saved games list matches a stored process");
+    expect(!savedGameMatches({ "other.exe" }),
+        "saved games list rejects an unknown process");
+    if (oldXdg)
+        setenv("XDG_CONFIG_HOME", savedXdg.c_str(), 1);
+    else
+        unsetenv("XDG_CONFIG_HOME");
+    std::filesystem::remove_all(gamesDirectory);
 
     const auto roundTrip = parse(toToml(video), "round-trip.toml");
     expect(roundTrip.error.empty(), "toToml output parses");
@@ -105,6 +159,31 @@ int main() {
         "round-trip keeps the presented-frame cap");
     expect(roundTrip.config.pacing == "capped",
         "round-trip keeps the pacing mode");
+    expect(roundTrip.config.fillFps == 165.0,
+        "round-trip keeps fill_fps");
+    expect(roundTrip.config.overlay, "round-trip keeps overlay");
+    expect(roundTrip.config.extraSwapchainImages == "auto",
+        "round-trip keeps extra swapchain image mode");
+    expect(roundTrip.config.hotkeys.toggleOverlay == "Meta+Shift+O",
+        "round-trip keeps the overlay hotkey");
+    expect(roundTrip.config.hotkeys.pauseGeneration.empty(),
+        "round-trip keeps a disabled hotkey");
+
+    std::string badFill{CONFIG};
+    const auto fillPosition = badFill.find("fill_fps = 165");
+    badFill.replace(fillPosition, std::string("fill_fps = 165").size(),
+        "fill_fps = 2000");
+    expect(!parse(badFill, "bad-fill.toml").error.empty(),
+        "an out-of-range fill_fps is rejected");
+
+    std::string badImages{CONFIG};
+    const auto imagesPosition =
+        badImages.find("extra_swapchain_images = \"auto\"");
+    badImages.replace(imagesPosition,
+        std::string("extra_swapchain_images = \"auto\"").size(),
+        "extra_swapchain_images = \"sometimes\"");
+    expect(!parse(badImages, "bad-images.toml").error.empty(),
+        "an invalid swapchain image mode is rejected");
 
     std::string badPacing{CONFIG};
     const auto pacingPosition = badPacing.find("pacing = \"capped\"");

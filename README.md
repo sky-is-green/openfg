@@ -31,11 +31,11 @@ validation and distribution packages remain open. Read the
 | **GPUs** | Same-GPU (OpaqueFd) and same-vendor cross-GPU (DMA-BUF) |
 | **Pacing** | Adaptive or capped source; target FPS; refresh-aware presented-frame cap |
 | **Activation gate** | Starts below display refresh ÷ multiplier (82.5 fps for 2x on 165 Hz); no generator work above it |
-| **Profiles and status** | Per-game TOML profiles and an `openfg-tray` status indicator with autostart |
+| **Profiles and status** | Per-game TOML profiles, a status tray with autostart, live status JSON, and a saved-games list built from click-to-window attachment |
 | **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device |
-| **Content** | Process include/exclude, native and Wine/Proton names, video profile with scene-cut guard |
-| **HUD** | Static-UI mask removes doubled HUD text on generated frames |
-| **Controls** | TOML config, `OPENFG_*` overrides, CLI and Qt control panel |
+| **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
+| **HUD** | Static-UI mask removes doubled HUD text on generated frames; diagnostic FPS overlay |
+| **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
 | **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model, SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
@@ -75,30 +75,172 @@ process loads it; the config decides whether it is active. Use
 ## Control panel
 
 `openfg-gui` edits the same file. It includes presets, the activation gate, a
-GPU capability probe, application filters, video profiles, per-game profiles
-and a live summary of the effective mode.
+GPU capability probe, video settings, per-game profiles, a **Games** panel for
+click-to-window live attachment and a live summary of the effective mode. The
+controls run as a single instance: reopening `openfg-gui`, the tray's **Open
+Control Panel**, or the OSD's panel/pick buttons brings up the existing window
+instead of starting another OpenFG process.
 
 For UI work, `scripts/install-gui.sh --dev` symlinks the installed launchers to
 the repo copies; edits appear on the next launch without reinstalling.
 
+### Games, click-to-attach and profiles
+
+The layer is loaded as an implicit Vulkan layer and prepared in standby, so a
+running Vulkan application can be attached without restarting it. In the
+control panel's **Games** section:
+
+1. Click **Pick game window…** and click the game window (Esc or right-click
+   cancels). On KDE Wayland the picker uses KWin's window selection; other
+   desktops fall back to a list of running Vulkan processes that have the layer
+   loaded. Frame generation does not send keyboard or mouse input to the game.
+2. If the selected process is a Vulkan application with the layer loaded, its
+   frame generation starts live and the game is added to the saved list
+   automatically (no manual `.exe` entry needed). Windows without the Vulkan
+   layer are rejected immediately with an explanation; for example VLC 3 uses
+   an OpenGL output and is not visible to the Vulkan layer.
+3. **Stop frame generation** detaches live: the generator resets, the status
+   file is removed, and the game continues with its native presentation.
+4. Double-click a saved game to attach a running instance again. Right-click a
+   saved entry to set up or edit its game/video profile, attach it, remove it
+   from the list, or delete its profile.
+5. Vulkan video players (mpv with `--vo=gpu-next --gpu-api=vulkan`, VLC with a
+   Vulkan output, etc.) are detected automatically and use the **Video**
+   profile defaults (4x, scene-cut guard). Picking/attaching one works the same
+   way as a game; use **Set up video profile…** to customize it.
+
+The saved list lives in `$XDG_CONFIG_HOME/openfg/games.json` (default
+`~/.config/openfg/games.json`) and stores only the process name, window title,
+path and last-used time; it contains no captures or game data. The master
+switch **Auto-start configured games and profiles** maps to `enabled`: saved
+games, detected video players and per-game profiles start automatically when
+enabled, while live window attach works even when it is off. Per-game profiles
+created from a saved game do not modify the base config.
+
+The old manual application filter (`[processes] include/exclude`) was removed;
+legacy config files containing it still load, the keys are ignored, and the
+next control-panel save drops the section. A launch option that explicitly
+sets `OPENFG_ENABLE` or `OPENFG_CONFIG` still forces activation for that
+process.
+
 `openfg-tray` is a small status indicator. It reads
-`$XDG_RUNTIME_DIR/openfg/status.json` (falling back to
-`$XDG_STATE_HOME/openfg/status.json`) and shows green while generating, blue
-while idle above the gate, and gray when no game is active. Start it from the
-application menu or run `openfg-tray`; the tray menu can enable **Start at
-login**.
+`$XDG_STATE_HOME/openfg/status.json` (default
+`~/.local/state/openfg/status.json`; the layer and host helpers share this
+state directory because `XDG_RUNTIME_DIR` is private inside Proton containers)
+and shows green while generating, amber while paused, blue while idle above
+the gate, and gray when no game is active. Start it from the application menu
+or run `openfg-tray`; the tray menu can enable **Start at login**, toggle the
+live overlay/pause state, and open the live OSD.
 
 ![OpenFG Control](docs/assets/openfg-control.png)
 
 Presets:
 
-- **Efficiency - 2x** — 2x only below the automatic refresh ÷ multiplier threshold; capped source, FFX.
-- **Always 2x** — 2x on every real frame, full-resolution FFX. No threshold; the presented rate can exceed the display.
+- **Efficiency - 2x** — 2x only below the automatic refresh ÷ multiplier threshold; capped source, FFX. Turns the activation gate on with **Max presented FPS: Auto**.
+- **Always 2x** — 2x on every real frame, full-resolution FFX. Turns the activation gate off (no threshold; the presented rate can exceed the display).
 - **Always 2x · Fast** — 2x on every real frame, half-resolution flow, ~50% cheaper at 1440p.
-- **Video · 4x** — 4x for a Vulkan player, adds `mpv` and the cut guard.
+- **Video · 4x** — 4x for detected Vulkan video players, with the cut guard.
 
-Nothing is written until **Save**. Changes apply to applications started
-afterwards.
+The **Activation gate** section has an on/off checkbox. Turning it off hides
+the gate controls and sets `target_fps = 0` and `max_presented_fps = 0` (always
+generate on every real frame). Turning it on restores the last values, or
+defaults to **Max presented FPS: Auto** if there are none.
+
+Nothing is written until **Save**. Config changes apply to applications started
+afterwards. Use the live OSD and runtime control below to change the overlay,
+pause, multiplier, fill target and start-below gate without restarting a game.
+
+## Live OSD and global hotkeys
+
+`openfg-osd` is a small translucent always-on-top Qt helper window, separate
+from the Vulkan layer. It never sends input to the game; it only writes the
+runtime control file that the layer reads live. Open it from the tray, with
+the OSD hotkey, the control panel's **Open live OSD** button, or directly:
+
+```sh
+openfg-osd
+```
+
+For the active game it can, without restarting:
+
+- toggle the in-game FPS overlay (`overlay`),
+- pause/resume frame generation (`paused`),
+- pick 2x, 3x or 4x directly (`multiplier`),
+- set the fill target (`fill_fps`) and manual start-below source rate
+  (`target_fps`),
+- reset live overrides back to the saved config,
+- adjust its own background transparency.
+
+The OSD displays the current app/presented fps, state, generator,
+performance mode and presented cap. Generator, performance mode, GPU and
+cross-GPU are restart-only and are marked accordingly. Pausing keeps
+presenting real frames; resuming resets the generated pair so it never
+interpolates from a frame from before the pause. While the overlay is enabled,
+the layer waits for its fence instead of skipping frames, so the OSD toggle
+does not make the overlay flash.
+
+The OSD's **✕** close button (or a window-manager close) exits the helper
+cleanly and removes its pid file, so the tray, the `Meta+Shift+F` hotkey or the
+control panel's **Open live OSD** button can reopen it later. **Esc** only
+hides the window; the same hotkey/tray toggle shows it again. The OSD's **Pick
+game** button routes to the existing control panel's window picker instead of
+starting another OpenFG process. An OSD opened from the control panel is a
+child of that app and exits with it. Scrolling the wheel over an unfocused
+combo box, spin box or slider is ignored so scrolling the control panel/OSD
+cannot change a value by accident; click or focus the control first.
+
+The in-game FPS overlay stays visible while generation is idle, and its rate
+window and text survive generator restarts (live multiplier changes,
+pause/resume, stopping/starting at the activation gate) instead of blinking
+back to zero. The overlay-only path is fenced so it cannot overwrite its text
+buffer or reuse its command buffer while the GPU is still reading it.
+
+The layer still starts with the saved TOML config; live changes are stored
+for the active process in `$XDG_STATE_HOME/openfg/control` (default
+`~/.local/state/openfg/control`; shared between the host and Steam/Proton
+containers) and do not edit `conf.toml`. A new game process starts from its
+config again. The control file also accepts `attached = true|false` for a pid:
+`true` activates generation for that process live even when `enabled` is false
+or the process is not saved/video-matched; `false` detaches it even when a
+config or profile would auto-start; omitting the key falls back to the config.
+Detach resets the generator and clears the status file.
+
+`openfg-cli control` exposes the same channel for scripts and desktop shortcut
+fallbacks:
+
+```sh
+openfg-cli control show
+openfg-cli control overlay on
+openfg-cli control pause on
+openfg-cli control multiplier 2
+openfg-cli control fill-fps 165
+openfg-cli control target-fps 82
+openfg-cli control max-presented-fps -1
+openfg-cli control toggle-overlay
+openfg-cli control reset
+```
+
+Without `--pid`, commands target the fresh process in `status.json`; pass
+`--pid PID` to select a specific game.
+
+Global shortcuts are registered by `openfg-tray` through the desktop
+**GlobalShortcuts portal** (KDE Plasma and GNOME on Wayland; fall back to the
+tray menu or `openfg-cli control` elsewhere). Defaults:
+
+| Action | Default | Config key (`[hotkeys]`) |
+|---|---|---|
+| Toggle FPS overlay | `Meta+Shift+O` | `toggle_overlay` |
+| Pause/resume generation | `Meta+Shift+G` | `pause_generation` |
+| Open/hide live OSD | `Meta+Shift+F` | `toggle_osd` |
+
+Edit the bindings in the control panel's **Live OSD and hotkeys** section or
+in `conf.toml`; an empty binding disables that action. The tray reloads the
+bindings when the config is saved. The first binding on a desktop may show a
+shortcut-approval dialog; `python-dbus` and `python-gobject` are optional
+dependencies for the portal client (for example `python-dbus` and
+`python-gobject` on Arch, `python3-dbus` and `python3-gi` on Debian). If they
+or the portal are unavailable, the tray menu and OSD still work and the
+reason is printed to stderr.
 
 ## Efficiency threshold
 
@@ -130,9 +272,10 @@ as **Start below**.
   threshold above refresh ÷ multiplier, which can exceed the display and add
   delay.
 
-To disable the gate entirely, use **Max presented FPS: Off** and
-**Start below: Auto**, or the **Always 2x** preset. The layer then generates
-on every real frame, even when the presented rate exceeds the display.
+To disable the gate entirely, turn off **Activation gate** in the panel (or use
+the **Always 2x** / **Always 2x · Fast** preset). That sets **Max presented
+FPS: Off** and **Start below: Auto/0**, so the layer generates on every real
+frame, even when the presented rate exceeds the display.
 
 The panel also reports the display cadence. For the cleanest motion, the
 presented rate should divide the refresh evenly: 60 and 120 fps on a 120 Hz
@@ -277,27 +420,37 @@ The layer also looks for a profile named after the current process in
 base config for that process. `OPENFG_CONFIG` still wins over profiles;
 `OPENFG_PROFILE_DIR` overrides the profile directory.
 
-The control panel's **Profiles** button saves the current settings as a full
-profile and sets its process include to the name you enter. A profile is a
-complete config, not a partial override, so copy the settings you want it to
-use.
+The control panel's **Games** list creates profiles for stored `.exe` entries:
+right-click a saved game and choose **Set up profile…** (or **Edit profile…**)
+to open the per-game editor. It copies the current settings, sets `enabled =
+true`, and writes `<process>.toml`; profiles are matched by filename, so no
+include list is needed. **Set up video profile…** (or the video-mode checkbox
+in the editor) selects the video multiplier, target and scene-cut guard for
+that process. Use **Delete profile** in the editor or context menu to remove
+it. The **Profiles** button also opens the manual profile list and saves the
+current settings under a process name you enter. A profile is a complete
+config, not a partial override, so copy the settings you want it to use.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Master switch. The layer is inactive unless this is true. |
+| `enabled` | `false` | Master auto-start switch for saved games, detected video players and profiles. Live attach still works when off. |
 | `gpu` | `"auto"` | Interpolation GPU: `auto`, PCI address, device name or `vendor:device`. |
 | `cross_gpu` | `false` | Run on `gpu` and share frames with the display GPU over DMA-BUF. |
 | `multiplier` | `2` | Generated frames per real frame: 2, 3 or 4. |
+| `fill_fps` | `0` | Fill generated frames up to this presented frame rate. `0` = off. The multiplier still bounds frames per real frame. Live via OSD/control. |
+| `overlay` | `false` | Show the in-game real/generated FPS overlay. Live via OSD/tray/hotkey. |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold` or `off`. |
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
-| `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. |
-| `max_presented_fps` | `0` | Presented-frame cap; also sets the automatic activation threshold when non-zero. `-1` = detected display refresh; `0` = off. |
+| `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds them on non-sRGB swapchains; `always` on every swapchain; `never` leaves the app's count. Some native Vulkan games (Path of Exile 2) crash if an sRGB swapchain's count changes. |
+| `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. Live via OSD/control. |
+| `max_presented_fps` | `0` | Presented-frame cap; also sets the automatic activation threshold when non-zero. `-1` = detected display refresh; `0` = off. Live via control. |
 | `present_timing` | `false` | Present-id/wait latency instrumentation. |
 | `debug` | `false` | Per-frame logging to stderr. |
-| `[processes] include` | `[]` | Application allow-list (Wine/Proton `.exe` names); empty means all. `*` and `?` are supported. |
-| `[processes] exclude` | `[]` | Always passthrough; wins over include. |
-| `[video] processes` | `[]` | Players that use the video profile. |
+| `[hotkeys] toggle_overlay` | `"Meta+Shift+O"` | Global overlay toggle registered by `openfg-tray`; empty disables. |
+| `[hotkeys] pause_generation` | `"Meta+Shift+G"` | Global pause/resume shortcut. |
+| `[hotkeys] toggle_osd` | `"Meta+Shift+F"` | Global OSD show/hide shortcut. |
+| `[video] processes` | `[]` | Extra video-player process names; common players (mpv, VLC with Vulkan, etc.) are auto-detected. A per-game profile can also select video mode. |
 | `[video] multiplier` | `4` | Video multiplier. |
 | `[video] target_fps` | `0` | Video source-rate cap. `0` = always. |
 | `[video] performance_mode` | `false` | Use half-resolution flow for video. |
@@ -306,8 +459,8 @@ use.
 Environment overrides: `OPENFG_ENABLE`, `OPENFG_GPU`, `OPENFG_CROSS_GPU`,
 `OPENFG_MULTIPLIER`, `OPENFG_FILL_FPS`, `OPENFG_TARGET_FPS`, `OPENFG_MAX_PRESENTED_FPS`,
 `OPENFG_PERFORMANCE_MODE`, `OPENFG_GENERATOR`, `OPENFG_PACING`,
-`OPENFG_PRESENT_TIMING`, `OPENFG_DEBUG`, `OPENFG_REFRESH`,
-`OPENFG_NO_UI_MASK` and `OPENFG_OVERLAY`.
+`OPENFG_EXTRA_SWAPCHAIN_IMAGES`, `OPENFG_PRESENT_TIMING`, `OPENFG_DEBUG`,
+`OPENFG_REFRESH`, `OPENFG_NO_UI_MASK` and `OPENFG_OVERLAY`.
 
 ### Launch options
 
@@ -419,6 +572,10 @@ Near term (layer and control panel):
 - [x] Per-game profiles: process-named full configs, GUI save dialog.
 - [x] Status tray: atomic layer status JSON, generating/idle/stale icon and
       autostart.
+- [x] Live runtime control, translucent OSD, tray overlay/pause actions and
+      user-assignable GlobalShortcuts portal hotkeys.
+- [x] Click-to-window live attach, automatic saved-games list and right-click
+      per-game profile setup; activation gate on/off toggle.
 - [ ] Benchmark/telemetry mode: live p50/p95, overhead, CSV/JSON export.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [ ] Reduce start/stop churn and improve frame pacing.
@@ -520,11 +677,11 @@ mixed-vendor semaphore limitation.
 
 ## Video
 
-Use a Vulkan-presenting player and give it a video profile:
+Use a Vulkan-presenting player with video profile defaults:
 
 ```toml
 [video]
-processes = ["mpv"]
+processes = []   # optional extra player names; common players auto-detect
 multiplier = 4
 target_fps = 0
 performance_mode = false
@@ -535,6 +692,11 @@ safe = true
 mpv --no-config --vo=gpu-next --gpu-api=vulkan --gpu-context=waylandvk \
     --hwdec=auto-safe /path/to/video.mkv
 ```
+
+mpv and other common Vulkan video players are detected automatically and use
+the video profile; saved video entries can also get a per-game video profile
+from the Games context menu. VLC 3 uses OpenGL and cannot be hooked by the
+Vulkan layer (a Vulkan-output player is required).
 
 4x is the useful video setting: 24 fps becomes ~96 presented fps before display
 pacing. `max_presented_fps = -1` leaves 50/60 fps material native instead of
@@ -641,7 +803,8 @@ The build produces:
 - `openfg-cli`, `openfg-gpu-probe`, `fg-lab`, `scaler-gpu`
 - `openfg-scaler` (headless without SDL3/PipeWire; full capture/present with
   them)
-- optional `openfg-gui` and `openfg-tray` (PySide6)
+- optional `openfg-gui`, `openfg-tray` and `openfg-osd` (PySide6; global
+  shortcuts also use `python-dbus` and `python-gobject` when available)
 
 Arch/CachyOS users can build `packaging/PKGBUILD` with `makepkg -si`. AUR and
 Flatpak packages are not published yet.
@@ -656,6 +819,13 @@ Flatpak packages are not published yet.
   HDR and moving-subtitle masking are still open.
 - The present queue and blit commands must share a queue family. Separate
   present queue families fall back to passthrough.
+- Extra swapchain images are requested for non-sRGB swapchains by default
+  (`extra_swapchain_images = "auto"`). sRGB swapchains keep the application's
+  requested image count because native Vulkan games such as Path of Exile 2
+  crash when it changes; with only three images, 3x/4x and low-rate fill
+  targets may acquire fewer extra images on those swapchains. Set
+  `extra_swapchain_images = "always"` to force the old behaviour, or `"never"`
+  for maximum compatibility.
 - Extra swapchain images are acquired with a zero timeout; a frame is shown
   without interpolation when no image is free. This avoids blocking the
   application's event loop on Wayland.
@@ -674,6 +844,20 @@ Flatpak packages are not published yet.
   below Lanczos. The ncnn `.param` path is validation-only.
 - Input-to-photon latency is not measured; only present latency and generator
   cost are.
+- Live runtime control is per active process via
+  `$XDG_STATE_HOME/openfg/control` (default `~/.local/state/openfg/control`);
+  generator, performance mode, GPU selection and HUD-mask toggles still need a
+  restart. Global hotkeys require `openfg-tray` with the GlobalShortcuts
+  portal and python-dbus/python-gobject; the OSD is a normal Qt window, so a
+  compositor with an exclusive fullscreen bypass may hide it until the game
+  is borderless/fullscreen-windowed.
+- Click-to-window picking uses KWin's `queryWindowInfo` on KDE Wayland; other
+  desktops fall back to a list of running Vulkan processes with the layer
+  loaded. Selected windows that do not have the layer loaded are rejected
+  immediately; non-Vulkan apps such as VLC 3/OpenGL cannot be captured by a
+  Vulkan layer (use mpv `--vo=gpu-next --gpu-api=vulkan` for video). A window
+  picker left waiting blocks KWin window selection until the user clicks or
+  cancels with Esc/right click.
 - The backend's Vulkan device/instance is intentionally leaked at process exit:
   destroying it while the application device still has imports can hang RADV.
   Per-swapchain resources are still destroyed.

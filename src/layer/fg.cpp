@@ -11,6 +11,7 @@
 
 #include "layer.hpp"
 #include "config/config.hpp"
+#include "control/control.hpp"
 #include "display.hpp"
 #include "openfg_backend.hpp"
 #include "overlay.hpp"
@@ -139,14 +140,119 @@ namespace {
                 std::fprintf(stderr, "%s warning: %s\n", TAG, warning.c_str());
             if (!result.config.enabled)
                 return false;
-            if (!openfg::config::processMatches(result.config)) {
-                if (result.config.debug)
-                    std::fprintf(stderr, "%s process does not match the config\n", TAG);
-                return false;
+            if (!result.profile) {
+                // An explicit launch-option config/enable request still
+                // applies to this process. Otherwise auto-start only saved
+                // games (games.json), video players and per-game profiles.
+                const char* explicitConfig = std::getenv("OPENFG_CONFIG");
+                const char* explicitEnable = std::getenv("OPENFG_ENABLE");
+                const bool explicitRequest =
+                    (explicitConfig && *explicitConfig) ||
+                    (explicitEnable && *explicitEnable);
+                if (!explicitRequest) {
+                    const auto names = openfg::config::processNames();
+                    if (!openfg::config::savedGameMatches(names) &&
+                        !openfg::config::matchesVideoProfile(
+                            result.config, names)) {
+                        if (result.config.debug)
+                            std::fprintf(stderr, "%s process is not a saved "
+                                "game, profile or video player\n", TAG);
+                        return false;
+                    }
+                }
             }
             return true;
         }();
         return value;
+    }
+
+    /// Effective settings for this process: config defaults overlaid with the
+    /// live runtime control file. Only the layer's present thread calls this
+    /// (under g_mutex).
+    struct LiveSettings {
+        bool overlay{false};
+        bool paused{false};
+        unsigned multiplier{2};
+        double fillFps{0.0};
+        unsigned targetFps{0};
+        int maxPresentedFps{0};
+        bool controlMatches{false};
+        bool attachedSet{false};
+        bool attached{false};
+    };
+
+    LiveSettings liveSettings() {
+        static LiveSettings cached;
+        static bool haveCached{false};
+        static std::chrono::steady_clock::time_point lastCheck{};
+        const auto now = std::chrono::steady_clock::now();
+        if (haveCached &&
+            now - lastCheck < std::chrono::milliseconds(200))
+            return cached;
+        lastCheck = now;
+
+        const auto& config = activeConfig();
+        LiveSettings next;
+        next.overlay = config.overlay;
+        next.paused = false;
+        next.multiplier = std::clamp(config.multiplier, 2u, 4u);
+        next.fillFps = config.fillFps;
+        next.targetFps = config.targetFps;
+        next.maxPresentedFps = config.maxPresentedFps;
+
+        openfg::control::State control;
+        if (openfg::control::load(openfg::control::defaultPath(), control) &&
+            (control.pid == 0 ||
+             control.pid == static_cast<unsigned>(::getpid()))) {
+            next.controlMatches = true;
+            if (control.attached) {
+                next.attachedSet = true;
+                next.attached = *control.attached;
+            }
+            if (control.overlay)
+                next.overlay = *control.overlay;
+            if (control.paused)
+                next.paused = *control.paused;
+            if (control.multiplier)
+                next.multiplier = *control.multiplier;
+            if (control.fillFps)
+                next.fillFps = static_cast<double>(*control.fillFps);
+            if (control.targetFps)
+                next.targetFps = *control.targetFps;
+            if (control.maxPresentedFps)
+                next.maxPresentedFps = *control.maxPresentedFps;
+        }
+
+        const bool changed = haveCached &&
+            (cached.overlay != next.overlay || cached.paused != next.paused ||
+             cached.multiplier != next.multiplier ||
+             cached.fillFps != next.fillFps ||
+             cached.targetFps != next.targetFps ||
+             cached.maxPresentedFps != next.maxPresentedFps ||
+             cached.controlMatches != next.controlMatches ||
+             cached.attachedSet != next.attachedSet ||
+             cached.attached != next.attached);
+        if (changed && config.debug) {
+            logLine("%s control: attached=%s overlay=%s paused=%s multiplier=%ux "
+                "fill=%u target=%u max_presented=%d\n", TAG,
+                next.controlMatches && next.attachedSet
+                    ? (next.attached ? "on" : "off") : "config",
+                next.overlay ? "on" : "off",
+                next.paused ? "yes" : "no", next.multiplier,
+                static_cast<unsigned>(next.fillFps), next.targetFps,
+                next.maxPresentedFps);
+        }
+        cached = next;
+        haveCached = true;
+        return cached;
+    }
+
+    /// Config-enabled (filter/profile) unless the runtime control explicitly
+    /// attaches or detaches this process.
+    bool activeNow(const LiveSettings& live) {
+        if (live.controlMatches && live.attachedSet)
+            return live.attached;
+        return enabled();
     }
 
     bool hasExtension(
@@ -293,6 +399,14 @@ namespace {
 
         double fillOwed{};
         std::chrono::steady_clock::time_point fillLast{};
+        bool pausedReset{false};
+
+        // Lightweight live status counters, independent of debug logging.
+        std::chrono::steady_clock::time_point statusStart{};
+        std::chrono::steady_clock::time_point statusLast{};
+        uint64_t statusPresents{};
+        uint64_t statusGenerated{};
+        bool statusWritten{false};
     };
 
     struct FgState {
@@ -327,9 +441,24 @@ namespace {
         bool timingLogged{};
         bool ready{};
         bool failed{};
+        bool wasActive{};
         std::string error;
         openfg_layer::Overlay overlay;
         AdaptiveState adaptive;
+
+        // Overlay-only path: draws the HUD without starting the generator.
+        VkCommandPool overlayPool{};
+        VkCommandBuffer overlayCmd{};
+        VkFence overlayFence{};
+        bool overlayFencePending{};
+        std::vector<VkSemaphore> overlayDone;
+
+        // Last live values applied to this swapchain state.
+        bool appliedLive{false};
+        unsigned appliedMultiplier{2};
+        double appliedFillFps{0.0};
+        unsigned appliedTargetFps{0};
+        int appliedMaxPresentedFps{0};
     };
 
     std::mutex g_mutex;
@@ -364,6 +493,10 @@ namespace {
         }
 
         if (fns.destroySemaphore) {
+            for (VkSemaphore sem : state.overlayDone) {
+                if (sem)
+                    fns.destroySemaphore(fns.device, sem, nullptr);
+            }
             for (const ImageSync& sync : state.imageSync) {
                 if (sync.sourceDone)
                     fns.destroySemaphore(fns.device, sync.sourceDone, nullptr);
@@ -380,8 +513,13 @@ namespace {
                 fns.destroySemaphore(fns.device, state.sync, nullptr);
         }
         state.overlay.destroy(fns);
+        state.overlayFencePending = false;
+        if (fns.destroyFence && state.overlayFence)
+            fns.destroyFence(fns.device, state.overlayFence, nullptr);
         if (fns.destroyFence && state.fence)
             fns.destroyFence(fns.device, state.fence, nullptr);
+        if (fns.destroyCommandPool && state.overlayPool)
+            fns.destroyCommandPool(fns.device, state.overlayPool, nullptr);
         if (fns.destroyCommandPool && state.pool)
             fns.destroyCommandPool(fns.device, state.pool, nullptr);
         if (fns.destroyImage) {
@@ -409,8 +547,31 @@ namespace {
     void resetState(FgState& state) {
         auto adaptive = std::move(state.adaptive);
         destroyState(state);
+        // Keep the overlay's rate window and last FPS text across generator
+        // start/stop and live-setting resets so the HUD does not blink back to
+        // "0 real + 0 gen".
+        auto overlay = state.overlay;
         state = FgState{};
         state.adaptive = std::move(adaptive);
+        state.overlay = std::move(overlay);
+    }
+
+    bool waitPendingFence(
+        const LayerDeviceFns& fns,
+        VkFence& fence,
+        bool& pending
+    ) {
+        if (!pending || !fence)
+            return true;
+        if (!fns.waitForFences || !fns.resetFences)
+            return false;
+        if (fns.waitForFences(fns.device, 1, &fence, VK_TRUE, UINT64_MAX) !=
+            VK_SUCCESS)
+            return false;
+        if (fns.resetFences(fns.device, 1, &fence) != VK_SUCCESS)
+            return false;
+        pending = false;
+        return true;
     }
 
     struct TargetLimit {
@@ -424,22 +585,22 @@ namespace {
     // automatically tracks the multiplier. -1 means the detected refresh.
     TargetLimit effectiveTarget(
         const FgState& state,
-        const openfg::config::Config& config
+        const LiveSettings& live
     ) {
-        const double manual = config.targetFps > 0
-            ? static_cast<double>(config.targetFps)
+        const double manual = live.targetFps > 0
+            ? static_cast<double>(live.targetFps)
             : 0.0;
-        if (config.maxPresentedFps == 0)
+        if (live.maxPresentedFps == 0)
             return { manual, false };
 
-        const double presented = config.maxPresentedFps < 0
+        const double presented = live.maxPresentedFps < 0
             ? state.displayRefresh
-            : static_cast<double>(config.maxPresentedFps);
+            : static_cast<double>(live.maxPresentedFps);
         if (presented <= 0.0)
             return { manual, false };
 
         const double capped =
-            presented / static_cast<double>(std::clamp(config.multiplier, 2u, 4u));
+            presented / static_cast<double>(std::clamp(live.multiplier, 2u, 4u));
         if (manual > 0.0 && manual < capped)
             return { manual, false };
         return { capped, true };
@@ -488,10 +649,29 @@ namespace {
         adaptive.reportOverheadSamples++;
     }
 
-    bool shouldGenerate(FgState& state, const openfg::config::Config& config) {
+    bool shouldGenerate(
+        FgState& state,
+        const openfg::config::Config& config,
+        const LiveSettings& live
+    ) {
         using namespace std::chrono;
         const auto now = steady_clock::now();
         auto& adaptive = state.adaptive;
+
+        if (live.paused) {
+            if (!adaptive.pausedReset) {
+                // Reset on resume so the first generated pair starts from a
+                // fresh real frame instead of the one before the pause.
+                adaptive.pausedReset = true;
+                adaptive.resetPending = true;
+                adaptive.fillLast = {};
+                adaptive.fillOwed = 0.0;
+                adaptive.aboveSince = {};
+                adaptive.belowSince = {};
+            }
+            return false;
+        }
+        adaptive.pausedReset = false;
 
         if (adaptive.lastPresent != steady_clock::time_point{}) {
             const double dt = duration<double, std::milli>(now - adaptive.lastPresent).count();
@@ -522,7 +702,7 @@ namespace {
             return false;
         }
 
-        const TargetLimit limit = effectiveTarget(state, config);
+        const TargetLimit limit = effectiveTarget(state, live);
         const double target = limit.fps;
         if (target <= 0.0) {
             adaptive.generating = true;
@@ -649,6 +829,57 @@ namespace {
             }
         }
         return adaptive.generating;
+    }
+
+    void maybeWriteStatus(
+        FgState& state,
+        const openfg::config::Config& config,
+        const LiveSettings& live
+    ) {
+        using namespace std::chrono;
+        auto& adaptive = state.adaptive;
+        const auto now = steady_clock::now();
+        if (!adaptive.statusWritten) {
+            adaptive.statusStart = now;
+            adaptive.statusLast = now;
+        } else {
+            const double elapsed =
+                duration<double>(now - adaptive.statusLast).count();
+            if (elapsed < 1.0)
+                return;
+        }
+
+        const double elapsed =
+            duration<double>(now - adaptive.statusLast).count();
+        const double appFps = elapsed > 0.0
+            ? static_cast<double>(adaptive.statusPresents) / elapsed
+            : 0.0;
+        const double presentedFps = elapsed > 0.0
+            ? static_cast<double>(adaptive.statusPresents +
+                  adaptive.statusGenerated) / elapsed
+            : 0.0;
+
+        openfg_layer::Status status;
+        status.state = live.paused
+            ? "paused"
+            : (adaptive.generating ? "generating" : "idle");
+        status.multiplier = live.multiplier;
+        status.appFps = appFps;
+        status.presentedFps = presentedFps;
+        status.overheadMs = adaptive.overheadMs;
+        status.overlay = live.overlay;
+        status.paused = live.paused;
+        status.fillFps = live.fillFps;
+        status.targetFps = live.targetFps;
+        status.maxPresentedFps = live.maxPresentedFps;
+        status.generator = config.generator;
+        status.performanceMode = config.performanceMode;
+        openfg_layer::writeStatus(status);
+
+        adaptive.statusLast = now;
+        adaptive.statusPresents = 0;
+        adaptive.statusGenerated = 0;
+        adaptive.statusWritten = true;
     }
 
     /// Frames to insert before this one so that real and generated frames
@@ -809,12 +1040,17 @@ namespace {
         return fns.createSemaphore(fns.device, &info, nullptr, &semaphore) == VK_SUCCESS;
     }
 
-    bool initializeState(FgState& state, const LayerDeviceFns& fns, const SwapchainInfo& swapchain) {
+    bool initializeState(
+        FgState& state,
+        const LayerDeviceFns& fns,
+        const SwapchainInfo& swapchain,
+        const LiveSettings& live
+    ) {
         state.fns = &fns;
         state.swapchain = swapchain.swapchain;
         state.extent = swapchain.extent;
         state.queueFamily = swapchain.queueFamily;
-        state.multiplier = std::clamp(activeConfig().multiplier, 2u, 4u);
+        state.multiplier = std::clamp(live.multiplier, 2u, 4u);
         state.crossGpu = activeConfig().crossGpu;
 
         if (activeConfig().debug)
@@ -1094,10 +1330,13 @@ bool presentTiming() {
     return activeConfig().presentTiming;
 }
 
+std::string extraSwapchainImages() {
+    return activeConfig().extraSwapchainImages;
+}
+
 void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
     SwapchainInfo stored = info;
-    if (enabled() && activeConfig().maxPresentedFps < 0 &&
-        info.extent.width && info.extent.height) {
+    if (info.extent.width && info.extent.height) {
         const auto display = queryDisplayRefresh(
             devicePciAddress(fns), info.extent.width, info.extent.height);
         if (display) {
@@ -1113,7 +1352,7 @@ void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
                         display->refreshHz, display->connector.c_str());
                 }
             }
-        } else {
+        } else if (activeConfig().maxPresentedFps < 0) {
             static std::atomic<bool> warned{false};
             if (!warned.exchange(true)) {
                 logLine("%s display refresh detection failed; "
@@ -1154,6 +1393,8 @@ void destroyDevice(VkDevice device) {
         else
             ++swapIt;
     }
+    if (g_states.empty())
+        clearStatus();
 }
 
 std::atomic<uint64_t> g_presentIdCounter{0};
@@ -1218,6 +1459,133 @@ void pollPresentLatency(FgState& state, const LayerDeviceFns& fns) {
     }
     while (state.adaptive.pendingPresents.size() > 8)
         state.adaptive.pendingPresents.pop_front();
+}
+
+bool ensureOverlayPath(
+    FgState& state,
+    const LayerDeviceFns& fns,
+    uint32_t queueFamily,
+    size_t imageCount
+) {
+    if (!state.overlayCmd) {
+        if (!fns.createCommandPool || !fns.allocateCommandBuffers ||
+            !fns.beginCommandBuffer || !fns.endCommandBuffer ||
+            !fns.queueSubmit || !fns.createFence ||
+            !fns.waitForFences || !fns.resetFences)
+            return false;
+        VkCommandPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        poolInfo.queueFamilyIndex = queueFamily;
+        if (fns.createCommandPool(fns.device, &poolInfo, nullptr,
+                &state.overlayPool) != VK_SUCCESS)
+            return false;
+        VkCommandBufferAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc.commandPool = state.overlayPool;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc.commandBufferCount = 1;
+        if (fns.allocateCommandBuffers(fns.device, &alloc,
+                &state.overlayCmd) != VK_SUCCESS) {
+            fns.destroyCommandPool(fns.device, state.overlayPool, nullptr);
+            state.overlayPool = {};
+            state.overlayCmd = {};
+            return false;
+        }
+    }
+    if (state.overlayDone.size() < imageCount)
+        state.overlayDone.resize(imageCount, VkSemaphore{});
+    for (size_t i = 0; i < imageCount; i++) {
+        if (!state.overlayDone[i] && !createBinarySemaphore(fns, state.overlayDone[i]))
+            return false;
+    }
+    if (!state.overlayFence) {
+        VkFenceCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (fns.createFence(fns.device, &info, nullptr,
+                &state.overlayFence) != VK_SUCCESS)
+            return false;
+    }
+    return true;
+}
+
+VkResult presentOverlayOnly(
+    FgState& state,
+    const LayerDeviceFns& fns,
+    VkQueue queue,
+    const VkPresentInfoKHR* presentInfo,
+    PFN_vkQueuePresentKHR nextPresent,
+    const SwapchainInfo& swapInfo,
+    uint32_t queueFamily,
+    const LiveSettings& live,
+    const std::string& generator,
+    bool generating
+) {
+    const uint32_t appImage = presentInfo->pImageIndices[0];
+    if (appImage >= swapInfo.images.size())
+        return presentNext(fns, queue, presentInfo, nextPresent);
+
+    // The overlay-only path does not start the generator, so wait for any
+    // prior copy/overlay submission before touching the mapped text buffer or
+    // resetting the single overlay command buffer. Without this the text
+    // disappears/flashes while generation is idle.
+    if (!waitPendingFence(fns, state.fence, state.fencePending) ||
+        !waitPendingFence(fns, state.overlayFence, state.overlayFencePending))
+        return presentNext(fns, queue, presentInfo, nextPresent);
+
+    state.overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
+        live.overlay, live.paused, live.multiplier,
+        static_cast<unsigned>(live.fillFps), generator, generating);
+    if (!state.overlay.visible() || !fns.resetCommandBuffer)
+        return presentNext(fns, queue, presentInfo, nextPresent);
+    if (!ensureOverlayPath(state, fns, queueFamily, swapInfo.images.size()) ||
+        !fns.cmdPipelineBarrier)
+        return presentNext(fns, queue, presentInfo, nextPresent);
+
+    VkCommandBuffer cmd = state.overlayCmd;
+    fns.resetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (fns.beginCommandBuffer(cmd, &begin) != VK_SUCCESS)
+        return presentNext(fns, queue, presentInfo, nextPresent);
+
+    const VkImage image = swapInfo.images[appImage];
+    imageBarrier(fns, cmd, image,
+        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        0, VK_ACCESS_TRANSFER_WRITE_BIT, 0, 1);
+    state.overlay.record(cmd, image);
+    imageBarrier(fns, cmd, image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        VK_ACCESS_TRANSFER_WRITE_BIT, 0, 0, 1);
+    fns.endCommandBuffer(cmd);
+
+    std::vector<VkPipelineStageFlags> waitStages(
+        presentInfo->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    VkSemaphore done = state.overlayDone[appImage];
+    VkSubmitInfo submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.waitSemaphoreCount = presentInfo->waitSemaphoreCount;
+    submit.pWaitSemaphores = presentInfo->pWaitSemaphores;
+    submit.pWaitDstStageMask = waitStages.data();
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+    submit.signalSemaphoreCount = 1;
+    submit.pSignalSemaphores = &done;
+    if (fns.queueSubmit(queue, 1, &submit, state.overlayFence) != VK_SUCCESS)
+        return presentNext(fns, queue, presentInfo, nextPresent);
+    state.overlayFencePending = true;
+
+    VkPresentInfoKHR overlaid = *presentInfo;
+    overlaid.waitSemaphoreCount = 1;
+    overlaid.pWaitSemaphores = &done;
+    uint64_t appPresentId{};
+    const VkResult result = presentNext(
+        fns, queue, &overlaid, nextPresent, &appPresentId);
+    if (appPresentId)
+        state.adaptive.pendingPresents.emplace_back(
+            appPresentId, std::chrono::steady_clock::now());
+    return result;
 }
 
 void logSession(FgState& state, bool force) {
@@ -1347,8 +1715,6 @@ void reportPerf(FgState& state) {
             adaptive.presentLatencies.size());
     }
     logSession(state, false);
-    writeStatus(adaptive.generating ? "generating" : "idle",
-        activeConfig().multiplier, appFps, presentedFps, overhead);
 
     adaptive.reportTime = now;
     adaptive.reportPresents = 0;
@@ -1373,7 +1739,7 @@ VkResult present(
     const VkPresentInfoKHR* presentInfo,
     PFN_vkQueuePresentKHR nextPresent
 ) {
-    if (!enabled() || !presentInfo || presentInfo->swapchainCount != 1 ||
+    if (!presentInfo || presentInfo->swapchainCount != 1 ||
         !presentInfo->pSwapchains || !presentInfo->pImageIndices)
         return presentNext(fns, queue, presentInfo, nextPresent);
 
@@ -1388,8 +1754,22 @@ VkResult present(
     if (swapInfo.queueFamily != queueFamily || swapInfo.images.empty())
         return presentNext(fns, queue, presentInfo, nextPresent);
 
-    FgState* state{};
+    const LiveSettings live = liveSettings();
+    const bool active = activeNow(live);
     auto stateIt = g_states.find(swapchain);
+    if (!active) {
+        if (stateIt != g_states.end() && stateIt->second->wasActive) {
+            resetState(*stateIt->second);
+            stateIt->second->wasActive = false;
+            clearStatus();
+            if (activeConfig().debug)
+                logLine("%s detached: pid %d, presenting passthrough\n",
+                    TAG, static_cast<int>(getpid()));
+        }
+        return presentNext(fns, queue, presentInfo, nextPresent);
+    }
+
+    FgState* state{};
     if (stateIt == g_states.end()) {
         auto newState = std::make_unique<FgState>();
         state = newState.get();
@@ -1397,28 +1777,30 @@ VkResult present(
     } else {
         state = stateIt->second.get();
     }
+    state->wasActive = true;
 
     state->device = fns.device;
     state->fns = &fns;
     state->swapchain = swapchain;
     state->displayRefresh = swapInfo.displayRefresh;
+    const auto& config = activeConfig();
+    const std::string generatorName = config.generator;
     if (!g_sessionLogged) {
         g_sessionLogged = true;
-        const auto& config = activeConfig();
         std::string cap = "off";
-        if (config.maxPresentedFps < 0)
+        if (live.maxPresentedFps < 0)
             cap = "auto";
-        else if (config.maxPresentedFps > 0)
-            cap = std::to_string(config.maxPresentedFps) + " fps";
+        else if (live.maxPresentedFps > 0)
+            cap = std::to_string(live.maxPresentedFps) + " fps";
         logLine("%s session: pid %d, %ux %s, max presented %s, display %s @ %.2f Hz\n",
             TAG, static_cast<int>(getpid()),
-            std::clamp(config.multiplier, 2u, 4u), config.generator.c_str(),
+            live.multiplier, config.generator.c_str(),
             cap.c_str(),
             swapInfo.displayConnector.empty() ? "unknown"
                                               : swapInfo.displayConnector.c_str(),
             swapInfo.displayRefresh);
     }
-    if (activeConfig().presentTiming && !state->timingLogged) {
+    if (config.presentTiming && !state->timingLogged) {
         state->timingLogged = true;
         logLine("%s present timing: %s (id=%d wait=%p)\n", TAG,
             fns.presentId ? "enabled" : "unsupported",
@@ -1435,8 +1817,44 @@ VkResult present(
 
     const auto layerStart = std::chrono::steady_clock::now();
 
-    if (!shouldGenerate(*state, activeConfig())) {
+    // Apply live setting changes from the runtime control file.
+    if (state->appliedLive) {
+        if (state->appliedMultiplier != live.multiplier) {
+            state->adaptive.resetPending = true;
+            state->adaptive.fillLast = {};
+            state->adaptive.fillOwed = 0.0;
+            if (config.debug)
+                logLine("%s control: multiplier %u -> %u\n", TAG,
+                    state->appliedMultiplier, live.multiplier);
+        }
+        if (state->appliedFillFps != live.fillFps) {
+            state->adaptive.fillLast = {};
+            state->adaptive.fillOwed = 0.0;
+        }
+        if (state->appliedTargetFps != live.targetFps ||
+            state->appliedMaxPresentedFps != live.maxPresentedFps) {
+            state->adaptive.aboveSince = {};
+            state->adaptive.belowSince = {};
+            state->adaptive.fillLast = {};
+            state->adaptive.fillOwed = 0.0;
+        }
+    }
+    state->appliedLive = true;
+    state->appliedMultiplier = live.multiplier;
+    state->appliedFillFps = live.fillFps;
+    state->appliedTargetFps = live.targetFps;
+    state->appliedMaxPresentedFps = live.maxPresentedFps;
+    state->multiplier = live.multiplier;
+
+    const bool generate = shouldGenerate(*state, config, live);
+    state->adaptive.statusPresents++;
+
+    if (!generate && !live.overlay) {
         state->adaptive.overheadMs = 0.0;
+        maybeWriteStatus(*state, config, live);
+        state->overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
+            false, live.paused, live.multiplier,
+            static_cast<unsigned>(live.fillFps), generatorName, false);
         uint64_t appPresentId{};
         const VkResult result = presentNext(
             fns, queue, presentInfo, nextPresent, &appPresentId);
@@ -1445,29 +1863,48 @@ VkResult present(
         return result;
     }
 
+    if (!generate) {
+        state->adaptive.overheadMs = 0.0;
+        maybeWriteStatus(*state, config, live);
+        return presentOverlayOnly(*state, fns, queue, presentInfo,
+            nextPresent, swapInfo, swapInfo.queueFamily, live, generatorName,
+            state->adaptive.generating);
+    }
+
     if (state->adaptive.resetPending) {
         resetState(*state);
         state->device = fns.device;
         state->fns = &fns;
+        state->swapchain = swapchain;
+        state->displayRefresh = swapInfo.displayRefresh;
         state->adaptive.resetPending = false;
+        state->appliedLive = true;
+        state->appliedMultiplier = live.multiplier;
+        state->appliedFillFps = live.fillFps;
+        state->appliedTargetFps = live.targetFps;
+        state->appliedMaxPresentedFps = live.maxPresentedFps;
+        state->multiplier = live.multiplier;
     }
 
     if (!state->ready) {
         bool initialized{false};
         const auto initStart = std::chrono::steady_clock::now();
         try {
-            initialized = initializeState(*state, fns, swapInfo);
+            initialized = initializeState(*state, fns, swapInfo, live);
         } catch (const std::exception& exception) {
             setError(*state, std::string("backend initialization failed: ") + exception.what());
         }
-        if (initialized && activeConfig().debug) {
+        if (initialized && config.debug) {
             logLine("%s backend init: %.1f ms\n", TAG,
                 std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - initStart).count());
         }
-        if (!initialized)
+        if (!initialized) {
+            clearStatus();
             return presentNext(fns, queue, presentInfo, nextPresent);
+        }
     }
+    maybeWriteStatus(*state, config, live);
 
     if (state->fencePending) {
         // Real frames come first: while the GPU is still on the last frame's
@@ -1475,7 +1912,7 @@ VkResult present(
         // since it would interpolate across a frame the layer never saw.
         // The overlay is drawn in the copy path below, so keep waiting while
         // it is visible; otherwise skipped frames would make it flash.
-        if (!state->overlay.visible() &&
+        if (!live.overlay &&
             fns.getFenceStatus(fns.device, state->fence) == VK_NOT_READY) {
             state->adaptive.fillLast = {};
             state->afterSkip = true;
@@ -1491,10 +1928,13 @@ VkResult present(
         fns.resetFences(fns.device, 1, &state->fence);
         state->fencePending = false;
     }
+    if (!waitPendingFence(fns, state->overlayFence,
+            state->overlayFencePending))
+        return presentNext(fns, queue, presentInfo, nextPresent);
 
     const uint32_t mostFrames = std::min(
         state->multiplier - 1, openfg::kMaxInterpolatedFrames);
-    const double fillFps = activeConfig().fillFps;
+    const double fillFps = live.fillFps;
     const bool afterSkip = std::exchange(state->afterSkip, false);
     const uint32_t requestedCount = fillFps > 0.0
         ? fillCount(state->adaptive, fillFps, mostFrames)
@@ -1521,9 +1961,10 @@ VkResult present(
     }
     // With none to insert the frame is still copied: the next one is
     // interpolated from it.
+    state->adaptive.statusGenerated += generatedCount;
     if (generatedCount > 0 && state->adaptive.firstFramePending) {
         state->adaptive.firstFramePending = false;
-        if (activeConfig().debug) {
+        if (config.debug) {
             const double sinceStart = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() -
                 state->adaptive.generationRequested).count();
@@ -1533,7 +1974,10 @@ VkResult present(
         }
     }
 
-    state->overlay.frame(fns, generatedCount, swapInfo.format, swapInfo.extent);
+    state->overlay.frame(fns, generatedCount, swapInfo.format, swapInfo.extent,
+        live.overlay, live.paused, live.multiplier,
+        static_cast<unsigned>(live.fillFps), generatorName,
+        state->adaptive.generating);
 
     const uint32_t layer = state->iteration % 2;
     if (activeConfig().debug && trace())

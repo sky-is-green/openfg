@@ -17,6 +17,7 @@ namespace openfg::config {
 struct Config {
     /// Settings used when the current process matches a video player.
     struct Video {
+        /// Extra player names beyond the built-in common player detection.
         std::vector<std::string> processes;
         unsigned multiplier{4};
         unsigned targetFps{0};
@@ -29,10 +30,19 @@ struct Config {
     std::string gpu{"auto"};
     bool crossGpu{false};
     unsigned multiplier{2};
-    /// Rate real and generated frames add up to, instead of a fixed
-    /// multiplier. 0 = off. `multiplier` then only bounds each gap.
+    /// Fill generated frames up to this presented rate. 0 = off.
+    /// (The existing generated/real multiplier is still the upper bound.)
     double fillFps{0.0};
-    /// Generate only while the application is below this rate. 0 = always.
+    /// Show the diagnostic overlay. Runtime can toggle it live.
+    bool overlay{false};
+    /// "auto" adds extra swapchain images for non-sRGB swapchains only,
+    /// "always" for every swapchain and "never" leaves the app's count.
+    /// Extra images give 3x/4x/fill more free images to acquire, but some
+    /// native Vulkan games (for example Path of Exile 2 on an sRGB swapchain)
+    /// crash if the count changes.
+    std::string extraSwapchainImages{"auto"};
+    /// Rate generation starts below, if manual. 0 = off. `multiplier` bounds
+    /// each gap.
     unsigned targetFps{0};
     /// Stop generating when the presented rate would exceed this value.
     /// -1 = detected display refresh, 0 = off, >0 = explicit presents/s.
@@ -49,21 +59,25 @@ struct Config {
     /// presents, so it is off by default.
     bool presentTiming{false};
     bool debug{false};
+    /// Global shortcuts registered by openfg-tray. Qt key sequence syntax;
+    /// an empty string disables that shortcut.
+    struct Hotkeys {
+        std::string toggleOverlay{"Meta+Shift+O"};
+        std::string pauseGeneration{"Meta+Shift+G"};
+        std::string toggleOsd{"Meta+Shift+F"};
+    };
+    Hotkeys hotkeys;
     Video video;
     /// Effective video-safe flag after applying `video` to this process.
     bool videoSafe{false};
-
-    /// Process names (basenames, `*` and `?` wildcards) the layer may run in.
-    /// An empty include list means every process.
-    std::vector<std::string> include;
-    /// Process names that always fall back to passthrough.
-    std::vector<std::string> exclude;
 };
 
 struct LoadResult {
     Config config;
     std::filesystem::path path;
     bool found{false};
+    /// True when `path` came from the per-process profile directory.
+    bool profile{false};
     std::string error;
     std::vector<std::string> warnings;
 };
@@ -91,14 +105,20 @@ const LoadResult& processConfig();
 /// any `.exe` paths mapped by Wine/Proton.
 std::vector<std::string> processNames();
 
-/// Include/exclude matching against `processNames()`.
-bool processMatches(const Config& config);
+/// True for common Vulkan-capable video players (mpv, VLC, ...).
+bool isVideoPlayer(const std::string& name);
 
-/// Include/exclude matching for one process name (for `openfg-cli test`).
-bool matchesName(const Config& config, const std::string& name);
+/// True when one of `names` is a built-in video player or matches the extra
+/// `[video].processes` list.
+bool matchesVideoProfile(const Config& config,
+    const std::vector<std::string>& names);
 
-/// Copy `config` and apply the `[video]` overrides if one of `names` matches
-/// `video.processes`. The returned config is what the layer should use.
+/// True when one of `names` is recorded in
+/// `$XDG_CONFIG_HOME/openfg/games.json`.
+bool savedGameMatches(const std::vector<std::string>& names);
+
+/// Copy `config` and apply the `[video]` overrides if a player matches.
+/// The returned config is what the layer should use.
 Config withVideoProfile(const Config& config, const std::vector<std::string>& names);
 
 /// Default file contents written by `openfg-cli init`.

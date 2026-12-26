@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 namespace openfg_layer {
 
@@ -38,15 +40,36 @@ namespace {
         {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
         {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
         {'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}},
-        {'p', {0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10}},
-        {'e', {0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E}},
-        {'n', {0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11}},
-        {'r', {0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10}},
         {'a', {0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F}},
-        {'l', {0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},
-        {'g', {0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x0E}},
-        {'t', {0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06}},
+        {'b', {0x10, 0x10, 0x1E, 0x11, 0x11, 0x11, 0x1E}},
+        {'c', {0x00, 0x00, 0x0E, 0x10, 0x10, 0x10, 0x0E}},
         {'d', {0x01, 0x01, 0x0D, 0x13, 0x11, 0x13, 0x0D}},
+        {'e', {0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E}},
+        {'f', {0x06, 0x09, 0x08, 0x1C, 0x08, 0x08, 0x08}},
+        {'g', {0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x0E}},
+        {'h', {0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11}},
+        {'i', {0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E}},
+        {'j', {0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C}},
+        {'k', {0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12}},
+        {'l', {0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+        {'m', {0x00, 0x00, 0x1A, 0x15, 0x15, 0x15, 0x15}},
+        {'n', {0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11}},
+        {'o', {0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E}},
+        {'p', {0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10}},
+        {'q', {0x00, 0x00, 0x0F, 0x11, 0x0F, 0x01, 0x01}},
+        {'r', {0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10}},
+        {'s', {0x00, 0x00, 0x0F, 0x10, 0x0E, 0x01, 0x1E}},
+        {'t', {0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06}},
+        {'u', {0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D}},
+        {'v', {0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+        {'w', {0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A}},
+        {'x', {0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11}},
+        {'y', {0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E}},
+        {'z', {0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F}},
+        {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06}},
+        {':', {0x00, 0x06, 0x06, 0x00, 0x06, 0x06, 0x00}},
+        {'-', {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},
+        {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
     };
 
     /// Opaque black or white as one texel of `format`. Empty when unknown.
@@ -80,40 +103,152 @@ namespace {
 } // namespace
 
 OverlayText drawOverlayText(const std::string& text, uint32_t scale) {
+    scale = std::max(1u, scale);
+    std::vector<std::string_view> lines;
+    std::string_view view{text};
+    size_t start = 0;
+    while (true) {
+        const size_t newline = view.find('\n', start);
+        lines.push_back(view.substr(start,
+            newline == std::string_view::npos ? std::string_view::npos
+                                              : newline - start));
+        if (newline == std::string_view::npos)
+            break;
+        start = newline + 1;
+    }
+    size_t columns = 0;
+    for (const auto line : lines)
+        columns = std::max(columns, line.size());
+    if (columns == 0)
+        columns = 1;
+
     OverlayText out;
-    const auto count = static_cast<uint32_t>(text.size());
-    out.width = (count * (kGlyphWidth + 1) - 1 + 2 * kPadding) * scale;
-    out.height = (kGlyphHeight + 2 * kPadding) * scale;
+    out.width = static_cast<uint32_t>(
+        ((columns * (kGlyphWidth + 1) - 1 + 2 * kPadding)) * scale);
+    out.height = static_cast<uint32_t>(
+        ((lines.size() * kGlyphHeight + (lines.size() - 1) +
+          2 * kPadding)) * scale);
     out.ink.assign(static_cast<size_t>(out.width) * out.height, 0);
-    for (uint32_t i = 0; i < count; i++) {
-        const auto glyph = std::find_if(std::begin(kGlyphs), std::end(kGlyphs),
-            [&](const Glyph& g) { return g.character == text[i]; });
-        if (glyph == std::end(kGlyphs))
-            continue;
-        for (uint32_t y = 0; y < kGlyphHeight * scale; y++) {
-            for (uint32_t x = 0; x < kGlyphWidth * scale; x++) {
-                if (!(glyph->rows[y / scale] >> (kGlyphWidth - 1 - x / scale) & 1))
-                    continue;
-                const size_t column = (kPadding + i * (kGlyphWidth + 1)) * scale + x;
-                const size_t row = kPadding * scale + y;
-                out.ink[row * out.width + column] = 1;
+
+    const uint32_t advance = (kGlyphWidth + 1) * scale;
+    const uint32_t lineStep = (kGlyphHeight + 1) * scale;
+    const uint32_t leftPad = kPadding * scale;
+    const uint32_t topPad = kPadding * scale;
+
+    for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+        const auto line = lines[lineIndex];
+        for (size_t i = 0; i < line.size(); i++) {
+            const auto glyph = std::find_if(std::begin(kGlyphs), std::end(kGlyphs),
+                [&](const Glyph& g) { return g.character == line[i]; });
+            if (glyph == std::end(kGlyphs))
+                continue;
+            for (uint32_t y = 0; y < kGlyphHeight * scale; y++) {
+                for (uint32_t x = 0; x < kGlyphWidth * scale; x++) {
+                    if (!((glyph->rows[y / scale] >> (kGlyphWidth - 1 - x / scale)) & 1))
+                        continue;
+                    const uint32_t column = leftPad +
+                        static_cast<uint32_t>(i) * advance + x;
+                    const uint32_t row = topPad +
+                        static_cast<uint32_t>(lineIndex) * lineStep + y;
+                    if (column < out.width && row < out.height)
+                        out.ink[static_cast<size_t>(row) * out.width + column] = 1;
+                }
             }
         }
     }
     return out;
 }
 
-bool Overlay::wanted() {
-    static const bool value = [] {
-        const char* text = std::getenv("OPENFG_OVERLAY");
-        return text && std::strcmp(text, "1") == 0;
-    }();
-    return value;
+void Overlay::frame(
+    const LayerDeviceFns& fns,
+    uint32_t generated,
+    VkFormat format,
+    VkExtent2D extent,
+    bool enabled,
+    bool paused,
+    unsigned multiplier,
+    unsigned fillFps,
+    const std::string& generator,
+    bool generating
+) {
+    const auto now = std::chrono::steady_clock::now();
+    if (m_rateSince == std::chrono::steady_clock::time_point{}) {
+        m_rateSince = now;
+        m_windowReal = 0;
+        m_windowGenerated = 0;
+    }
+    m_windowReal++;
+    m_windowGenerated += generated;
+    const double elapsed =
+        std::chrono::duration<double>(now - m_rateSince).count();
+    if (elapsed >= 1.0) {
+        m_lastReal = static_cast<uint32_t>(std::lround(
+            static_cast<double>(m_windowReal) / elapsed));
+        m_lastGenerated = static_cast<uint32_t>(std::lround(
+            static_cast<double>(m_windowGenerated) / elapsed));
+        m_windowReal = 0;
+        m_windowGenerated = 0;
+        m_rateSince = now;
+        m_dirty = true;
+    }
+
+    if (m_enabled != enabled) {
+        m_enabled = enabled;
+        m_dirty = true;
+    }
+    if (!m_haveState || m_lastPaused != paused ||
+        m_lastGenerating != generating ||
+        m_lastMultiplier != multiplier || m_lastFillFps != fillFps ||
+        m_lastGenerator != generator || m_lastExtent.width != extent.width ||
+        m_lastExtent.height != extent.height) {
+        m_haveState = true;
+        m_lastPaused = paused;
+        m_lastGenerating = generating;
+        m_lastMultiplier = multiplier;
+        m_lastFillFps = fillFps;
+        m_lastGenerator = generator;
+        m_lastExtent = extent;
+        m_dirty = true;
+    }
+    if (!m_enabled || !m_dirty)
+        return;
+
+    const std::string line1 = "OpenFG  " + std::to_string(m_lastReal) +
+        " real + " + std::to_string(m_lastGenerated) + " gen = " +
+        std::to_string(m_lastReal + m_lastGenerated);
+    std::string line2 = std::to_string(multiplier) + "x " + generator;
+    if (fillFps > 0)
+        line2 += "  fill " + std::to_string(fillFps);
+    line2 += "  ";
+    line2 += paused ? "paused" : (generating ? "running" : "idle");
+
+    const uint32_t scale = std::max(2u, extent.height / 360u);
+    auto text = drawOverlayText(line1 + "\n" + line2, scale);
+    m_margin = kGlyphHeight * scale;
+    const auto black = texel(format, false);
+    const auto white = texel(format, true);
+    const size_t size = text.ink.size() * black.size();
+    if (size > 0 && text.width + m_margin <= extent.width &&
+        text.height + m_margin <= extent.height && create(fns, size)) {
+        std::vector<uint8_t> pixels(size);
+        for (size_t i = 0; i < text.ink.size(); i++) {
+            const auto& from = text.ink[i] ? white : black;
+            std::memcpy(pixels.data() + i * from.size(), from.data(), from.size());
+        }
+        std::memcpy(m_pixels, pixels.data(), size);
+        m_text = std::move(text);
+        m_extent = extent;
+        m_dirty = false;
+    }
 }
 
 bool Overlay::create(const LayerDeviceFns& fns, VkDeviceSize size) {
     if (m_size >= size)
         return true;
+    // A previously submitted command may still be reading the old buffer
+    // (especially on the overlay-only path, which has no generation fence).
+    if (m_buffer && fns.deviceWaitIdle)
+        fns.deviceWaitIdle(fns.device);
     destroy(fns);
     const auto get = [&fns](const char* name) { return fns.gdpa(fns.device, name); };
     const auto createBuffer = reinterpret_cast<PFN_vkCreateBuffer>(get("vkCreateBuffer"));
@@ -160,53 +295,10 @@ bool Overlay::create(const LayerDeviceFns& fns, VkDeviceSize size) {
     return true;
 }
 
-void Overlay::frame(
-    const LayerDeviceFns& fns,
-    uint32_t generated,
-    VkFormat format,
-    VkExtent2D extent
-) {
-    if (!wanted())
-        return;
-    const auto now = std::chrono::steady_clock::now();
-    if (m_since == std::chrono::steady_clock::time_point{})
-        m_since = now;
-    const double elapsed = std::chrono::duration<double>(now - m_since).count();
-    if (elapsed >= 1.0) {
-        const auto real = std::lround(m_real / elapsed);
-        const auto made = std::lround(m_generated / elapsed);
-        m_real = 0;
-        m_generated = 0;
-        m_since = now;
-
-        m_text = {};
-        const uint32_t scale = std::max(2u, extent.height / 360u);
-        auto text = drawOverlayText("OpenFG  " + std::to_string(real) + " real + " +
-            std::to_string(made) + " generated = " + std::to_string(real + made), scale);
-        m_margin = kGlyphHeight * scale;
-        const auto black = texel(format, false);
-        const auto white = texel(format, true);
-        const size_t size = text.ink.size() * black.size();
-        if (size > 0 && text.width + m_margin <= extent.width &&
-            text.height + m_margin <= extent.height && create(fns, size)) {
-            std::vector<uint8_t> pixels(size);
-            for (size_t i = 0; i < text.ink.size(); i++) {
-                const auto& from = text.ink[i] ? white : black;
-                std::memcpy(pixels.data() + i * from.size(), from.data(), from.size());
-            }
-            std::memcpy(m_pixels, pixels.data(), size);
-            m_text = std::move(text);
-            m_extent = extent;
-        }
-    }
-    m_real++;
-    m_generated += generated;
-}
-
 void Overlay::record(VkCommandBuffer cmd, VkImage image) const {
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    // Bottom left, where Roblox has nothing of its own.
+    // Bottom left, where it does not cover the middle of the scene.
     region.imageOffset = {static_cast<int32_t>(m_margin),
         static_cast<int32_t>(m_extent.height - m_margin - m_text.height), 0};
     region.imageExtent = {m_text.width, m_text.height, 1};
@@ -226,6 +318,10 @@ void Overlay::destroy(const LayerDeviceFns& fns) {
     m_size = 0;
     m_pixels = nullptr;
     m_text = {};
+    m_extent = {};
+    // Keep the rate counters across a swapchain-state reset, but force the
+    // text to be rebuilt with fresh resources on the next frame.
+    m_dirty = true;
 }
 
 } // namespace openfg_layer

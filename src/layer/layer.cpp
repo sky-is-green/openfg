@@ -161,7 +161,22 @@ namespace {
 
         // Add the external-memory, semaphore and timeline support the layer
         // needs. Anything already requested by the application is preserved.
+        // These are enabled even when the process is not configured as active:
+        // the layer is prepared in standby so a game can be attached live
+        // from the window picker without restarting it.
         const auto supported = deviceExtensions(nextGipa, instance, physdev);
+        bool timelineSupported{false};
+        const auto queryFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            nextGipa(instance, "vkGetPhysicalDeviceFeatures2"));
+        if (queryFeatures2) {
+            VkPhysicalDeviceVulkan12Features features12{};
+            features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+            VkPhysicalDeviceFeatures2 features2{};
+            features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            features2.pNext = &features12;
+            queryFeatures2(physdev, &features2);
+            timelineSupported = features12.timelineSemaphore == VK_TRUE;
+        }
 
         std::vector<const char*> extensions;
         if (createInfo->ppEnabledExtensionNames) {
@@ -177,17 +192,14 @@ namespace {
             }
             extensions.push_back(name);
         };
-        const bool fgEnabled = openfg_layer::enabled();
-        if (fgEnabled) {
-            addExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
-            addExtension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+        addExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        addExtension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+        if (timelineSupported)
             addExtension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
-            if (openfg_layer::crossGpu())
-                addExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
-        }
+        addExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
 
         bool presentId{false};
-        if (fgEnabled && openfg_layer::presentTiming()) {
+        if (openfg_layer::presentTiming()) {
             const auto features2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
                 nextGipa(instance, "vkGetPhysicalDeviceFeatures2"));
             VkPhysicalDevicePresentWaitFeaturesKHR waitFeatures{};
@@ -229,19 +241,24 @@ namespace {
 
         VkPhysicalDeviceVulkan12Features features{};
         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-        if (fgEnabled) {
-            bool haveFeatures{false};
+        if (timelineSupported) {
+            bool haveTimeline{false};
             auto* pnext = const_cast<VkBaseOutStructure*>(
                 static_cast<const VkBaseOutStructure*>(modified.pNext));
             while (pnext) {
                 if (pnext->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) {
                     reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(pnext)->timelineSemaphore = VK_TRUE;
-                    haveFeatures = true;
+                    haveTimeline = true;
+                    break;
+                }
+                if (pnext->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES) {
+                    reinterpret_cast<VkPhysicalDeviceTimelineSemaphoreFeatures*>(pnext)->timelineSemaphore = VK_TRUE;
+                    haveTimeline = true;
                     break;
                 }
                 pnext = pnext->pNext;
             }
-            if (!haveFeatures) {
+            if (!haveTimeline) {
                 features.timelineSemaphore = VK_TRUE;
                 features.pNext = const_cast<void*>(modified.pNext);
                 modified.pNext = &features;
@@ -411,34 +428,45 @@ namespace {
         if (!data || !data->fns.createSwapchain)
             return VK_ERROR_INITIALIZATION_FAILED;
 
-        const bool fgEnabled = openfg_layer::enabled();
-        const uint32_t multiplier = fgEnabled ? openfg_layer::multiplier() : 1;
+        const uint32_t multiplier = openfg_layer::multiplier();
 
         VkSwapchainCreateInfoKHR modified = *createInfo;
-        if (fgEnabled) {
+        {
             modified.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
-            uint32_t images = modified.minImageCount + multiplier;
-            bool haveCaps{false};
-            if (data->fns.getSurfaceCapabilities) {
-                VkSurfaceCapabilitiesKHR caps{};
-                if (data->fns.getSurfaceCapabilities(
-                        data->fns.physdev, modified.surface, &caps) == VK_SUCCESS) {
-                    haveCaps = true;
-                    if (caps.maxImageCount > 0)
-                        images = std::min(images, caps.maxImageCount);
+            // "auto" leaves sRGB swapchains at the application's requested
+            // count: Path of Exile 2 (native Vulkan) crashes when its count
+            // changes, while UNORM/VKD3D swapchains still get the extra
+            // images that 3x/4x and fill targets use.
+            const bool srgb =
+                modified.imageFormat == VK_FORMAT_B8G8R8A8_SRGB ||
+                modified.imageFormat == VK_FORMAT_R8G8B8A8_SRGB;
+            const std::string imageMode = openfg_layer::extraSwapchainImages();
+            const bool addImages = imageMode == "always" ||
+                (imageMode == "auto" && !srgb);
+            if (addImages) {
+                uint32_t images = modified.minImageCount + multiplier;
+                bool haveCaps{false};
+                if (data->fns.getSurfaceCapabilities) {
+                    VkSurfaceCapabilitiesKHR caps{};
+                    if (data->fns.getSurfaceCapabilities(
+                            data->fns.physdev, modified.surface, &caps) == VK_SUCCESS) {
+                        haveCaps = true;
+                        if (caps.maxImageCount > 0)
+                            images = std::min(images, caps.maxImageCount);
+                    }
                 }
+                if (!haveCaps)
+                    images = std::min(images, 8u);
+                modified.minImageCount = std::max(modified.minImageCount, images);
             }
-            if (!haveCaps)
-                images = std::min(images, 8u);
-            modified.minImageCount = std::max(modified.minImageCount, images);
         }
 
         // Pick the present family that can also run the layer's blits. If the
         // application presents from another family, the layer falls back.
         uint32_t presentFamily{UINT32_MAX};
-        if (fgEnabled && data->fns.getSurfaceSupport &&
+        if (data->fns.getSurfaceSupport &&
             data->fns.getQueueFamilyProperties) {
             uint32_t count{0};
             data->fns.getQueueFamilyProperties(data->fns.physdev, &count, nullptr);
@@ -557,10 +585,8 @@ namespace {
         if (!data || !data->fns.queuePresent)
             return VK_ERROR_INITIALIZATION_FAILED;
 
-        if (openfg_layer::enabled())
-            return openfg_layer::present(
-                data->fns, queue, queueFamily, presentInfo, data->fns.queuePresent);
-        return data->fns.queuePresent(queue, presentInfo);
+        return openfg_layer::present(
+            data->fns, queue, queueFamily, presentInfo, data->fns.queuePresent);
     }
 
     VKAPI_ATTR void VKAPI_CALL hookDestroyDevice(

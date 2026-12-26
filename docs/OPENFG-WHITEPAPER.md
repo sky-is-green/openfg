@@ -401,8 +401,9 @@ semaphore must not be re-signalled before its previous wait is consumed.
 
 The layer falls back to a normal present when:
 
-- the layer is disabled or the process does not match the include/exclude
-  lists;
+- the layer is disabled, the process is not a saved game, detected video
+  player or per-process profile (unless explicitly attached or launched with
+  an `OPENFG_ENABLE`/`OPENFG_CONFIG` override);
 - the config fails to parse or validate;
 - the present queue family differs from the chosen transfer/present family;
 - the swapchain image list is empty or the present image index is out of range;
@@ -842,36 +843,76 @@ override individual values.
 
 | Key | Default | Notes |
 |---|---|---|
-| `enabled` | `false` | Master switch |
+| `enabled` | `false` | Master auto-start switch for saved games, video players and profiles; live attach still works when off |
 | `gpu` | `"auto"` | `auto`, PCI address, name or `vendor:device` |
 | `cross_gpu` | `false` | DMA-BUF transport |
 | `multiplier` | `2` | 2, 3 or 4 |
+| `fill_fps` | `0` | Fill generated frames to this presented rate; 0 = off |
+| `overlay` | `false` | Diagnostic in-game real/generated FPS overlay |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold`, `off` |
 | `performance_mode` | `false` | Half-resolution flow |
 | `pacing` | `"adaptive"` | `adaptive` or `capped` |
+| `extra_swapchain_images` | `"auto"` | Extra images for 3x/4x/fill; `auto` skips sRGB swapchains (Path of Exile 2), `always`/`never` override |
 | `target_fps` | `0` | Manual activation threshold; 0 = no manual threshold |
 | `max_presented_fps` | `0` | Presented cap and automatic threshold; -1 = display refresh |
 | `present_timing` | `false` | Present-id/wait instrumentation |
 | `debug` | `false` | Per-frame log |
-| `[processes] include/exclude` | `[]` | Glob matching on process names |
-| `[video]` | — | Player list, multiplier, target, performance, cut guard |
+| `[video]` | — | Extra player names, multiplier, target, performance, cut guard; common players auto-detected |
+| `[hotkeys]` | defaults | Global overlay/pause/OSD shortcuts for the tray |
 
-The video profile overrides multiplier, target FPS, performance mode and the
-cut guard for matching players. It does not override `generator`, `gpu`,
-`cross_gpu`, `pacing` or `max_presented_fps`.
+The legacy `[processes] include/exclude` application filter was removed;
+old files containing it still parse but the keys are ignored. Video players
+(mpv, VLC with a Vulkan output, etc.) are detected automatically or matched
+from the optional extra `[video].processes` list, and a per-game profile can
+select video mode. The video profile overrides multiplier, target FPS,
+performance mode and the cut guard for matching players. It does not override
+`generator`, `gpu`, `cross_gpu`, `pacing` or `max_presented_fps`.
 
 A per-game profile is a complete config named after the process:
 `$XDG_CONFIG_HOME/openfg/profiles/<process>.toml` (default
 `~/.config/openfg/profiles/`). The layer prefers a matching Wine/Proton `.exe`
 name, then the loader name. `OPENFG_CONFIG` still wins; `OPENFG_PROFILE_DIR`
 overrides the directory. The control panel's **Profiles** dialog saves the
-current settings as a profile and sets its process include. Profiles are full
-configs, not partial overlays, so a profile should repeat every key it needs.
+current settings as a profile; the **Games** list records games attached from a
+picked window in `$XDG_CONFIG_HOME/openfg/games.json`, and its right-click
+editor creates the same full `<process>.toml` config for a stored `.exe` entry
+(including video mode when selected). Saved games auto-start with the base
+settings when enabled; a profile overrides them. A profile should repeat every
+key it needs.
 
-The layer writes an atomic `$XDG_RUNTIME_DIR/openfg/status.json` (falling back
-to `$XDG_STATE_HOME/openfg/status.json`). `openfg-tray` reads it and shows
-generating, idle or stale; the tray menu can start it at login. This is an
-out-of-game status indicator, not an in-game OSD.
+The layer is prepared in standby in every Vulkan process (device extensions,
+transfer usage and swapchain image handling), but writes no status and does no
+generation while inactive. A window from the control panel's picker resolves
+the clicked window's process, rejects windows without the Vulkan layer (for
+example VLC 3/OpenGL) immediately, and writes `attached = true` into the
+pid-scoped runtime control file for Vulkan windows. The layer's activation
+check uses that explicit override when present (`true` attaches even if
+`enabled = false` or the process is not saved/video-matched; `false` detaches
+even when a config/profile would start generation), and otherwise falls back
+to saved games, detected video players or the profile. Detaching resets
+per-swapchain state and clears the status file, so the game returns to
+passthrough while still running. The activation gate itself is a panel toggle:
+off hides its controls and sets `target_fps = 0`/`max_presented_fps = 0`
+(always generate), while on restores the previous gate values or defaults to
+the detected refresh cap.
+
+The layer writes an atomic `$XDG_STATE_HOME/openfg/status.json` (default
+`~/.local/state/openfg/status.json`; shared with the host because
+`XDG_RUNTIME_DIR` is private inside Proton containers). `openfg-tray` reads it
+and shows generating, paused, idle or stale; the tray menu can start it at
+login. The translucent `openfg-osd` helper, separate from the Vulkan layer, and
+`openfg-cli control` edit the pid-scoped `control` file beside it and the layer
+applies live changes to the overlay, pause, multiplier, fill target and
+start-below gate without a restart. Closing the OSD exits the helper and
+removes its pid file so later hotkey/tray requests can reopen it; Esc only
+hides it. Scroll-wheel events over unfocused combo/spin/slider controls are
+ignored. The control panel owns a single-instance command socket: tray/OSD
+show and pick actions focus or command the existing window instead of
+starting another OpenFG process, and an OSD opened from the panel is a child
+that exits with the app. Global shortcuts are registered by the tray through
+the GlobalShortcuts portal. The overlay-only path is fenced and preserves its
+rate window and text across generator restarts, so the HUD stays visible while
+generation is idle and does not reset to zero on live changes.
 
 ### 9.2 Failure handling
 

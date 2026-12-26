@@ -22,13 +22,23 @@ if ! python3 -c 'import PySide6' >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! python3 -c 'import dbus, dbus.mainloop.glib; from gi.repository import GLib' >/dev/null 2>&1; then
+    echo "note: python-dbus and python-gobject are optional; install them to enable global hotkeys through the desktop portal." >&2
+fi
+
 mkdir -p "$appdir" "$bindir" "$icondir" "$appl"
 if [ "$dev" -eq 1 ]; then
     ln -sfn "$repo/gui/openfg-gui.py" "$appdir/openfg-gui.py"
     ln -sfn "$repo/gui/openfg-tray.py" "$appdir/openfg-tray.py"
+    ln -sfn "$repo/gui/openfg-osd.py" "$appdir/openfg-osd.py"
+    ln -sfn "$repo/gui/openfg_shared.py" "$appdir/openfg_shared.py"
+    ln -sfn "$repo/gui/openfg_games.py" "$appdir/openfg_games.py"
 else
     install -m 0755 "$repo/gui/openfg-gui.py" "$appdir/openfg-gui.py"
     install -m 0755 "$repo/gui/openfg-tray.py" "$appdir/openfg-tray.py"
+    install -m 0755 "$repo/gui/openfg-osd.py" "$appdir/openfg-osd.py"
+    install -m 0644 "$repo/gui/openfg_shared.py" "$appdir/openfg_shared.py"
+    install -m 0644 "$repo/gui/openfg_games.py" "$appdir/openfg_games.py"
 fi
 install -m 0644 "$repo/gui/openfg.svg" "$icondir/openfg.svg"
 install -m 0644 "$repo/gui/openfg.svg" "$appdir/openfg.svg"
@@ -47,6 +57,12 @@ cat > "$bindir/openfg-tray" <<EOF
 exec python3 "$appdir/openfg-tray.py" "\$@"
 EOF
 chmod 0755 "$bindir/openfg-tray"
+
+cat > "$bindir/openfg-osd" <<EOF
+#!/usr/bin/env bash
+exec python3 "$appdir/openfg-osd.py" "\$@"
+EOF
+chmod 0755 "$bindir/openfg-osd"
 
 cat > "$appl/openfg-gui.desktop" <<EOF
 [Desktop Entry]
@@ -94,6 +110,7 @@ echo
 echo "Installed GUI:"
 echo "  launcher : $bindir/openfg-gui"
 echo "  tray     : $bindir/openfg-tray"
+echo "  osd      : $bindir/openfg-osd"
 echo "  desktop  : $appl/openfg-gui.desktop"
 echo "  status   : $appl/openfg-tray.desktop"
 echo "  icon     : $icondir/openfg.svg"

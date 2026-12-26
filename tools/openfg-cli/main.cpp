@@ -1,11 +1,16 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "config/config.hpp"
+#include "control/control.hpp"
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -17,9 +22,18 @@ namespace {
             "\n"
             "  validate [path]  check the config file (default: %s)\n"
             "  show [path]      print the effective settings\n"
-            "  test <name>...   test process names against include/exclude\n"
+            "  test <name>...   check saved-game and video-profile matching\n"
             "  path             print the config path\n"
             "  init [--force]   write the default config file\n"
+            "\n"
+            "Runtime control (live, without restarting the game):\n"
+            "  control show\n"
+            "  control [--pid PID] <setting> <value>\n"
+            "  control [--pid PID] toggle-overlay\n"
+            "  control [--pid PID] toggle-pause\n"
+            "  control [--pid PID | --all] reset\n"
+            "  settings: overlay on|off, pause on|off, multiplier 2|3|4,\n"
+            "            fill-fps N, target-fps N, max-presented-fps -1|0|N\n"
             "\n"
             "OPENFG_CONFIG overrides the path. OPENFG_* environment variables\n"
             "override individual settings.\n",
@@ -62,15 +76,20 @@ namespace {
             return 1;
         }
         for (const auto& name : names) {
-            const bool matches = openfg::config::matchesName(result.config, name);
+            const bool video = openfg::config::matchesVideoProfile(
+                result.config, { name });
+            const bool saved = openfg::config::savedGameMatches({ name });
+            const bool matches = video || saved;
             const auto effective = openfg::config::withVideoProfile(
                 result.config, { name });
             std::printf("%s: %s", name.c_str(), matches ? "yes" : "no");
             if (matches && effective.videoSafe)
                 std::printf(" (video profile: %ux, safe)",
                     effective.multiplier);
-            else if (matches && !result.config.video.processes.empty())
+            else if (video)
                 std::printf(" (%ux)", effective.multiplier);
+            else if (saved)
+                std::printf(" (saved game)");
             std::printf("\n");
         }
         return 0;
@@ -94,8 +113,13 @@ namespace {
 
         const auto names = openfg::config::processNames();
         std::printf("\n# process names: %s\n", join(names).c_str());
-        std::printf("# this process matches: %s\n",
-            openfg::config::processMatches(result.config) ? "yes" : "no");
+        const bool video = openfg::config::matchesVideoProfile(
+            result.config, names);
+        const bool saved = openfg::config::savedGameMatches(names);
+        std::printf("# saved game: %s\n", saved ? "yes" : "no");
+        std::printf("# video profile: %s\n", video ? "yes" : "no");
+        std::printf("# auto-start match: %s\n",
+            (video || saved) ? "yes" : "no");
         const auto effective = openfg::config::withVideoProfile(
             result.config, names);
         std::string presentedCap{"off"};
@@ -141,6 +165,318 @@ namespace {
         return 0;
     }
 
+    // ---- runtime control -------------------------------------------------
+
+    std::filesystem::path statusPath() {
+        if (const char* state = std::getenv("XDG_STATE_HOME"); state && *state)
+            return std::filesystem::path(state) / "openfg" / "status.json";
+        if (const char* home = std::getenv("HOME"); home && *home)
+            return std::filesystem::path(home) / ".local" / "state" /
+                "openfg" / "status.json";
+        return "/tmp/openfg-status.json";
+    }
+
+    std::string readFile(const std::filesystem::path& path) {
+        std::ifstream file(path);
+        if (!file.is_open())
+            return {};
+        std::ostringstream contents;
+        contents << file.rdbuf();
+        return contents.str();
+    }
+
+    /// Minimal field reader for the flat JSON written by the layer.
+    std::string jsonField(const std::string& text, const std::string& key) {
+        const std::string needle = "\"" + key + "\"";
+        size_t position = text.find(needle);
+        if (position == std::string::npos)
+            return {};
+        position = text.find(':', position + needle.size());
+        if (position == std::string::npos)
+            return {};
+        position++;
+        while (position < text.size() &&
+               (text[position] == ' ' || text[position] == '\t'))
+            position++;
+        if (position >= text.size())
+            return {};
+        if (text[position] == '"') {
+            position++;
+            const size_t end = text.find('"', position);
+            if (end == std::string::npos)
+                return {};
+            return text.substr(position, end - position);
+        }
+        const size_t end = text.find_first_of(",\r\n", position);
+        if (end == std::string::npos)
+            return {};
+        return text.substr(position, end - position);
+    }
+
+    struct ActiveStatus {
+        unsigned pid{0};
+        std::string text;
+        bool fresh{false};
+    };
+
+    ActiveStatus readActiveStatus() {
+        ActiveStatus result;
+        result.text = readFile(statusPath());
+        if (result.text.empty())
+            return result;
+        const std::string pid = jsonField(result.text, "pid");
+        const std::string updated = jsonField(result.text, "updated");
+        if (pid.empty())
+            return result;
+        result.pid = static_cast<unsigned>(std::strtoul(pid.c_str(), nullptr, 10));
+        if (!updated.empty()) {
+            const long long stamp = std::strtoll(updated.c_str(), nullptr, 10);
+            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            result.fresh = now - stamp <= 8000;
+        }
+        return result;
+    }
+
+    bool parseOnOff(const std::string& text, bool& value) {
+        if (text == "on" || text == "true" || text == "1" || text == "yes") {
+            value = true;
+            return true;
+        }
+        if (text == "off" || text == "false" || text == "0" || text == "no") {
+            value = false;
+            return true;
+        }
+        return false;
+    }
+
+    bool parseUnsigned(const std::string& text, unsigned& value) {
+        if (text.empty())
+            return false;
+        char* end{};
+        const unsigned long parsed = std::strtoul(text.c_str(), &end, 10);
+        if (!end || *end != '\0' || parsed > 4294967295UL)
+            return false;
+        value = static_cast<unsigned>(parsed);
+        return true;
+    }
+
+    bool loadControl(openfg::control::State& state, std::string& error) {
+        const auto path = openfg::control::defaultPath();
+        if (openfg::control::load(path, state, &error))
+            return true;
+        if (!error.empty())
+            return false;
+        state = {};
+        return true;
+    }
+
+    int controlShow() {
+        const auto path = openfg::control::defaultPath();
+        openfg::control::State state;
+        std::string error;
+        if (!loadControl(state, error)) {
+            std::fprintf(stderr, "error: %s\n", error.c_str());
+            return 1;
+        }
+        const auto status = readActiveStatus();
+        if (status.pid)
+            std::printf("active pid: %u%s\n", status.pid,
+                status.fresh ? "" : " (stale)");
+        else
+            std::printf("active pid: none\n");
+        if (state.empty() && state.pid == 0) {
+            std::printf("no runtime overrides at %s\n", path.c_str());
+            return 0;
+        }
+        std::printf("# control: %s\n", path.c_str());
+        const std::string text = openfg::control::serialize(state);
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        return 0;
+    }
+
+    int controlCommand(std::vector<std::string> args) {
+        std::optional<unsigned> explicitPid;
+        bool all{false};
+        std::vector<std::string> rest;
+        for (size_t i = 0; i < args.size(); i++) {
+            if (args[i] == "--pid") {
+                if (i + 1 >= args.size()) {
+                    std::fprintf(stderr, "error: --pid needs a value\n");
+                    return 2;
+                }
+                unsigned pid{};
+                if (!parseUnsigned(args[i + 1], pid)) {
+                    std::fprintf(stderr, "error: invalid pid '%s'\n",
+                        args[i + 1].c_str());
+                    return 2;
+                }
+                explicitPid = pid;
+                i++;
+            } else if (args[i] == "--all") {
+                all = true;
+            } else {
+                rest.push_back(args[i]);
+            }
+        }
+        if (rest.empty()) {
+            usage();
+            return 2;
+        }
+        const std::string action = rest[0];
+
+        if (action == "show") {
+            if (rest.size() != 1) {
+                usage();
+                return 2;
+            }
+            return controlShow();
+        }
+
+        const auto status = readActiveStatus();
+        const unsigned targetPid = explicitPid.value_or(
+            (status.fresh ? status.pid : 0));
+        if (action == "reset") {
+            if (rest.size() != 1) {
+                usage();
+                return 2;
+            }
+            const auto path = openfg::control::defaultPath();
+            openfg::control::State state;
+            std::string error;
+            if (!loadControl(state, error)) {
+                std::fprintf(stderr, "error: %s\n", error.c_str());
+                return 1;
+            }
+            if (!all && targetPid != 0 && state.pid != 0 &&
+                state.pid != targetPid) {
+                std::fprintf(stderr,
+                    "error: control targets pid %u, not %u (use --all)\n",
+                    state.pid, targetPid);
+                return 1;
+            }
+            if (!all && targetPid == 0 && !state.empty()) {
+                std::fprintf(stderr,
+                    "error: no active layer process (use --pid PID or --all)\n");
+                return 1;
+            }
+            if (!openfg::control::clear(path, &error)) {
+                std::fprintf(stderr, "error: %s\n", error.c_str());
+                return 1;
+            }
+            std::printf("cleared runtime overrides\n");
+            return 0;
+        }
+
+        if (targetPid == 0) {
+            std::fprintf(stderr,
+                "error: no active layer process (use --pid PID)\n");
+            return 1;
+        }
+
+        openfg::control::State state;
+        std::string error;
+        if (!loadControl(state, error)) {
+            std::fprintf(stderr, "error: %s\n", error.c_str());
+            return 1;
+        }
+        if (state.pid != targetPid) {
+            state = {};
+            state.pid = targetPid;
+        }
+
+        auto parseValue = [&](bool& value, const char* name) -> bool {
+            if (rest.size() != 2 || !parseOnOff(rest[1], value)) {
+                std::fprintf(stderr, "error: %s needs on or off\n", name);
+                return false;
+            }
+            return true;
+        };
+
+        if (action == "overlay" || action == "pause") {
+            bool value{};
+            if (!parseValue(value, action.c_str()))
+                return 2;
+            if (action == "overlay")
+                state.overlay = value;
+            else
+                state.paused = value;
+        } else if (action == "pause-generation") {
+            bool value{};
+            if (!parseValue(value, "pause-generation"))
+                return 2;
+            state.paused = value;
+        } else if (action == "toggle-overlay" || action == "toggle-pause") {
+            if (rest.size() != 1) {
+                usage();
+                return 2;
+            }
+            const bool isOverlay = action == "toggle-overlay";
+            const std::string key = isOverlay ? "overlay" : "paused";
+            bool current{};
+            const auto& field = isOverlay ? state.overlay : state.paused;
+            if (field) {
+                current = *field;
+            } else if (status.pid == targetPid) {
+                const std::string text = jsonField(status.text, key);
+                parseOnOff(text, current);
+            }
+            if (isOverlay)
+                state.overlay = !current;
+            else
+                state.paused = !current;
+        } else if (action == "multiplier") {
+            unsigned value{};
+            if (rest.size() != 2 || !parseUnsigned(rest[1], value) ||
+                value < 2 || value > 4) {
+                std::fprintf(stderr,
+                    "error: multiplier must be 2, 3 or 4\n");
+                return 2;
+            }
+            state.multiplier = value;
+        } else if (action == "fill-fps" || action == "target-fps") {
+            unsigned value{};
+            if (rest.size() != 2 || !parseUnsigned(rest[1], value) ||
+                value > 1000) {
+                std::fprintf(stderr,
+                    "error: %s must be between 0 and 1000\n", action.c_str());
+                return 2;
+            }
+            if (action == "fill-fps")
+                state.fillFps = value;
+            else
+                state.targetFps = value;
+        } else if (action == "max-presented-fps") {
+            if (rest.size() != 2) {
+                usage();
+                return 2;
+            }
+            char* end{};
+            const long parsed = std::strtol(rest[1].c_str(), &end, 10);
+            if (!end || *end != '\0' ||
+                !(parsed == -1 || parsed == 0 ||
+                  (parsed >= 20 && parsed <= 1000))) {
+                std::fprintf(stderr,
+                    "error: max-presented-fps must be -1, 0 or 20..1000\n");
+                return 2;
+            }
+            state.maxPresentedFps = static_cast<int>(parsed);
+        } else {
+            std::fprintf(stderr, "error: unknown control action '%s'\n",
+                action.c_str());
+            return 2;
+        }
+
+        if (!openfg::control::store(openfg::control::defaultPath(), state,
+                &error)) {
+            std::fprintf(stderr, "error: %s\n", error.c_str());
+            return 1;
+        }
+        const std::string text = openfg::control::serialize(state);
+        std::printf("pid %u:\n%s", state.pid, text.c_str());
+        return 0;
+    }
+
 }
 
 int main(int argc, char** argv) {
@@ -157,6 +493,9 @@ int main(int argc, char** argv) {
         std::printf("%s\n", openfg::config::defaultPath().c_str());
         return 0;
     }
+
+    if (command == "control")
+        return controlCommand(args);
 
     if (command == "init") {
         bool force{false};

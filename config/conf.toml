@@ -1,6 +1,8 @@
 # openfg configuration
 #
-# The layer is inactive unless enabled = true, or OPENFG_ENABLE=1 is set.
+# enabled = true starts saved games (games.json), detected video players and
+# per-game profiles. OPENFG_ENABLE=1 forces it for one launch. Live window
+# attach from the control panel works even when enabled = false.
 # The file is read once per process, early in device startup.
 
 [openfg]
@@ -16,6 +18,14 @@ cross_gpu = false
 
 # Generated frames per real frame: 2, 3 or 4.
 multiplier = 2
+
+# Fill generated frames up to this presented frame rate. 0 = off. The
+# multiplier above still bounds the generated frames per real frame.
+fill_fps = 0
+
+# Show the diagnostic overlay (real and generated frames per second).
+# openfg-osd or the tray can also toggle it live.
+overlay = false
 
 # Manual activation threshold. 0 = no manual threshold; the presented cap
 # still applies. The effective threshold is min(target_fps,
@@ -43,6 +53,12 @@ generator = "ffx"
 # generating immediately, with only the over-refresh stop as a safety.
 pacing = "adaptive"
 
+# Extra swapchain images give the layer more free images for 3x/4x and fill.
+# "auto" adds them to non-sRGB swapchains and leaves sRGB swapchains at the
+# application's requested count (some native Vulkan games, for example
+# Path of Exile 2, crash when the count changes). "always" / "never".
+extra_swapchain_images = "auto"
+
 # Enable present-id/wait instrumentation. This can make the compositor pace
 # presents, so leave it off for normal use.
 present_timing = false
@@ -50,18 +66,10 @@ present_timing = false
 # Log generated frames and present results to stderr.
 debug = false
 
-[processes]
-# Enable only for these process names. Empty means all processes.
-# '*' and '?' wildcards are supported; matching is case-insensitive.
-include = []
-
-# Always keep frame generation off for these processes.
-exclude = []
-
 [video]
-# Players that should use the video profile. Empty disables it.
-# These names are matched in addition to [processes].include, and the profile
-# overrides multiplier, target_fps and performance_mode below.
+# Common Vulkan video players (mpv, VLC with a Vulkan output, etc.) are
+# detected automatically and use these settings. Extra player names can be
+# listed here; a per-game profile can also select video mode.
 processes = []
 
 multiplier = 4
@@ -70,3 +78,10 @@ performance_mode = false
 
 # Detect scene cuts and show the current frame instead of blending them.
 safe = true
+
+[hotkeys]
+# Global shortcuts registered by openfg-tray. Qt key sequence syntax; an
+# empty string disables that shortcut. They act on the active game only.
+toggle_overlay = "Meta+Shift+O"
+pause_generation = "Meta+Shift+G"
+toggle_osd = "Meta+Shift+F"
