@@ -681,6 +681,12 @@ LoadResult load(const std::filesystem::path& path) {
         else
             result.warnings.push_back("OPENFG_MULTIPLIER must be 2, 3 or 4; ignored");
     }
+    if (const auto value = envInt("OPENFG_FILL_FPS"); value) {
+        if (*value >= 0)
+            config.fillFps = static_cast<double>(*value);
+        else
+            result.warnings.push_back("OPENFG_FILL_FPS must not be negative; ignored");
+    }
     if (const auto value = envInt("OPENFG_TARGET_FPS"); value) {
         if (*value >= 0 && *value <= 1000)
             config.targetFps = static_cast<unsigned>(*value);

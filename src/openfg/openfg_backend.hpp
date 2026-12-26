@@ -31,6 +31,7 @@ struct FileDescriptors {
 /// source image, a three-layer RGBA8 destination image and an external
 /// timeline semaphore. `dispatch(n)` analyses one frame pair; each `acquire()`
 /// renders one intermediate frame into the next destination layer.
+/// `dispatch(0)` only takes the source image, for the next pair.
 ///
 class Instance {
 public:

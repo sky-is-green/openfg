@@ -13,6 +13,7 @@
 #include "config/config.hpp"
 #include "display.hpp"
 #include "openfg_backend.hpp"
+#include "overlay.hpp"
 #include "status.hpp"
 
 #include <vulkan/vulkan.h>
@@ -20,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <atomic>
 #include <ctime>
@@ -33,6 +35,7 @@
 #include <mutex>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -287,6 +290,9 @@ namespace {
         bool firstFramePending{false};
         bool generating{false};
         bool resetPending{false};
+
+        double fillOwed{};
+        std::chrono::steady_clock::time_point fillLast{};
     };
 
     struct FgState {
@@ -310,6 +316,7 @@ namespace {
         std::vector<ImageSync> imageSync;
         VkFence fence{};
         bool fencePending{};
+        bool afterSkip{};
 
         uint64_t syncValue{};
         uint32_t iteration{};
@@ -321,6 +328,7 @@ namespace {
         bool ready{};
         bool failed{};
         std::string error;
+        openfg_layer::Overlay overlay;
         AdaptiveState adaptive;
     };
 
@@ -371,6 +379,7 @@ namespace {
             if (state.sync)
                 fns.destroySemaphore(fns.device, state.sync, nullptr);
         }
+        state.overlay.destroy(fns);
         if (fns.destroyFence && state.fence)
             fns.destroyFence(fns.device, state.fence, nullptr);
         if (fns.destroyCommandPool && state.pool)
@@ -640,6 +649,26 @@ namespace {
             }
         }
         return adaptive.generating;
+    }
+
+    /// Frames to insert before this one so that real and generated frames
+    /// together reach `fillFps`. The fraction a frame leaves over is carried
+    /// to the next, so 100 fps filled to 144 gets 44 generated frames.
+    uint32_t fillCount(AdaptiveState& adaptive, double fillFps, uint32_t most) {
+        using namespace std::chrono;
+        const auto now = steady_clock::now();
+        const auto last = std::exchange(adaptive.fillLast, now);
+        const double elapsed = duration<double>(now - last).count();
+        if (last == steady_clock::time_point{} || elapsed > 0.5) {
+            adaptive.fillOwed = 0.0;
+            return 0;
+        }
+        adaptive.fillOwed += elapsed * fillFps - 1.0;
+        const auto count = static_cast<uint32_t>(std::clamp(
+            std::floor(adaptive.fillOwed), 0.0, static_cast<double>(most)));
+        // Neither a stall nor a burst of real frames is made up for later.
+        adaptive.fillOwed = std::clamp(adaptive.fillOwed - count, -1.0, 1.0);
+        return count;
     }
 
     bool importImage(
@@ -963,7 +992,8 @@ namespace {
         uint32_t dstLayer,
         VkExtent2D extent,
         bool sourceFromPresent,
-        bool destinationToPresent
+        bool destinationToPresent,
+        const openfg_layer::Overlay& overlay
     ) {
         VkCommandBufferBeginInfo begin{};
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -1008,12 +1038,27 @@ namespace {
             dst, destinationToPresent ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
             1, &blit, VK_FILTER_NEAREST);
 
-        if (sourceFromPresent) {
+        // Only now, so the text is never interpolated.
+        if (sourceFromPresent && overlay.visible()) {
+            imageBarrier(fns, cmd, src,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, srcLayer, 1);
+            overlay.record(cmd, src);
+            imageBarrier(fns, cmd, src,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                VK_ACCESS_TRANSFER_WRITE_BIT, 0, srcLayer, 1);
+        } else if (sourceFromPresent) {
             imageBarrier(fns, cmd, src,
                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 VK_ACCESS_TRANSFER_READ_BIT, 0, srcLayer, 1);
         }
         if (destinationToPresent) {
+            if (overlay.visible()) {
+                imageBarrier(fns, cmd, dst,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, dstLayer, 1);
+                overlay.record(cmd, dst);
+            }
             imageBarrier(fns, cmd, dst,
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                 VK_ACCESS_TRANSFER_WRITE_BIT, 0, dstLayer, 1);
@@ -1425,14 +1470,35 @@ VkResult present(
     }
 
     if (state->fencePending) {
+        // Real frames come first: while the GPU is still on the last frame's
+        // work, this one is shown as it is, and the next generates nothing,
+        // since it would interpolate across a frame the layer never saw.
+        // The overlay is drawn in the copy path below, so keep waiting while
+        // it is visible; otherwise skipped frames would make it flash.
+        if (!state->overlay.visible() &&
+            fns.getFenceStatus(fns.device, state->fence) == VK_NOT_READY) {
+            state->adaptive.fillLast = {};
+            state->afterSkip = true;
+            uint64_t appPresentId{};
+            const VkResult result = presentNext(
+                fns, queue, presentInfo, nextPresent, &appPresentId);
+            if (appPresentId)
+                state->adaptive.pendingPresents.emplace_back(appPresentId, layerStart);
+            return result;
+        }
         if (fns.waitForFences(fns.device, 1, &state->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
             return presentNext(fns, queue, presentInfo, nextPresent);
         fns.resetFences(fns.device, 1, &state->fence);
         state->fencePending = false;
     }
 
-    const uint32_t requestedCount = std::min(
+    const uint32_t mostFrames = std::min(
         state->multiplier - 1, openfg::kMaxInterpolatedFrames);
+    const double fillFps = activeConfig().fillFps;
+    const bool afterSkip = std::exchange(state->afterSkip, false);
+    const uint32_t requestedCount = fillFps > 0.0
+        ? fillCount(state->adaptive, fillFps, mostFrames)
+        : afterSkip ? 0 : mostFrames;
     const uint32_t appImage = presentInfo->pImageIndices[0];
     if (appImage >= state->imageSync.size())
         return presentNext(fns, queue, presentInfo, nextPresent);
@@ -1453,10 +1519,9 @@ VkResult present(
             break;
         generatedCount++;
     }
-    if (generatedCount == 0)
-        return presentNext(fns, queue, presentInfo, nextPresent);
-
-    if (state->adaptive.firstFramePending) {
+    // With none to insert the frame is still copied: the next one is
+    // interpolated from it.
+    if (generatedCount > 0 && state->adaptive.firstFramePending) {
         state->adaptive.firstFramePending = false;
         if (activeConfig().debug) {
             const double sinceStart = std::chrono::duration<double, std::milli>(
@@ -1468,6 +1533,8 @@ VkResult present(
         }
     }
 
+    state->overlay.frame(fns, generatedCount, swapInfo.format, swapInfo.extent);
+
     const uint32_t layer = state->iteration % 2;
     if (activeConfig().debug && trace())
         std::fprintf(stderr, "%s frame %u: real=%u first-generated=%u (%u/%u frames), layer=%u\n",
@@ -1477,7 +1544,7 @@ VkResult present(
     recordCopy(fns, state->sourceCmd,
         swapInfo.images[presentInfo->pImageIndices[0]], 0,
         state->source, layer,
-        swapInfo.extent, true, false);
+        swapInfo.extent, true, false, state->overlay);
 
     const uint64_t sourceSync = state->syncValue + 1;
 
@@ -1505,10 +1572,12 @@ VkResult present(
     sourceSubmit.pCommandBuffers = &state->sourceCmd;
     sourceSubmit.signalSemaphoreCount = 2;
     sourceSubmit.pSignalSemaphores = sourceSignals;
-    if (fns.queueSubmit(queue, 1, &sourceSubmit, VK_NULL_HANDLE) != VK_SUCCESS) {
+    if (fns.queueSubmit(queue, 1, &sourceSubmit,
+            generatedCount == 0 ? state->fence : VK_NULL_HANDLE) != VK_SUCCESS) {
         setError(*state, "failed to submit source copy");
         return presentNext(fns, queue, presentInfo, nextPresent);
     }
+    state->fencePending = generatedCount == 0;
     const auto sourceEnd = std::chrono::steady_clock::now();
 
     uint64_t generatedSync = sourceSync;
@@ -1522,7 +1591,7 @@ VkResult present(
             recordCopy(fns, state->destinationCmds[i],
                 state->destination, i,
                 swapInfo.images[generatedIndices[i]], 0,
-                swapInfo.extent, false, true);
+                swapInfo.extent, false, true, state->overlay);
 
             VkSemaphore copyWaits[2]{ imageSync.acquire[i], state->sync };
             uint64_t copyWaitValues[2]{ 0, generatedSync };

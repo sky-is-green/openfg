@@ -351,17 +351,27 @@ void Context::dispatch(uint32_t total, bool unsignaled) {
         ctx.firstIteration = false;
         ctx.iteration = 0;
     } else {
+        ctx.iteration++;
+    }
+    // dispatch(0) leaves nothing to wait for.
+    if (ctx.fence.second) {
         const auto result{vk.device->waitForFences(
             *ctx.fence.first, true, UINT64_MAX, *vk.dld)};
         if (result != vk::Result::eSuccess)
             throw std::runtime_error("openfg: failed waiting for previous frame");
         vk.device->resetFences(*ctx.fence.first, *vk.dld);
         ctx.fence.second = false;
-        ctx.iteration++;
     }
 
     ctx.layerB = ctx.iteration % 2;
     ctx.layerA = ctx.iteration == 0 ? ctx.layerB : (ctx.iteration + 1) % 2;
+
+    ctx.total = total;
+    ctx.index = 0;
+    if (total == 0) {
+        ctx.syncSemaphore.second++;
+        return;
+    }
 
     ctx.analyzeCmdbuf->reset({}, *vk.dld);
     ctx.analyzeCmdbuf->begin(
@@ -398,9 +408,6 @@ void Context::dispatch(uint32_t total, bool unsignaled) {
         nullptr,
         *vk.dld
     );
-
-    ctx.total = total;
-    ctx.index = 0;
 }
 
 void Context::acquire(bool unsignaled) {

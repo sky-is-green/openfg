@@ -29,6 +29,9 @@ struct Config {
     std::string gpu{"auto"};
     bool crossGpu{false};
     unsigned multiplier{2};
+    /// Rate real and generated frames add up to, instead of a fixed
+    /// multiplier. 0 = off. `multiplier` then only bounds each gap.
+    double fillFps{0.0};
     /// Generate only while the application is below this rate. 0 = always.
     unsigned targetFps{0};
     /// Stop generating when the presented rate would exceed this value.
