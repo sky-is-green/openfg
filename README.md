@@ -15,12 +15,14 @@ mask keeps HUD text sharp on generated frames.
 > `src/openfg/shaders/ffx/`; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
 **Status:** `v0.1.0-preview1` — the layer is core feature-complete and
-real-game tested on RDNA3. Current `main` also has the FidelityFX default, the
-dense static-UI mask, the activation gate, per-game profiles and a status tray.
-The companion `openfg-scaler` has a working PipeWire/DMA-BUF capture, EASU/RCAS
-and click-through preview, but still needs a real-game window pass. Broader GPU
-validation and distribution packages remain open. Read the
-[technical white paper](docs/OPENFG-WHITEPAPER.md) for the full design.
+real-game tested on RDNA3. Current `main` has the FidelityFX default, dense
+static-UI mask, activation gate, click-to-attach saved games, per-game and
+video profiles, live runtime control, a translucent OSD/tray and a customizable
+in-game FPS overlay. The companion `openfg-scaler` has a working
+PipeWire/DMA-BUF capture, EASU/RCAS and click-through preview, but still needs a
+real-game window pass. Broader GPU validation and distribution packages remain
+open. Read the [technical white paper](docs/OPENFG-WHITEPAPER.md) for the full
+design.
 
 ## Features
 
@@ -69,17 +71,21 @@ multiplier = 2
 ```
 
 Then launch the game. The layer is installed implicitly, so every Vulkan
-process loads it; the config decides whether it is active. Use
-`DISABLE_OPENFG=1` to bypass it for one process.
+process loads it in standby. With `enabled = true`, saved games in
+`games.json`, detected video players and per-game profiles start automatically;
+for any other running Vulkan window use **Pick game window…** in `openfg-gui`,
+or set `OPENFG_ENABLE=1` in a launch option. Use `DISABLE_OPENFG=1` to bypass
+the layer for one process.
 
 ## Control panel
 
 `openfg-gui` edits the same file. It includes presets, the activation gate, a
-GPU capability probe, video settings, per-game profiles, a **Games** panel for
-click-to-window live attachment and a live summary of the effective mode. The
-controls run as a single instance: reopening `openfg-gui`, the tray's **Open
-Control Panel**, or the OSD's panel/pick buttons brings up the existing window
-instead of starting another OpenFG process.
+GPU capability probe, video/profile settings, a **Games** panel for
+click-to-window live attachment, an **In-game overlay** customization section
+and a live summary of the effective mode. The controls run as a single
+instance: reopening `openfg-gui`, the tray's **Open Control Panel**, or the
+OSD's panel/pick buttons brings up the existing window instead of starting
+another OpenFG process.
 
 For UI work, `scripts/install-gui.sh --dev` symlinks the installed launchers to
 the repo copies; edits appear on the next launch without reinstalling.
@@ -165,7 +171,10 @@ The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
 **Apply layout to active game** writes the settings to the live control file,
 so position, opacity, size, font, detail, items and the overlay toggle update
 without restarting the game. **Save** persists them under `[overlay]` in
-`conf.toml` for future launches (including future profiles).
+`conf.toml` for future launches; new profiles copy the base layout, while
+existing profiles keep their own `[overlay]` settings.
+
+![OpenFG overlay customization](docs/assets/openfg-overlay.png)
 
 Nothing is written until **Save**. Config changes apply to applications started
 afterwards. Use the live OSD and runtime control below to change the overlay,
@@ -224,7 +233,11 @@ config again. The control file also accepts `attached = true|false` for a pid:
 `true` activates generation for that process live even when `enabled` is false
 or the process is not saved/video-matched; `false` detaches it even when a
 config or profile would auto-start; omitting the key falls back to the config.
-Detach resets the generator and clears the status file.
+Detach resets the generator and clears the status file. Overlay layout
+overrides (`overlay_position`, `overlay_margin`, `overlay_opacity`,
+`overlay_size`, `overlay_font`, `overlay_detail`, `overlay_items`) use the same
+file; `openfg-cli control show` prints them and **Reset live** in the OSD
+clears them back to the saved config layout.
 
 `openfg-cli control` exposes the same channel for scripts and desktop shortcut
 fallbacks:
@@ -603,7 +616,9 @@ Near term (layer and control panel):
 - [x] Live runtime control, translucent OSD, tray overlay/pause actions and
       user-assignable GlobalShortcuts portal hotkeys.
 - [x] Click-to-window live attach, automatic saved-games list and right-click
-      per-game profile setup; activation gate on/off toggle.
+      per-game/video profile setup; activation gate on/off toggle.
+- [x] Customizable in-game overlay bar: position, margin, opacity, scale,
+      built-in fonts, detail level and selectable items with live apply.
 - [ ] Benchmark/telemetry mode: live p50/p95, overhead, CSV/JSON export.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [ ] Reduce start/stop churn and improve frame pacing.
@@ -799,8 +814,8 @@ reduction, +2.61 dB. `hud_alpha_bench.py` repeats it with 75% text opacity:
 Layer configuration options, expected output and the reporting checklist are
 in [docs/TESTING.md](docs/TESTING.md). CI builds with clang and gcc
 (`-Werror`) on Ubuntu 24.04, with the optional SDL3/PipeWire/Wayland
-dependencies absent, runs the config/status tests, smoke-tests the CLI and
-checks the Python syntax. The full capture/present path is tested locally on
+dependencies absent, runs the config/status/control tests, smoke-tests the CLI
+and checks the Python syntax. The full capture/present path is tested locally on
 Wayland.
 
 ## Build and install
