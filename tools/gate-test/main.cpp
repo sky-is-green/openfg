@@ -2,8 +2,11 @@
 // Standalone Vulkan gate-feature extractor for the 31-feature test vector.
 
 #include "scaler/gate/gate_features.hpp"
+#include "scaler/gate/gate_model.hpp"
 #include "scaler/vulkan.hpp"
+#include "vkutil/vkutil.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -56,12 +59,14 @@ int main(int argc, char** argv)
     std::string lowPath;
     std::string easuPath;
     std::string outPath;
+    std::string gatePath;
     std::string gpu;
     uint32_t width{};
     uint32_t height{};
     uint32_t outWidth{};
     uint32_t outHeight{};
     uint32_t tile = 128;
+    uint32_t repeat = 1;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -73,17 +78,20 @@ int main(int argc, char** argv)
         if (arg == "--low") lowPath = next();
         else if (arg == "--easu") easuPath = next();
         else if (arg == "--out") outPath = next();
+        else if (arg == "--gate") gatePath = next();
         else if (arg == "--gpu") gpu = next();
         else if (arg == "--width") width = std::stoul(next());
         else if (arg == "--height") height = std::stoul(next());
         else if (arg == "--out-width") outWidth = std::stoul(next());
         else if (arg == "--out-height") outHeight = std::stoul(next());
         else if (arg == "--tile") tile = std::stoul(next());
+        else if (arg == "--repeat") repeat = std::stoul(next());
         else if (arg == "--help") {
             std::cout
                 << "usage: openfg-gate-test --low low.rgba --easu easu.rgba "
                    "--width W --height H [--out-width OW --out-height OH] "
-                   "[--tile N] --out features.csv\n";
+                   "[--tile N] [--repeat N] [--gate gate.json] "
+                   "--out features.csv\n";
             return 0;
         } else {
             throw std::runtime_error("unknown argument: " + arg);
@@ -110,15 +118,87 @@ int main(int argc, char** argv)
             gpu);
 
         std::vector<float> features;
-        std::vector<openfg::scaler::GateTile> tiles;
         std::string error;
-        double gpuMilliseconds = 0.0;
-        const auto started = std::chrono::steady_clock::now();
-        if (!openfg::scaler::extractGateFeatures(
-                *runtime, low.data(), width, height, easu.data(),
-                outWidth, outHeight, tile, features, tiles, error,
-                &gpuMilliseconds))
+        const auto setupStarted = std::chrono::steady_clock::now();
+        openfg::scaler::GateFeaturePass pass(
+            *runtime, width, height, tile);
+        if (!pass.uploadInputs(low.data(), easu.data(), error))
             throw std::runtime_error(error);
+        auto commandPool = vkutil::createCommandPool(
+            runtime->dld, *runtime->device, runtime->queueFamily, true);
+        auto command = vkutil::createCommandBuffer(
+            runtime->dld, *runtime->device, *commandPool);
+        auto fence = vkutil::createFence(runtime->dld, *runtime->device);
+        vk::UniqueQueryPool queryPool;
+        const auto queueProperties =
+            runtime->physical.getQueueFamilyProperties(runtime->dld);
+        const bool gpuTiming =
+            queueProperties[runtime->queueFamily].timestampValidBits != 0;
+        if (gpuTiming)
+            queryPool = runtime->device->createQueryPoolUnique({
+                .queryType = vk::QueryType::eTimestamp,
+                .queryCount = 2
+            }, nullptr, runtime->dld);
+        const auto setupElapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - setupStarted).count();
+
+        const auto started = std::chrono::steady_clock::now();
+        double gpuTotal = 0.0;
+        double gpuLast = 0.0;
+        for (uint32_t iteration = 0;
+             iteration < std::max(1u, repeat); ++iteration) {
+            command->begin(
+                { .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit },
+                runtime->dld);
+            if (gpuTiming) {
+                command->resetQueryPool(*queryPool, 0, 2, runtime->dld);
+                command->writeTimestamp(
+                    vk::PipelineStageFlagBits::eTopOfPipe,
+                    *queryPool, 0, runtime->dld);
+            }
+            if (!pass.record(*command, {}, error))
+                throw std::runtime_error(error);
+            if (gpuTiming)
+                command->writeTimestamp(
+                    vk::PipelineStageFlagBits::eBottomOfPipe,
+                    *queryPool, 1, runtime->dld);
+            command->end(runtime->dld);
+            runtime->device->resetFences(*fence, runtime->dld);
+            runtime->queue.submit({{
+                .commandBufferCount = 1,
+                .pCommandBuffers = &*command
+            }}, *fence, runtime->dld);
+            if (runtime->device->waitForFences(
+                    *fence, true, UINT64_MAX, runtime->dld) !=
+                vk::Result::eSuccess)
+                throw std::runtime_error("gate fence wait failed");
+            if (!pass.read(features, error))
+                throw std::runtime_error(error);
+            if (gpuTiming) {
+                std::array<uint64_t, 2> timestamps{};
+                if (runtime->device->getQueryPoolResults(
+                        *queryPool, 0, 2, sizeof(timestamps),
+                        timestamps.data(), sizeof(uint64_t),
+                        vk::QueryResultFlagBits::e64,
+                        runtime->dld) == vk::Result::eSuccess) {
+                    gpuLast =
+                        static_cast<double>(timestamps[1] - timestamps[0]) *
+                        runtime->timestampPeriod / 1.0e6;
+                    gpuTotal += gpuLast;
+                }
+            }
+        }
+        const auto elapsed = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count();
+        const auto& tiles = pass.tiles();
+
+        openfg::scaler::GateModel gateModel;
+        if (!gatePath.empty()) {
+            std::string gateError;
+            gateModel = openfg::scaler::loadGateModel(gatePath, gateError);
+            if (!gateModel.valid)
+                throw std::runtime_error(gateError);
+        }
 
         std::ofstream out(outPath);
         if (!out)
@@ -126,6 +206,8 @@ int main(int argc, char** argv)
         out << "x,y,w,h";
         for (const auto* name : kFeatureNames)
             out << ',' << name;
+        if (gateModel.valid)
+            out << ",gate";
         out << '\n';
         out << std::setprecision(9);
         for (size_t i = 0; i < tiles.size(); ++i) {
@@ -134,13 +216,17 @@ int main(int argc, char** argv)
                 << t.height;
             for (uint32_t f = 0; f < 31; ++f)
                 out << ',' << features[i * 31 + f];
+            if (gateModel.valid)
+                out << ',' << gateModel.score(&features[i * 31]);
             out << '\n';
         }
-        const auto elapsed = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - started).count();
+        const auto iterations = std::max(1u, repeat);
         std::cout << tiles.size() << " tiles/" << tileCount
-                  << " expected, " << elapsed << " ms wall, "
-                  << gpuMilliseconds << " ms GPU\n";
+                  << " expected, " << elapsed / iterations
+                  << " ms wall/iter, "
+                  << gpuTotal / iterations << " ms GPU avg, "
+                  << gpuLast << " ms GPU last ("
+                  << setupElapsed << " ms setup)\n";
         std::cout << "device: " << runtime->deviceName << "\n";
         return 0;
     } catch (const std::exception& exception) {

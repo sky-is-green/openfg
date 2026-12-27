@@ -113,6 +113,103 @@ def run_scaler_gpu(tool, low, reference, backend, sharpness=4.0):
     return image, gpu_ms, wall_ms
 
 
+def parse_crop(value):
+    try:
+        x, y, width, height = (int(part) for part in value.split(","))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "expected X,Y,WIDTH,HEIGHT") from error
+    if min(x, y, width, height) < 0 or width == 0 or height == 0:
+        raise argparse.ArgumentTypeError("crop must be non-negative with "
+                                         "positive width/height")
+    return x, y, width, height
+
+
+def resolve_device(name):
+    """Resolve auto/cpu/cuda into a torch device without importing torch early."""
+    import torch
+
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device(name)
+    if device.type == "cuda" and not torch.cuda.is_available():
+        raise SystemExit("CUDA/ROCm device requested but torch cannot see a GPU")
+    return device
+
+
+def load_neural_model(checkpoint, device, fp16=True):
+    """Load a train.py checkpoint and return (model, model_config)."""
+    import torch
+
+    from model import build_model
+
+    try:
+        payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
+    except (OSError, RuntimeError) as error:
+        raise SystemExit(f"cannot load checkpoint {checkpoint}: {error}")
+    config = payload.get("config", {}).get("model")
+    if not config:
+        raise SystemExit(
+            f"{checkpoint}: checkpoint has no config.model; re-export with "
+            "tools/scaler-lab/train.py")
+    model = build_model(**config)
+    model.load_state_dict(payload["model"])
+    model.to(device).eval()
+    if fp16 and device.type == "cuda":
+        model.half()
+    return model, config
+
+
+def _neural_forward(model, low):
+    import torch
+
+    device = next(model.parameters()).device
+    dtype = next(model.parameters()).dtype
+    tensor = torch.from_numpy(np.ascontiguousarray(low))
+    tensor = tensor.permute(2, 0, 1).unsqueeze(0).to(device=device, dtype=dtype)
+    with torch.inference_mode():
+        output = model(tensor)
+    output = output.float().clamp(0.0, 1.0)[0].permute(1, 2, 0)
+    return output.cpu().numpy()
+
+
+def neural_upscale(model, low, scale, tile=0, halo=16):
+    """Run a 2x/3x/4x model on one RGB float image.
+
+    Tiling is optional. The model is fully convolutional; ``halo`` is in
+    low-resolution pixels. A halo of 16 covers the 14-pixel receptive-field
+    radius of the default 3x3 network, so interior tiles match a full-frame
+    pass. Tiles only change the outermost zero-padding behavior.
+    """
+    height, width = low.shape[:2]
+    if tile <= 0 or (tile >= height and tile >= width):
+        return _neural_forward(model, low)
+    if tile < halo * 2 + 8:
+        raise SystemExit("--tile must be at least 2 * --halo + 8")
+    output = np.zeros((height * scale, width * scale, 3), dtype=np.float32)
+    for y0 in range(0, height, tile):
+        y1 = min(height, y0 + tile)
+        for x0 in range(0, width, tile):
+            x1 = min(width, x0 + tile)
+            py0, py1 = max(0, y0 - halo), min(height, y1 + halo)
+            px0, px1 = max(0, x0 - halo), min(width, x1 + halo)
+            patch = low[py0:py1, px0:px1]
+            result = _neural_forward(model, patch)
+            oy = (y0 - py0) * scale
+            ox = (x0 - px0) * scale
+            output[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = \
+                result[oy:oy + (y1 - y0) * scale,
+                       ox:ox + (x1 - x0) * scale]
+    return output
+
+
+def sync_device(device):
+    import torch
+
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+
+
 def psnr(reference, test):
     mse = float(np.mean((reference.astype(np.float64) - test.astype(np.float64)) ** 2))
     if mse <= 0.0:
@@ -149,6 +246,19 @@ def compute_lpips(model, reference, test):
     def tensor(image):
         return (torch.from_numpy(image)
                 .permute(2, 0, 1).unsqueeze(0) * 2.0 - 1.0)
+
+    device = next(model.parameters()).device
+    with torch.no_grad():
+        return float(model(tensor(reference).to(device),
+                           tensor(test).to(device)).item())
+
+
+def compute_dists(model, reference, test):
+    """DISTS for one RGB float pair in [0, 1]. Lower is better."""
+    import torch
+
+    def tensor(image):
+        return torch.from_numpy(image).permute(2, 0, 1).unsqueeze(0)
 
     device = next(model.parameters()).device
     with torch.no_grad():

@@ -123,6 +123,7 @@ target_link_libraries(openfg-cli PRIVATE openfg-config openfg-control)
 add_executable(openfg-gate-test
   "tools/gate-test/main.cpp"
   "src/scaler/gate/gate_features.cpp"
+  "src/scaler/gate/gate_model.cpp"
   "src/scaler/vulkan.cpp")
 target_include_directories(openfg-gate-test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -147,6 +148,29 @@ add_executable(openfg-control-test "tests/control_test.cpp")
 target_link_libraries(openfg-control-test PRIVATE openfg-control)
 add_test(NAME control COMMAND openfg-control-test)
 
+add_executable(openfg-gate-unit-test
+  "tests/gate_unit_test.cpp"
+  "src/scaler/gate/gate_model.cpp"
+  "src/scaler/gate/gate_selector.cpp")
+target_include_directories(openfg-gate-unit-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
+add_test(NAME gate_unit COMMAND openfg-gate-unit-test)
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME gate_vector_local
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_gate_vector.py"
+      --root "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(gate_vector_local PROPERTIES SKIP_RETURN_CODE 77)
+  add_test(NAME hybrid_runtime_local
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_hybrid_runtime.py"
+      --root "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(hybrid_runtime_local PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 add_executable(openfg-gpu-probe
   "tools/gpu-probe/main.cpp")
 target_include_directories(openfg-gpu-probe PRIVATE
@@ -170,8 +194,13 @@ add_executable(openfg-scaler
   "src/scaler/main.cpp"
   "src/scaler/vulkan.cpp"
   "src/scaler/capture/test_pattern.cpp"
+  "src/scaler/gate/gate_features.cpp"
+  "src/scaler/gate/gate_model.cpp"
+  "src/scaler/gate/gate_selector.cpp"
   "src/scaler/upscale/easu.cpp"
+  "src/scaler/upscale/hybrid.cpp"
   "src/scaler/upscale/neural.cpp"
+  "src/scaler/upscale/neural_tiled.cpp"
   "src/scaler/upscale/neural_vulkan.cpp"
   "src/scaler/upscale/fsr1_constants.cpp"
   "src/scaler/present/pipeline.cpp"

@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Package a trained scaler checkpoint as a public model package.
+
+The package layout follows docs/MODEL-CONTRACT.md:
+
+    package/
+      config.json
+      model.onnx
+      model.onnx.data          (when exported externally)
+      model.ofg                (Vulkan backend weights)
+      test-vector/
+        input.npy output.npy expected.json
+        low.png high.png expected.png
+      provenance.json
+      model-card.md            (written by the caller or a follow-up step)
+
+No game captures or game-trained checkpoints are used here; pass a
+synthetic-only checkpoint and a synthetic test item.
+
+Example:
+
+    python3 tools/scaler-lab/package_model.py \
+      --checkpoint ../openfg-runs/spatial-2x-v2-synthetic/best.pt \
+      --manifest ../openfg-datasets/synthetic-v2-720p/dataset.json \
+      --item synthetic/blocks/0000 \
+      --out ../openfg-models/spatial-2x-v2-synthetic \
+      --name openfg-spatial-2x-v2-synthetic --version 0.2.0-synthetic-v2
+"""
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import scaler_lab  # noqa: E402
+from export_onnx import main as export_onnx_main  # noqa: E402
+from model import ClampedScaler, build_model  # noqa: E402
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def save_rgb(path, image):
+    from PIL import Image
+    data = np.rint(np.clip(image, 0.0, 1.0) * 255.0).astype(np.uint8)
+    Image.fromarray(data, mode="RGB").save(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--item", required=True,
+                        help="Manifest item name for the fixed test vector")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--name", required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--license", default="MIT")
+    parser.add_argument("--data-statement", required=True)
+    parser.add_argument("--training-note", default="")
+    args = parser.parse_args()
+
+    base, manifest = scaler_lab.load_manifest(args.manifest)
+    item = next((entry for entry in manifest["items"]
+                 if entry["name"] == args.item), None)
+    if item is None:
+        raise SystemExit(f"test item not found: {args.item}")
+
+    payload = torch.load(
+        args.checkpoint, map_location="cpu", weights_only=False)
+    config = payload.get("config", {})
+    model_config = config.get("model")
+    if not model_config or int(model_config.get("scale", 0)) != 2:
+        raise SystemExit("checkpoint must contain a 2x model config")
+    model = build_model(**model_config)
+    model.load_state_dict(payload["model"])
+    model.eval()
+    clamped = ClampedScaler(model).eval()
+
+    out = args.out
+    out.mkdir(parents=True, exist_ok=True)
+    onnx_path = out / "model.onnx"
+
+    # Export through the shared exporter so clamp/opset/external data match.
+    argv = ["export_onnx.py", "--checkpoint", str(args.checkpoint),
+            "--out", str(onnx_path)]
+    old_argv = sys.argv
+    sys.argv = argv
+    try:
+        export_onnx_main()
+    finally:
+        sys.argv = old_argv
+
+    low = scaler_lab.load_image(base / item["low"])
+    high = scaler_lab.load_image(base / item["high"])
+    if high.shape[:2] != (low.shape[0] * 2, low.shape[1] * 2):
+        raise SystemExit("test item does not match 2x")
+    tensor = torch.from_numpy(np.ascontiguousarray(low)).permute(
+        2, 0, 1).unsqueeze(0).float()
+    with torch.inference_mode():
+        output = clamped(tensor).clamp(0.0, 1.0)[0].permute(
+            1, 2, 0).numpy().astype(np.float32)
+
+    vector = out / "test-vector"
+    vector.mkdir(parents=True, exist_ok=True)
+    input_npy = vector / "input.npy"
+    output_npy = vector / "output.npy"
+    np.save(input_npy, tensor.numpy().astype(np.float32))
+    np.save(output_npy, output.transpose(2, 0, 1)[None].astype(np.float32))
+    save_rgb(vector / "low.png", low)
+    save_rgb(vector / "high.png", high)
+    save_rgb(vector / "expected.png", output)
+    expected = {
+        "name": args.name,
+        "version": args.version,
+        "scale": 2,
+        "item": item["name"],
+        "input": {"file": "input.npy", "layout": "NCHW",
+                  "shape": list(tensor.shape),
+                  "sha256": sha256(input_npy)},
+        "output": {"file": "output.npy", "layout": "NCHW",
+                   "shape": [1, 3, high.shape[0], high.shape[1]],
+                   "sha256": sha256(output_npy)},
+        "reference": {"file": "high.png",
+                      "note": "ground-truth high-resolution frame"},
+        "expected": {"file": "expected.png",
+                     "note": "clamped model output, 8-bit preview"},
+        "tolerance": {"atol": 2e-3},
+        "data_statement": args.data_statement,
+    }
+    (vector / "expected.json").write_text(
+        json.dumps(expected, indent=2) + "\n", encoding="utf-8")
+    (vector / "README.md").write_text(
+        "# Fixed test vector\n\n"
+        "- `input.npy`: NCHW float32 low input for the model.\n"
+        "- `output.npy`: expected NCHW float32 clamped model output.\n"
+        "- `low.png`, `high.png`, `expected.png`: 8-bit previews.\n"
+        "- `expected.json`: hashes, shapes and the data statement.\n\n"
+        "The vector is synthetic and public-clean; verify a runtime against "
+        "`output.npy` within atol 2e-3.\n",
+        encoding="utf-8")
+
+    data = config.get("model", {})
+    training_config = dict(config)
+    if training_config.get("manifest"):
+        training_config["manifest"] = Path(training_config["manifest"]).name
+    for key in ("init", "resume"):
+        if training_config.get(key):
+            training_config[key] = Path(training_config[key]).name
+    architecture = {
+        "scale": int(data.get("scale", 2)),
+        "channels": int(data.get("channels", 0)),
+        "blocks": int(data.get("blocks", 0)),
+        "parameters": int(sum(p.numel() for p in model.parameters())),
+        "pixel_shuffle": True,
+        "fully_convolutional": True,
+    }
+    data_path = Path(str(onnx_path) + ".data")
+    model_config_json = {
+        "name": args.name,
+        "version": args.version,
+        "status": "synthetic/permissive-only public candidate",
+        "license": args.license,
+        "architecture": architecture,
+        "input": {
+            "name": "low", "layout": "NCHW", "dtype": "float32",
+            "color_space": "sRGB", "range": [0.0, 1.0], "channels": 3,
+            "dynamic_batch": True, "dynamic_height": True,
+            "dynamic_width": True,
+        },
+        "output": {
+            "name": "high", "layout": "NCHW", "dtype": "float32",
+            "color_space": "sRGB", "range": [0.0, 1.0], "channels": 3,
+            "scale": 2, "dynamic_batch": True, "dynamic_height": True,
+            "dynamic_width": True, "clamp": True,
+        },
+        "onnx": {
+            "opset": 17, "file": "model.onnx",
+            "external_data": data_path.name if data_path.is_file() else None,
+            "sha256": sha256(onnx_path),
+            "external_data_sha256": (sha256(data_path)
+                                     if data_path.is_file() else None),
+            "output_clamp": True,
+        },
+        "ofg": {
+            "file": "model.ofg",
+            "sha256": "",
+            "format": "OFGNEUR1 v1",
+        },
+        "tiling": {
+            "safe": True, "halo_lowres": 16, "halo_highres": 32,
+            "note": "Fully convolutional 3x3 network; selected tiles use "
+                    "the full-frame receptive field in the runtime hybrid.",
+        },
+        "training": {
+            "manifest": Path(args.manifest).name,
+            "config": training_config,
+            "note": args.training_note,
+        },
+        "data": {
+            "kind": "deterministic procedurally generated synthetic scenes",
+            "statement": args.data_statement,
+            "game_assets": False,
+            "captures_redistributed": False,
+        },
+        "test_vector": "test-vector/expected.json",
+        "fallback": "EASU/RCAS; HDR/10-bit and non-2x paths are out of scope",
+    }
+    (out / "config.json").write_text(
+        json.dumps(model_config_json, indent=2) + "\n", encoding="utf-8")
+
+    # Build the Vulkan weight file from the exported package.
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1]
+                                       / "model-ofg.py"), str(out)],
+                   check=True)
+    model_config_json["ofg"]["sha256"] = sha256(out / "model.ofg")
+    (out / "config.json").write_text(
+        json.dumps(model_config_json, indent=2) + "\n", encoding="utf-8")
+
+    files = ["model.onnx", "model.ofg", "config.json"]
+    if data_path.is_file():
+        files.append("model.onnx.data")
+    provenance = {
+        "generator": str(Path(__file__).resolve().relative_to(
+            Path(__file__).resolve().parents[2])),
+        "checkpoint": args.checkpoint.name,
+        "checkpoint_sha256": sha256(args.checkpoint),
+        "manifest": Path(args.manifest).name,
+        "test_item": item["name"],
+        "data_statement": args.data_statement,
+        "license": args.license,
+        "files": {name: sha256(out / name) for name in files},
+        "test_vector": {
+            name: sha256(vector / name)
+            for name in ("input.npy", "output.npy", "expected.json")
+        },
+    }
+    (out / "provenance.json").write_text(
+        json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+    print(f"packaged {out}")
+    print(json.dumps(provenance["files"], indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

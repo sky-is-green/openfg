@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: MIT */
+#pragma once
+
+#include "scaler/gate/gate_selector.hpp"
+#include "scaler/scaler.hpp"
+#include "scaler/vulkan.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace openfg::scaler {
+
+struct HybridOptions {
+    bool sharpening{true};
+    float sharpness{4.0F};
+    std::string modelPath;
+    std::string gatePath;
+    GateSelectorConfig selector;
+    uint32_t tileSize{128};
+};
+
+/// EASU/RCAS baseline plus selective neural refinement on the tiles chosen by
+/// the portable logistic gate. Falls back to EASU when the gate is not
+/// confident, the frame format/scale is unsupported, or neural recording
+/// fails.
+class HybridUpscaler final : public Upscaler {
+public:
+    HybridUpscaler(
+        Runtime& runtime,
+        vk::Extent2D input,
+        vk::Extent2D output,
+        HybridOptions options
+    );
+    ~HybridUpscaler() override;
+
+    void resize(vk::Extent2D input, vk::Extent2D output) override;
+    bool prepare(
+        Runtime& runtime,
+        const Frame& frame,
+        std::string& error
+    ) override;
+    void record(
+        vk::CommandBuffer command,
+        vk::ImageView input,
+        vk::Extent2D inputExtent
+    ) override;
+    vk::ImageView view() const override;
+    vk::Extent2D outputExtent() const override;
+
+    /// Diagnostics for tests and logs.
+    bool hybridActive() const;
+    uint32_t selectedTiles() const;
+    bool lastSceneCut() const;
+    uint32_t tileCount() const;
+    const char* fallbackReason() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace openfg::scaler

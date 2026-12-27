@@ -49,5 +49,16 @@ class SpatialScaler(nn.Module):
         }
 
 
+class ClampedScaler(nn.Module):
+    """Inference wrapper that enforces the [0, 1] output contract."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        return self.model(x).clamp(0.0, 1.0)
+
+
 def build_model(scale=2, channels=48, blocks=6):
     return SpatialScaler(scale=scale, channels=channels, blocks=blocks)

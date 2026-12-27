@@ -22,11 +22,16 @@ Implemented in `openfg-scaler`:
 - `--filter passthrough` for a native/A-B and latency reference.
 - Optional `--filter neural` for a 2x `.ofg` model, with an ncnn `.param`
   validation path.
-- A Vulkan tile-gate feature pass for the EASU + selective-neural hybrid
-  (`openfg-gate-test`, see [GATE.md](GATE.md)).
+- `--filter hybrid`: EASU+RCAS full-screen baseline plus selective neural tiles
+  selected by the Vulkan gate, with a portable gate-JSON loader, causal
+  smoothing/hysteresis/scene-cut reset, 16-pixel low-res feather and EASU
+  fallbacks (see [GATE.md](GATE.md)).
+- `--preset balanced|quality|low-cost` (40/50/25% tiles) and `--tile-budget`.
+- A reusable cached Vulkan tile-gate pass (`openfg-gate-test` for standalone
+  parity/benchmarks, `GateFeaturePass` inside the scaler).
 - Portal restore-token persistence (`--forget-token` to clear it).
-- Frame/CPU timing summary, per-pass GPU timestamps and optional progress
-  output.
+- Frame/CPU timing summary, per-pass GPU timestamps, hybrid prepare/selection
+  counts and optional progress output.
 
 Not in this slice: HDR/VRR, integer scaling, explicit PipeWire sync, the
 Gamescope capture backend and faster neural convolution kernels. Real-game
@@ -48,9 +53,13 @@ src/scaler/
   upscale/easu.*                 FSR1 EASU + RCAS
   upscale/neural.*               neural facade and .ofg/ncnn selection
   upscale/neural_vulkan.*        zero-copy Vulkan 2x backend
+  upscale/neural_tiled.*         selective workgroup neural backend
+  upscale/hybrid.*               EASU + gate + neural + feather composite
   upscale/neural_ncnn.*          ncnn inference boundary
   upscale/neural_ncnn_backend.*  optional ncnn validation backend
-  gate/gate_features.*           Vulkan 31-feature tile-gate pass
+  gate/gate_features.*           cached Vulkan 31-feature tile-gate pass
+  gate/gate_model.*              portable gate JSON loader and dot product
+  gate/gate_selector.*           causal budget/smoothing/hysteresis selector
   upscale/passthrough.hpp        native/A-B reference
   upscale/fsr1_constants.*       shared CPU-side constants
   present/presenter.hpp          presenter interface + factory
@@ -279,9 +288,11 @@ explicit and avoids doing Vulkan work on the PipeWire data thread.
 
 The first training-lane package is a 20-channel, 3-residual-block CNN with a
 PixelShuffle 2x head and 24,452 parameters. It is SDR sRGB, fully
-convolutional, and clamped to `[0,1]`. The proxy weights are local-only
-because they were trained on game footage; the synthetic pretrain is the
-public integration artifact.
+convolutional, and clamped to `[0,1]`. The v1 proxy weights are local-only
+because they were trained on game footage. A public synthetic-only candidate
+and portable gate live under `../openfg-models/spatial-2x-v2-synthetic/`
+(`0.2.0-synthetic-v2`, 20x3); see its model card for synthetic metrics and
+limits. It is an integration/pretraining candidate, not a real-game claim.
 
 The quality evidence on the held-out Wilds proxy set is:
 LPIPS `0.1168` vs Lanczos `0.1340`, DISTS `0.01114` vs `0.01141`,
@@ -325,6 +336,55 @@ the next steps).
 The optional ncnn path uses `tools/model-ncnn.py` and a `.param` model. It
 reads the frame back through CPU memory and measured about **32 ms p50** at
 720p -> 1440p; it is a validation backend, not the production path.
+
+### EASU + selective neural hybrid
+
+`--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
+neural model only on gate-selected tiles:
+
+```sh
+openfg-scaler --source pipewire --capture window \
+  --filter hybrid --preset balanced \
+  --model /path/to/model.ofg --gate /path/to/gate-q0.json \
+  --input 1280x720 --crop 1280x720+0+28 \
+  --output 2560x1440 --fullscreen
+```
+
+Controls:
+
+- `--preset balanced|quality|low-cost`: 40% / 50% / 25% of tiles.
+- `--tile-budget N`: explicit fraction 0..1, overrides the preset.
+- `--gate-smoothing N`, `--gate-hysteresis F`, `--gate-min-score F`,
+  `--gate-scene-cut F`: causal selection and fallback tuning.
+
+Each frame, `prepare()` records EASU+RCAS, runs the cached gate feature pass on
+the live low/EASU images, reads the 31 features per tile, scores them with the
+portable logistic gate and selects the budget. `record()` then runs the neural
+backend only on selected tile workgroups (the convolution skips every 8x8
+block outside the selected tiles expanded by the remaining receptive-field
+halo), builds an inward 16-pixel feathered mask, and composites the neural
+tiles into an `RGBA32F` output. Unselected pixels copy EASU exactly.
+
+Fallbacks: unsupported output scale, unsupported frame format (SDR RGBA8/BGRA8
+only), gate/model errors, non-finite scores, no selected tiles or a neural
+record failure leave the EASU/RCAS baseline in place. The existing
+`passthrough`, `easu`, `easu+rcas`, `neural` and `ncnn` paths are unchanged.
+
+Measured on the RX 7900 XT with the deterministic 1280x720 -> 2560x1440 test
+pattern (60 headless frames, zero confidence floor so budgets are full):
+
+| Mode | prepare p50 | GPU record p50 | Total p50 |
+|---|---:|---:|---:|
+| EASU+RCAS4 | -- | 0.34 ms | 0.34 ms |
+| Full neural | -- | 7.79 ms | 7.79 ms |
+| Hybrid 10% | 1.36 ms | 2.25 ms | 3.61 ms |
+| Hybrid 25% | 1.30 ms | 2.88 ms | 4.18 ms |
+| Hybrid 40% | 1.23 ms | 3.34 ms | 4.57 ms |
+| Hybrid 50% | 1.15 ms | 4.16 ms | 5.30 ms |
+
+`prepare` includes the EASU and gate submit/wait and CPU selection; `GPU
+record` is the selected neural tiles plus mask/composite. See
+[GATE.md](GATE.md) for the gate pass timings and the local runtime tests.
 
 ## Presentation
 

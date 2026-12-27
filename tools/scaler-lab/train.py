@@ -19,6 +19,7 @@ import argparse
 import csv
 import json
 import math
+import platform
 import random
 import time
 from pathlib import Path
@@ -29,11 +30,29 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from dataset import PairDataset
-from model import build_model
+from model import ClampedScaler, build_model
 
 
 def charbonnier(prediction, target, epsilon=1e-3):
     return torch.sqrt((prediction - target) ** 2 + epsilon ** 2).mean()
+
+
+def weighted_charbonnier(prediction, target, mask, hud_weight, epsilon=1e-3):
+    error = torch.sqrt((prediction - target) ** 2 + epsilon ** 2)
+    weight = 1.0 + hud_weight * mask
+    return (error * weight).sum() / weight.sum().clamp_min(1.0)
+
+
+def seed_everything(seed, deterministic):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    if deterministic:
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
 
 def psnr(prediction, target):
@@ -76,19 +95,25 @@ def main():
     parser.add_argument("--channels", type=int, default=48)
     parser.add_argument("--blocks", type=int, default=6)
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--samples-per-image", type=int, default=1,
+                        help="Random crops per training image per epoch")
+    parser.add_argument("--hud-weight", type=float, default=0.0,
+                        help="Extra loss weight on ui_mask pixels (0 = off)")
     parser.add_argument("--limit-train", type=int, default=0)
     parser.add_argument("--limit-val", type=int, default=0)
     parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--deterministic", action="store_true",
+                        help="Request deterministic kernels (slower)")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--init", type=Path,
+                        help="Initialize model weights only (no optimizer state)")
     parser.add_argument("--onnx", type=Path)
     parser.add_argument("--out", type=Path, default=Path("runs/spatial-2x"))
     args = parser.parse_args()
 
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
+    seed_everything(args.seed, args.deterministic)
 
     if args.device == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -98,22 +123,48 @@ def main():
 
     train_set = PairDataset(
         args.manifest, split=args.train_split, scale=args.scale,
-        patch=args.patch, augment=True, limit=args.limit_train)
+        patch=args.patch, augment=True, limit=args.limit_train,
+        repeat=args.samples_per_image,
+        return_mask=args.hud_weight > 0.0)
     val_set = PairDataset(
         args.manifest, split=args.val_split, scale=args.scale,
         patch=args.patch, augment=False, limit=args.limit_val)
     scale = args.scale or train_set.scale
+    if args.hud_weight > 0.0:
+        print(f"hud loss weight {args.hud_weight}, "
+              f"{train_set.masks_available}/{len(train_set.items)} train "
+              "items have ui_mask")
+        if train_set.masks_available == 0:
+            print("warning: no ui_mask in the train split; --hud-weight has "
+                  "no effect")
 
+    def seed_worker(worker_id):
+        worker_seed = args.seed + worker_id
+        random.seed(worker_seed)
+        np.random.seed(worker_seed)
+        torch.manual_seed(worker_seed)
+
+    loader_generator = torch.Generator()
+    loader_generator.manual_seed(args.seed)
     train_loader = DataLoader(
         train_set, batch_size=args.batch_size, shuffle=True,
         num_workers=args.workers, pin_memory=device.type == "cuda",
-        drop_last=True)
+        drop_last=True, generator=loader_generator,
+        worker_init_fn=seed_worker)
     val_loader = DataLoader(
         val_set, batch_size=args.batch_size, shuffle=False,
-        num_workers=args.workers, pin_memory=device.type == "cuda")
+        num_workers=args.workers, pin_memory=device.type == "cuda",
+        worker_init_fn=seed_worker)
 
     model = build_model(scale=scale, channels=args.channels,
                         blocks=args.blocks).to(device)
+    if args.init:
+        if args.resume:
+            raise SystemExit("--init and --resume are mutually exclusive")
+        payload = torch.load(
+            args.init, map_location="cpu", weights_only=False)
+        model.load_state_dict(payload["model"])
+        print(f"initialized model weights from {args.init}")
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=max(1, args.epochs))
@@ -121,12 +172,17 @@ def main():
 
     start_epoch = 0
     best_psnr = 0.0
+    best_epoch = 0
     if args.resume:
-        checkpoint = torch.load(args.resume, map_location="cpu")
+        checkpoint = torch.load(
+            args.resume, map_location="cpu", weights_only=False)
         model.load_state_dict(checkpoint["model"])
         optimizer.load_state_dict(checkpoint["optimizer"])
+        if "scheduler" in checkpoint:
+            scheduler.load_state_dict(checkpoint["scheduler"])
         start_epoch = int(checkpoint.get("epoch", 0))
         best_psnr = float(checkpoint.get("best_psnr", 0.0))
+        best_epoch = int(checkpoint.get("best_epoch", 0))
 
     args.out.mkdir(parents=True, exist_ok=True)
     config = {
@@ -140,6 +196,20 @@ def main():
         "lr": args.lr,
         "channels": args.channels,
         "blocks": args.blocks,
+        "seed": args.seed,
+        "samples_per_image": args.samples_per_image,
+        "hud_weight": args.hud_weight,
+        "workers": args.workers,
+        "device": str(device),
+        "amp": amp,
+        "deterministic": args.deterministic,
+        "limit_train": args.limit_train,
+        "limit_val": args.limit_val,
+        "resume": str(args.resume) if args.resume else None,
+        "init": str(args.init) if args.init else None,
+        "torch": torch.__version__,
+        "hip": getattr(torch.version, "hip", None),
+        "python": platform.python_version(),
         "model": model.config(),
     }
     (args.out / "config.json").write_text(
@@ -158,13 +228,23 @@ def main():
         model.train()
         total_loss = 0.0
         count = 0
-        for low, high in train_loader:
+        for batch in train_loader:
+            if args.hud_weight > 0.0:
+                low, high, hud_mask = batch
+                hud_mask = hud_mask.to(device, non_blocking=True)
+            else:
+                low, high = batch
+                hud_mask = None
             low = low.to(device, non_blocking=True)
             high = high.to(device, non_blocking=True)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=amp):
                 prediction = model(low)
-                loss = charbonnier(prediction, high)
+                if hud_mask is not None:
+                    loss = weighted_charbonnier(
+                        prediction, high, hud_mask, args.hud_weight)
+                else:
+                    loss = charbonnier(prediction, high)
             grad_scaler.scale(loss).backward()
             grad_scaler.step(optimizer)
             grad_scaler.update()
@@ -181,29 +261,43 @@ def main():
               f"train {train_loss:.5f} val {val_loss:.5f} "
               f"psnr {val_psnr:.3f} dB {elapsed:.1f}s")
 
+        improved = val_psnr > best_psnr
+        if improved:
+            best_psnr = val_psnr
+            best_epoch = epoch + 1
         checkpoint = {
             "model": model.state_dict(),
             "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
             "epoch": epoch + 1,
             "best_psnr": best_psnr,
+            "best_epoch": best_epoch,
             "config": config,
         }
         torch.save(checkpoint, args.out / "last.pt")
-        if val_psnr >= best_psnr:
-            best_psnr = val_psnr
-            checkpoint["best_psnr"] = best_psnr
+        if improved:
             torch.save(checkpoint, args.out / "best.pt")
 
     history.close()
+    summary = {
+        "best_psnr": best_psnr,
+        "best_epoch": best_epoch,
+        "epochs": args.epochs,
+        "config": config,
+    }
+    (args.out / "summary.json").write_text(
+        json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
     if args.onnx:
-        checkpoint = torch.load(args.out / "best.pt", map_location="cpu")
+        checkpoint = torch.load(
+            args.out / "best.pt", map_location="cpu", weights_only=False)
         model.load_state_dict(checkpoint["model"])
-        model.eval()
+        model.to("cpu").eval()
+        export_model = ClampedScaler(model).eval()
         dummy = torch.zeros(1, 3, args.patch, args.patch)
         args.onnx.parent.mkdir(parents=True, exist_ok=True)
         torch.onnx.export(
-            model, dummy, args.onnx,
+            export_model, dummy, args.onnx,
             input_names=["low"], output_names=["high"],
             opset_version=17,
             dynamic_axes={

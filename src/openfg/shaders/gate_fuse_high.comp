@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+// Fused EASU-resolution gate maps:
+//   RGBA32F/RGBA8 image -> quantized 8-bit luma -> Gaussian blur + high
+//   frequency -> Sobel/Laplacian.
+//
+// One 8x8 workgroup block loads a 22x22 reflected luma tile into shared
+// memory, eliminating the full-frame luma/blur intermediates.
+
+#version 450
+
+#include "gate_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D Source;
+layout(set = 0, binding = 1) writeonly buffer Luma {
+    float values[];
+} luma;
+layout(set = 0, binding = 2) writeonly buffer HighFrequency {
+    float values[];
+} highFrequency;
+layout(set = 0, binding = 3) writeonly buffer Gradient {
+    float values[];
+} gradient;
+layout(set = 0, binding = 4) writeonly buffer Laplacian {
+    float values[];
+} laplacian;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint radius;
+    uint swap;
+    float weights[15];
+} pc;
+
+const uint kTile = 22u;
+const uint kHalo = 7u;
+
+shared float tile[kTile * kTile];
+shared float horizontal[kTile * 8u];
+
+vec3 loadColor(ivec2 pixel)
+{
+    vec3 color = texelFetch(Source, pixel, 0).rgb;
+    color = floor(clamp(color, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+    if (pc.swap != 0u)
+        color = color.bgr;
+    return color;
+}
+
+void main()
+{
+    const ivec2 block = ivec2(gl_WorkGroupID.xy) * 8;
+    const int width = int(pc.width);
+    const int height = int(pc.height);
+    const uint local = gl_LocalInvocationIndex;
+
+    for (uint i = local; i < kTile * kTile; i += 64u) {
+        const int ty = int(i / kTile);
+        const int tx = int(i % kTile);
+        const int gy = gateReflect(block.y - int(kHalo) + ty, height);
+        const int gx = gateReflect(block.x - int(kHalo) + tx, width);
+        tile[i] = gateLuma(loadColor(ivec2(gx, gy)));
+    }
+    barrier();
+
+    for (uint i = local; i < kTile * 8u; i += 64u) {
+        const uint row = i / 8u;
+        const uint col = i % 8u;
+        float sum = 0.0;
+        for (int k = -int(kHalo); k <= int(kHalo); ++k)
+            sum += pc.weights[k + int(kHalo)] *
+                tile[row * kTile + uint(int(kHalo + col) + k)];
+        horizontal[i] = sum;
+    }
+    barrier();
+
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= width || pixel.y >= height)
+        return;
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+    const uint center = (kHalo + ly) * kTile + kHalo + lx;
+    const uint index = uint(pixel.y) * pc.width + uint(pixel.x);
+
+    float blur = 0.0;
+    for (int k = -int(kHalo); k <= int(kHalo); ++k)
+        blur += pc.weights[k + int(kHalo)] *
+            horizontal[uint(int(kHalo) + int(ly) + k) * 8u + lx];
+    const float centerLuma = tile[center];
+    luma.values[index] = centerLuma;
+    highFrequency.values[index] = abs(centerLuma - blur);
+
+    float gx = 0.0;
+    float gy = 0.0;
+    float lap = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            const float value = tile[
+                uint(int(kHalo) + int(ly) + dy) * kTile +
+                uint(int(kHalo) + int(lx) + dx)];
+            gx += float(dx) * (2.0 - abs(float(dy))) * value;
+            gy += float(dy) * (2.0 - abs(float(dx))) * value;
+            const float kernel = (dx == 0 && dy == 0) ? -4.0
+                : ((dx == 0 || dy == 0) ? 1.0 : 0.0);
+            lap += kernel * value;
+        }
+    }
+    gradient.values[index] = sqrt(gx * gx + gy * gy);
+    laplacian.values[index] = lap;
+}

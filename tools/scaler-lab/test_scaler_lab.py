@@ -5,6 +5,7 @@
 import argparse
 import json
 import math
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -92,6 +93,33 @@ class MetricsTest(unittest.TestCase):
             self.assertEqual(pairs[0]["game"], "game")
             self.assertEqual(pairs[0]["split"], "test")
             self.assertAlmostEqual(pairs[0]["scale"], 2.0)
+
+
+class SyntheticGeneratorTest(unittest.TestCase):
+    def test_new_scene_layout_and_masks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run([
+                sys.executable,
+                str(Path(__file__).resolve().parent / "gen_synthetic.py"),
+                "--out", str(root), "--frames", "1", "--high", "640x360",
+                "--scenes", "text,blocks,ghost",
+            ], check=True, capture_output=True, text=True)
+            manifest = json.loads((root / "dataset.json").read_text(
+                encoding="utf-8"))
+            items = {item["scene"]: item for item in manifest["items"]}
+            self.assertEqual(set(items), {"text", "blocks", "ghost"})
+            self.assertEqual(manifest["scale"], 2)
+            high = Image.open(root / items["text"]["high"])
+            low = Image.open(root / items["text"]["low"])
+            self.assertEqual(high.size, (640, 360))
+            self.assertEqual(low.size, (320, 180))
+            self.assertIn("ui_mask", items["text"])
+            self.assertIn("ui_mask", items["ghost"])
+            self.assertNotIn("ui_mask", items["blocks"])
+            mask = Image.open(root / items["text"]["ui_mask"]).convert("L")
+            self.assertEqual(mask.size, (640, 360))
+            self.assertIsNotNone(mask.getbbox())
 
 
 if __name__ == "__main__":

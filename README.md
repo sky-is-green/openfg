@@ -19,9 +19,9 @@ real-game tested on RDNA3. Current `main` has the FidelityFX default, dense
 static-UI mask, activation gate, click-to-attach saved games, per-game and
 video profiles, live runtime control, a translucent OSD/tray and a customizable
 in-game FPS overlay. The companion `openfg-scaler` has a working
-PipeWire/DMA-BUF capture, EASU/RCAS and click-through preview, but still needs a
-real-game window pass. Broader GPU validation and distribution packages remain
-open. Read the [technical white paper](docs/OPENFG-WHITEPAPER.md) for the full
+PipeWire/DMA-BUF capture, EASU/RCAS, selective-neural hybrid gate and
+click-through preview, but still needs a real-game window pass. Broader GPU
+validation and distribution packages remain open. Read the [technical white paper](docs/OPENFG-WHITEPAPER.md) for the full
 design.
 
 ## Features
@@ -38,7 +38,7 @@ design.
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
-| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model, SDL3 fullscreen presenter, click-through overlay, headless dump |
+| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model or EASU+selective-neural hybrid gate (40/50/25% presets), SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
 ## Quick start
@@ -402,8 +402,11 @@ is `0.1250` / `32.788` / `0.9453`. The neural model's defensible claim is
 "beats Lanczos on LPIPS/DISTS at PSNR/SSIM parity", not "beats EASU". The
 sharpening/fidelity trade-off needs real-game judgement.
 
-The weights are **local-only** because they were trained on game footage. The
-synthetic pretrain is the public integration artifact. The model is 2x:
+The v1 weights are **local-only** because they were trained on game footage.
+The public synthetic/permissive-only candidate is
+`../openfg-models/spatial-2x-v2-synthetic/` (20x3, 0.2.0-synthetic-v2) with a
+portable synthetic gate; it is an integration/pretraining candidate with
+honest synthetic-only limits, not a real-game quality claim. The model is 2x:
 
 - 720p -> 1440p is the intended performance point.
 - 1080p -> 4K is 2x.
@@ -430,6 +433,30 @@ tuning (FP16, register tiling) is still future work.
 The optional ncnn backend remains available for validation with a `.param`
 model, but it reads the frame back through CPU memory and measured about
 32 ms p50 at 720p -> 1440p. It is not the production path.
+
+### EASU + selective neural hybrid (optional)
+
+`--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
+neural model only on gate-selected 128x128 low-res tiles. A cached Vulkan pass
+computes the 31 gate features from the live low/EASU images (0.67-0.72 ms GPU at
+720p/60 tiles), a portable logistic gate JSON scores tiles, and a causal
+selector applies smoothing, hysteresis and scene-cut reset under a tile budget.
+The composite feathers selected tiles inward over 16 low-res pixels; pixels
+outside selected tiles copy EASU exactly.
+
+```sh
+openfg-scaler --source pipewire --capture window \
+  --filter hybrid --preset balanced \
+  --model /path/to/model.ofg --gate /path/to/gate-q0.json \
+  --input 1280x720 --crop 1280x720+0+28 \
+  --output 2560x1440 --fullscreen
+```
+
+Presets: `balanced` = 40% tiles, `quality` = 50%, `low-cost` = 25%;
+`--tile-budget`, `--gate-smoothing`, `--gate-hysteresis`, `--gate-min-score`
+and `--gate-scene-cut` override the defaults. Unsupported scale/format, gate
+or model errors, low confidence and no selected tiles fall back to EASU/RCAS.
+See [docs/GATE.md](docs/GATE.md) for the pass details and measurements.
 
 ## How it works
 
@@ -666,9 +693,13 @@ Companion scaler:
 - [ ] HDR and VRR in the capture/present path.
 - [x] ~~Neural spatial v0 runtime: zero-copy Vulkan backend, optional ncnn
   validation path.~~
-- [x] ~~Vulkan 31-feature tile-gate pass; validated against the fixed vector
-  and the 60-tile C++ reference.~~ The runtime gate/budget selector is not
-  wired yet.
+- [x] Vulkan 31-feature tile-gate pass, cached and optimized to 0.67-0.72 ms GPU
+  at 720p/60 tiles; validated against the fixed vector and the 60-tile C++
+  reference.
+- [x] Runtime hybrid: portable gate JSON loader/dot product, causal budget
+  selector (smoothing/hysteresis/scene-cut reset), selective neural tiles,
+  16-pixel feather composite and EASU fallbacks; `--filter hybrid` with
+  balanced/quality/low-cost presets.
 - [ ] Faster direct-convolution kernels (FP16/register tiling) toward the
   2.29 ms PyTorch proxy, and a model plugin API.
 - [ ] Real-capture v1 model and broader game evaluation.
@@ -698,7 +729,9 @@ Benchmarks:
       ~1.4 ms EASU+RCAS at 1440p).
 - [x] EASU/RCAS backends in `scaler-lab` via `--backend` and `--scaler-gpu`.
 - [x] `openfg-scaler` capture-to-present and per-pass GPU timestamps.
-- [ ] Neural backend in `scaler-lab`.
+- [x] Neural backend in `scaler-lab`; public synthetic 2x candidate packaging
+  and portable gate under `openfg-models/`.
+- [ ] Real-game neural quality evaluation of the public synthetic candidate.
 - [ ] LPIPS/DISTS/VMAF, temporal metrics and HUD-region crops.
 - [ ] Real-game window capture matrix and capture-overhead study.
 
@@ -913,8 +946,11 @@ Flatpak packages are not published yet.
   does not support HDR/VRR yet.
 - The native neural v0 runtime is ~7 ms p50 at 720p -> 1440p, still about 3x
   the PyTorch/MIOpen proxy, and 1080p -> 4K is ~15 ms (below 60 fps). The
-  proxy weights are local-only, the model is 2x, and HUD SSIM is slightly
-  below Lanczos. The ncnn `.param` path is validation-only.
+  EASU + selective-neural hybrid measured ~4.6 ms p50 total at a 40% tile
+  budget on the test pattern. The proxy v1 weights are local-only, the model
+  is 2x, and HUD SSIM is slightly below Lanczos. The public synthetic candidate
+  is for integration and pretraining evidence, not a real-game quality claim.
+  The ncnn `.param` path is validation-only.
 - Input-to-photon latency is not measured; only present latency and generator
   cost are.
 - Live runtime control is per active process via

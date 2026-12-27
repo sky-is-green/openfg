@@ -3,11 +3,29 @@
 
 #include "scaler/vulkan.hpp"
 
+#include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace openfg::scaler {
+
+// Feature order produced by GateFeaturePass and consumed by the portable
+// logistic gate JSON. Matches tools/scaler-lab/GATE.md.
+inline constexpr std::array<const char*, 31> kGateFeatureNames = {
+    "low_luma_mean", "low_luma_std", "low_luma_p10", "low_luma_p90",
+    "low_grad_mean", "low_grad_std", "low_grad_p90", "low_edge_density",
+    "low_lap_var", "low_hf_mean", "low_hf_p90",
+    "low_local_std_mean", "low_local_std_std",
+    "low_color_std_mean", "low_sat_mean", "low_sat_std",
+    "low_dark_frac", "low_bright_frac", "low_grad_anisotropy",
+    "easu_luma_mean", "easu_luma_std", "easu_grad_mean", "easu_grad_p90",
+    "easu_lap_var", "easu_hf_mean", "easu_hf_p90",
+    "easu_bicubic_diff_mean", "easu_bicubic_diff_p90",
+    "easu_bicubic_diff_std", "easu_bicubic_grad_mean",
+    "easu_clip_frac"
+};
 
 struct GateTile {
     uint32_t x{};
@@ -16,11 +34,70 @@ struct GateTile {
     uint32_t height{};
 };
 
-/// Extract the 31 portable tile-gate features on the GPU.
+/// Sampled input images for the gate pass. Both views must be valid and in
+/// VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. Low is RGBA8 (or BGRA8 when
+/// swapRedBlue is set); EASU is either RGBA8 or RGBA32F (quantized to 8-bit
+/// by the pass to match the fixed vector).
+struct GateFeatureInputs {
+    vk::ImageView low{};
+    vk::ImageView easu{};
+    bool swapRedBlue{false};
+};
+
+/// Reusable Vulkan gate-feature pass.
 ///
-/// Inputs are tightly packed RGBA8 images. The EASU image must be exactly
-/// twice the low-resolution image. `features` is sized to
-/// tiles.size() * 31 in feature order from tools/scaler-lab/GATE.md.
+/// Pipelines, descriptor sets and intermediate buffers are created once for a
+/// given low-resolution extent and reused across frames. The pass reads the
+/// low-resolution input and the EASU output directly on the GPU and leaves 31
+/// floats per tile in a host-readable buffer.
+class GateFeaturePass {
+public:
+    GateFeaturePass(
+        Runtime& runtime,
+        uint32_t lowWidth,
+        uint32_t lowHeight,
+        uint32_t tile
+    );
+    ~GateFeaturePass();
+
+    GateFeaturePass(const GateFeaturePass&) = delete;
+    GateFeaturePass& operator=(const GateFeaturePass&) = delete;
+
+    void resize(uint32_t lowWidth, uint32_t lowHeight, uint32_t tile);
+
+    /// Upload tightly packed RGBA8 low and EASU images for standalone/tests.
+    /// Runtime users can instead pass live image views to record().
+    bool uploadInputs(
+        const uint8_t* lowRgba,
+        const uint8_t* easuRgba,
+        std::string& error
+    );
+
+    /// Record the full feature pass into an existing command buffer.
+    bool record(
+        vk::CommandBuffer command,
+        const GateFeatureInputs& inputs,
+        std::string& error
+    );
+
+    /// Read the features written by the most recent record() after the
+    /// command buffer has completed. Sized to tileCount() * 31.
+    bool read(std::vector<float>& features, std::string& error);
+
+    const std::vector<GateTile>& tiles() const;
+    uint32_t tileCount() const;
+    uint32_t lowWidth() const;
+    uint32_t lowHeight() const;
+    uint32_t tile() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+/// One-shot convenience wrapper used by the standalone gate extractor.
+/// Creates a temporary cached pass, uploads the buffers and returns the
+/// per-tile features in tile row-major order.
 bool extractGateFeatures(
     Runtime& runtime,
     const uint8_t* lowRgba,

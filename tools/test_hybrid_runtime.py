@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Local GPU runtime checks for the --filter hybrid path.
+
+Skips (exit 77) when the local game-derived model/gate or build is absent.
+
+Checks:
+- low-confidence fallback (min score 1.0) is bit-exact EASU+RCAS4;
+- all tiles selected matches the full neural path (tiled seam parity);
+- 25% budget only changes pixels inside selected tiles and leaves the rest
+  bit-exact EASU.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def run(args):
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise SystemExit(
+            f"command failed: {' '.join(map(str, args))}\n"
+            f"{result.stdout}{result.stderr}")
+    return result.stdout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path,
+                        default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--models", type=Path)
+    parser.add_argument("--binary", type=Path)
+    args = parser.parse_args()
+
+    root = args.root.resolve()
+    models = (args.models or root.parent / "openfg-models").resolve()
+    model = models / "spatial-2x-v1/model.ofg"
+    gate = models / "gate-v1/gate-q0.json"
+    binary = args.binary or root / "build/openfg-scaler"
+    missing = [str(path) for path in (model, gate, binary)
+               if not path.exists()]
+    if missing:
+        print("skip: local model/gate or scaler binary missing: " +
+              ", ".join(missing))
+        return 77
+
+    try:
+        import numpy as np
+    except ImportError:
+        print("skip: numpy is not available in this Python")
+        return 77
+
+    width, height = 2560, 1440
+    common = [str(binary), "--headless", "--source", "test", "--static",
+              "--input", "1280x720", "--output", "2560x1440", "--frames", "1"]
+
+    with tempfile.TemporaryDirectory(prefix="openfg-hybrid-") as tmp:
+        tmp = Path(tmp)
+        easu_path = tmp / "easu.rgba"
+        neural_path = tmp / "neural.rgba"
+        none_path = tmp / "none.rgba"
+        all_path = tmp / "all.rgba"
+        quarter_path = tmp / "quarter.rgba"
+
+        run(common + ["--filter", "easu+rcas", "--sharpness", "4",
+                      "--dump", str(easu_path)])
+        run(common + ["--filter", "neural", "--model", str(model),
+                      "--dump", str(neural_path)])
+        out = run(common + ["--filter", "hybrid", "--model", str(model),
+                            "--gate", str(gate), "--gate-min-score", "1.0",
+                            "--tile-budget", "1.0", "--dump",
+                            str(none_path)])
+        if "0 neural frame(s)" not in out or "1 fallback(s)" not in out:
+            print("FAIL: low-confidence fallback did not fall back")
+            return 1
+        out = run(common + ["--filter", "hybrid", "--model", str(model),
+                            "--gate", str(gate), "--gate-min-score", "0",
+                            "--tile-budget", "1.0", "--gate-smoothing", "1",
+                            "--dump", str(all_path)])
+        if "1 neural frame(s)" not in out or "60 tile(s) selected" not in out:
+            print("FAIL: all-tile hybrid did not select 60 tiles")
+            return 1
+        out = run(common + ["--filter", "hybrid", "--model", str(model),
+                            "--gate", str(gate), "--gate-min-score", "0",
+                            "--tile-budget", "0.25", "--gate-smoothing", "1",
+                            "--dump", str(quarter_path)])
+        match = re.search(r"(\d+) tile\(s\) selected", out)
+        if not match or match.group(1) != "15":
+            print("FAIL: 25% budget did not select 15 tiles")
+            return 1
+
+        def load(path):
+            return np.fromfile(path, dtype=np.uint8).reshape(
+                height, width, 4)[..., :3].astype(np.int16)
+
+        easu = load(easu_path)
+        neural = load(neural_path)
+        none = load(none_path)
+        all_tiles = load(all_path)
+        quarter = load(quarter_path)
+
+        fallback_diff = np.abs(none - easu)
+        print("fallback max diff vs EASU:", int(fallback_diff.max()))
+        if fallback_diff.max() != 0:
+            print("FAIL: fallback output is not bit-exact EASU")
+            return 1
+
+        seam_diff = np.abs(all_tiles - neural)
+        print("all-tiles vs full neural: max", int(seam_diff.max()),
+              "mean", float(seam_diff.mean()))
+        if seam_diff.max() > 1 or seam_diff.mean() > 0.05:
+            print("FAIL: all-selected hybrid does not match full neural")
+            return 1
+
+        diff = np.abs(quarter - easu).max(axis=2)
+        changed = diff > 0
+        tiles = set()
+        for ty in range((height + 255) // 256):
+            for tx in range((width + 255) // 256):
+                sub = changed[ty * 256:min((ty + 1) * 256, height),
+                              tx * 256:min((tx + 1) * 256, width)]
+                if sub.any():
+                    tiles.add((tx, ty))
+        print("25% budget changed tiles:", len(tiles),
+              "changed pixels:", int(changed.sum()))
+        if changed.sum() == 0 or len(tiles) > 15:
+            print("FAIL: 25% budget changed pixels outside 15 tiles")
+            return 1
+        # Verify every tile not in the changed set is bit-exact EASU.
+        for ty in range((height + 255) // 256):
+            for tx in range((width + 255) // 256):
+                if (tx, ty) in tiles:
+                    continue
+                sub = changed[ty * 256:min((ty + 1) * 256, height),
+                              tx * 256:min((tx + 1) * 256, width)]
+                if sub.any():
+                    print("FAIL: change outside selected tile")
+                    return 1
+        print("PASS")
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

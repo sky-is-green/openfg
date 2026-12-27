@@ -1,17 +1,37 @@
 // SPDX-License-Identifier: MIT
-// Per-tile gate percentiles from 4-pixel samples, with two-stage refinement.
+// Per-tile gate percentiles from 4-pixel samples, with two-stage histograms.
+//
+// One workgroup processes one tile. All seven percentile queries (p10/p90 low
+// luma and p90 for the other five maps) share the same two scan helpers. The
+// coarse histogram is built for six arrays in one pass; the fine histogram
+// runs for the fourteen lower/upper ranks in one pass. Prefix sums are a
+// workgroup-parallel Hillis-Steele scan instead of a serial bin loop.
 
 #version 450
 
 layout(local_size_x = 256) in;
 
-layout(set = 0, binding = 0) readonly buffer LowLuma { float values[]; } lowLuma;
-layout(set = 0, binding = 1) readonly buffer LowGradient { float values[]; } lowGradient;
-layout(set = 0, binding = 2) readonly buffer LowHighFrequency { float values[]; } lowHighFrequency;
-layout(set = 0, binding = 3) readonly buffer EasuGradient { float values[]; } easuGradient;
-layout(set = 0, binding = 4) readonly buffer EasuHighFrequency { float values[]; } easuHighFrequency;
-layout(set = 0, binding = 5) readonly buffer Difference { float values[]; } difference;
-layout(set = 0, binding = 6) writeonly buffer Features { float values[]; } features;
+layout(set = 0, binding = 0) readonly buffer LowLuma {
+    float values[];
+} lowLuma;
+layout(set = 0, binding = 1) readonly buffer LowGradient {
+    float values[];
+} lowGradient;
+layout(set = 0, binding = 2) readonly buffer LowHighFrequency {
+    float values[];
+} lowHighFrequency;
+layout(set = 0, binding = 3) readonly buffer EasuGradient {
+    float values[];
+} easuGradient;
+layout(set = 0, binding = 4) readonly buffer EasuHighFrequency {
+    float values[];
+} easuHighFrequency;
+layout(set = 0, binding = 5) readonly buffer Difference {
+    float values[];
+} difference;
+layout(set = 0, binding = 6) writeonly buffer Features {
+    float values[];
+} features;
 
 layout(push_constant) uniform Push {
     uint width;
@@ -20,176 +40,219 @@ layout(push_constant) uniform Push {
     uint pad;
 } pc;
 
-shared uint histogram[8192];
-shared float samples[4096];
-shared uint coarseBin;
-shared uint rankInBin;
-shared float result;
+const uint kBins = 128u;
+const uint kTargets = 14u;
+const uint kArrays = 6u;
 
-float computePercentile(uint count, float range, uint bins, uint rank)
+shared uint hist[kTargets * 128u];
+shared uint scan[kTargets * 128u];
+shared uint coarseBin[kTargets];
+shared uint rankInBin[kTargets];
+shared uint fineBin[kTargets];
+
+uint arrayForQuery(uint query)
 {
-    if (rank >= count)
-        return range;
-    for (uint i = gl_LocalInvocationID.x; i < 8192u; i += 256u)
-        histogram[i] = 0u;
-    barrier();
-    for (uint i = gl_LocalInvocationID.x; i < count; i += 256u) {
-        const uint bin = min(uint(clamp(samples[i] / range, 0.0, 1.0)
-            * float(bins)), bins - 1u);
-        atomicAdd(histogram[bin], 1u);
-    }
-    barrier();
-    if (gl_LocalInvocationID.x == 0u) {
-        uint cumulative = 0u;
-        for (uint bin = 0u; bin < bins; ++bin) {
-            if (cumulative + histogram[bin] > rank) {
-                coarseBin = bin;
-                rankInBin = rank - cumulative;
-                break;
-            }
-            cumulative += histogram[bin];
-        }
-    }
-    barrier();
-
-    const float low = float(coarseBin) / float(bins) * range;
-    const float high = float(coarseBin + 1u) / float(bins) * range;
-    const float span = max(high - low, 1e-12);
-    for (uint i = gl_LocalInvocationID.x; i < 8192u; i += 256u)
-        histogram[i] = 0u;
-    barrier();
-    for (uint i = gl_LocalInvocationID.x; i < count; i += 256u) {
-        const float value = samples[i];
-        if (value >= low && value <= high) {
-            const uint bin = min(uint(clamp((value - low) / span, 0.0, 1.0)
-                * float(bins)), bins - 1u);
-            atomicAdd(histogram[bin], 1u);
-        }
-    }
-    barrier();
-    if (gl_LocalInvocationID.x == 0u) {
-        uint cumulative = 0u;
-        for (uint bin = 0u; bin < bins; ++bin) {
-            cumulative += histogram[bin];
-            if (cumulative > rankInBin) {
-                result = low + (float(bin) + 0.5) / float(bins) * span;
-                break;
-            }
-        }
-    }
-    barrier();
-    const float value = result;
-    barrier();
-    return value;
+    if (query < 2u)
+        return 0u;
+    return query - 1u;
 }
 
-float percentile(uint count, float range, uint bins, float quantile)
+float rangeForArray(uint array)
 {
-    const float position = quantile * float(count - 1u);
-    const uint lower = uint(floor(position));
-    const uint upper = uint(ceil(position));
-    const float fraction = position - float(lower);
-    const float a = computePercentile(count, range, bins, lower);
-    const float b = lower == upper ? a
-        : computePercentile(count, range, bins, upper);
-    return mix(a, b, fraction);
+    return array == 0u ? 1.0 : 8.0;
+}
+
+float quantileForQuery(uint query)
+{
+    return query == 0u ? 0.10 : 0.90;
+}
+
+float sampleValue(
+    uint array,
+    uint sampleIndex,
+    uint x,
+    uint y,
+    uint lowColumns,
+    uint highColumns
+)
+{
+    if (array < 3u) {
+        const uint sx = sampleIndex % lowColumns;
+        const uint sy = sampleIndex / lowColumns;
+        const uint index = (y + sy * 4u) * pc.width + x + sx * 4u;
+        if (array == 0u)
+            return lowLuma.values[index];
+        if (array == 1u)
+            return lowGradient.values[index];
+        return lowHighFrequency.values[index];
+    }
+    const uint sx = sampleIndex % highColumns;
+    const uint sy = sampleIndex / highColumns;
+    const uint index = (y * 2u + sy * 4u) * (pc.width * 2u) +
+        x * 2u + sx * 4u;
+    if (array == 3u)
+        return easuGradient.values[index];
+    if (array == 4u)
+        return easuHighFrequency.values[index];
+    return difference.values[index];
+}
+
+uint binFor(float value, float range)
+{
+    return min(uint(clamp(value / range, 0.0, 1.0) * float(kBins)),
+        kBins - 1u);
+}
+
+uint binForUnit(float unit)
+{
+    return min(uint(clamp(unit, 0.0, 1.0) * float(kBins)), kBins - 1u);
+}
+
+// Inclusive prefix sum across the 128 bins of each of the first `rows` rows.
+// All threads read the old values into `scan` before `hist` is updated, so the
+// in-place scan is race-free.
+void scanRows(uint rows)
+{
+    const uint b = gl_LocalInvocationID.x;
+    for (uint step = 1u; step < kBins; step <<= 1u) {
+        if (b < kBins) {
+            for (uint r = 0u; r < rows; ++r) {
+                const uint base = r * kBins;
+                const uint add = b >= step ? hist[base + b - step] : 0u;
+                scan[base + b] = hist[base + b] + add;
+            }
+        }
+        barrier();
+        if (b < kBins) {
+            for (uint r = 0u; r < rows; ++r)
+                hist[r * kBins + b] = scan[r * kBins + b];
+        }
+        barrier();
+    }
 }
 
 void main()
 {
     const uint tileIndex = gl_WorkGroupID.x;
-    const uint tilesX = (pc.width + pc.tile - 1) / pc.tile;
+    const uint tilesX = (pc.width + pc.tile - 1u) / pc.tile;
     const uint tileX = tileIndex % tilesX;
     const uint tileY = tileIndex / tilesX;
     const uint x = tileX * pc.tile;
     const uint y = tileY * pc.tile;
     const uint w = min(pc.tile, pc.width - x);
     const uint h = min(pc.tile, pc.height - y);
-    const uint hx = x * 2;
-    const uint hy = y * 2;
-    const uint hw = w * 2;
-    const uint hh = h * 2;
+    const uint hw = w * 2u;
+    const uint hh = h * 2u;
     const uint tid = gl_LocalInvocationID.x;
-    const uint highWidth = pc.width * 2;
     const uint lowColumns = (w + 3u) / 4u;
     const uint lowRows = (h + 3u) / 4u;
     const uint lowSamples = lowColumns * lowRows;
     const uint highColumns = (hw + 3u) / 4u;
     const uint highRows = (hh + 3u) / 4u;
     const uint highSamples = highColumns * highRows;
-    const uint base = tileIndex * 31u;
 
-    for (uint i = tid; i < lowSamples; i += 256u) {
-        const uint sx = i % lowColumns;
-        const uint sy = i / lowColumns;
-        samples[i] = lowLuma.values[
-            (y + sy * 4u) * pc.width + x + sx * 4u];
+    if (tid < kTargets) {
+        coarseBin[tid] = 0u;
+        rankInBin[tid] = 0u;
+        fineBin[tid] = 0u;
+    }
+    for (uint i = tid; i < kTargets * kBins; i += 256u)
+        hist[i] = 0u;
+    barrier();
+
+    // Coarse pass: one histogram per array.
+    for (uint array = 0u; array < kArrays; ++array) {
+        const uint count = array < 3u ? lowSamples : highSamples;
+        const float range = rangeForArray(array);
+        for (uint i = tid; i < count; i += 256u) {
+            const float value = sampleValue(
+                array, i, x, y, lowColumns, highColumns);
+            atomicAdd(hist[array * kBins + binFor(value, range)], 1u);
+        }
     }
     barrier();
-    const float lowLumaP10 = percentile(lowSamples, 1.0, 4096u, 0.10);
-    const float lowLumaP90 = percentile(lowSamples, 1.0, 4096u, 0.90);
+    scanRows(kArrays);
+    barrier();
+
+    // Each target is one rank (lower or upper) of one query.
+    if (tid < kBins) {
+        for (uint target = 0u; target < kTargets; ++target) {
+            const uint query = target / 2u;
+            const uint array = arrayForQuery(query);
+            const uint count = array < 3u ? lowSamples : highSamples;
+            const float position =
+                quantileForQuery(query) * float(count - 1u);
+            const uint rank = (target & 1u) != 0u
+                ? uint(ceil(position)) : uint(floor(position));
+            const uint base = array * kBins;
+            const uint cumulative = hist[base + tid];
+            const uint before = tid == 0u ? 0u : hist[base + tid - 1u];
+            if (cumulative > rank && before <= rank) {
+                coarseBin[target] = tid;
+                rankInBin[target] = rank - before;
+            }
+        }
+    }
+    barrier();
+
+    for (uint i = tid; i < kTargets * kBins; i += 256u)
+        hist[i] = 0u;
+    barrier();
+
+    // Fine pass: one histogram per target rank, restricted to its coarse bin.
+    for (uint target = 0u; target < kTargets; ++target) {
+        const uint query = target / 2u;
+        const uint array = arrayForQuery(query);
+        const uint count = array < 3u ? lowSamples : highSamples;
+        const float range = rangeForArray(array);
+        const float span = range / float(kBins);
+        const uint bin = coarseBin[target];
+        const float low = float(bin) * span;
+        const float high = bin == kBins - 1u ? 1.0e30 : low + span;
+        for (uint i = tid; i < count; i += 256u) {
+            const float value = sampleValue(
+                array, i, x, y, lowColumns, highColumns);
+            if (value >= low && value <= high)
+                atomicAdd(hist[target * kBins +
+                    binForUnit((value - low) / span)], 1u);
+        }
+    }
+    barrier();
+    scanRows(kTargets);
+    barrier();
+
+    if (tid < kBins) {
+        for (uint target = 0u; target < kTargets; ++target) {
+            const uint base = target * kBins;
+            const uint cumulative = hist[base + tid];
+            const uint before = tid == 0u ? 0u : hist[base + tid - 1u];
+            if (cumulative > rankInBin[target] &&
+                before <= rankInBin[target])
+                fineBin[target] = tid;
+        }
+    }
+    barrier();
+
     if (tid == 0u) {
-        features.values[base + 2u] = lowLumaP10;
-        features.values[base + 3u] = lowLumaP90;
+        const uint base = tileIndex * 31u;
+        const uint featureIndex[7] = uint[7](
+            2u, 3u, 6u, 10u, 22u, 25u, 27u);
+        for (uint query = 0u; query < 7u; ++query) {
+            const uint array = arrayForQuery(query);
+            const uint count = array < 3u ? lowSamples : highSamples;
+            const float range = rangeForArray(array);
+            const float span = range / float(kBins);
+            const float position =
+                quantileForQuery(query) * float(count - 1u);
+            const float fraction = position - floor(position);
+            const uint lower = query * 2u;
+            const uint upper = lower + 1u;
+            const float lowValue = float(coarseBin[lower]) * span +
+                (float(fineBin[lower]) + 0.5) / float(kBins) * span;
+            const float highValue = float(coarseBin[upper]) * span +
+                (float(fineBin[upper]) + 0.5) / float(kBins) * span;
+            features.values[base + featureIndex[query]] =
+                mix(lowValue, highValue, fraction);
+        }
     }
-    barrier();
-
-    for (uint i = tid; i < lowSamples; i += 256u) {
-        const uint sx = i % lowColumns;
-        const uint sy = i / lowColumns;
-        samples[i] = lowGradient.values[
-            (y + sy * 4u) * pc.width + x + sx * 4u];
-    }
-    barrier();
-    const float lowGradP90 = percentile(lowSamples, 8.0, 8192u, 0.90);
-    if (tid == 0u)
-        features.values[base + 6u] = lowGradP90;
-    barrier();
-
-    for (uint i = tid; i < lowSamples; i += 256u) {
-        const uint sx = i % lowColumns;
-        const uint sy = i / lowColumns;
-        samples[i] = lowHighFrequency.values[
-            (y + sy * 4u) * pc.width + x + sx * 4u];
-    }
-    barrier();
-    const float lowHfP90 = percentile(lowSamples, 8.0, 8192u, 0.90);
-    if (tid == 0u)
-        features.values[base + 10u] = lowHfP90;
-    barrier();
-
-    for (uint i = tid; i < highSamples; i += 256u) {
-        const uint sx = i % highColumns;
-        const uint sy = i / highColumns;
-        samples[i] = easuGradient.values[
-            (hy + sy * 4u) * highWidth + hx + sx * 4u];
-    }
-    barrier();
-    const float easuGradP90 = percentile(highSamples, 8.0, 8192u, 0.90);
-    if (tid == 0u)
-        features.values[base + 22u] = easuGradP90;
-    barrier();
-
-    for (uint i = tid; i < highSamples; i += 256u) {
-        const uint sx = i % highColumns;
-        const uint sy = i / highColumns;
-        samples[i] = easuHighFrequency.values[
-            (hy + sy * 4u) * highWidth + hx + sx * 4u];
-    }
-    barrier();
-    const float easuHfP90 = percentile(highSamples, 8.0, 8192u, 0.90);
-    if (tid == 0u)
-        features.values[base + 25u] = easuHfP90;
-    barrier();
-
-    for (uint i = tid; i < highSamples; i += 256u) {
-        const uint sx = i % highColumns;
-        const uint sy = i / highColumns;
-        samples[i] = difference.values[
-            (hy + sy * 4u) * highWidth + hx + sx * 4u];
-    }
-    barrier();
-    const float diffP90 = percentile(highSamples, 8.0, 8192u, 0.90);
-    if (tid == 0u)
-        features.values[base + 27u] = diffP90;
 }

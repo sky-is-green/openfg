@@ -30,6 +30,8 @@ layout(push_constant) uniform Push {
 } pc;
 
 shared float partial[27][256];
+shared float reduced[27][8];
+shared float total[27];
 
 void main()
 {
@@ -155,15 +157,24 @@ void main()
     partial[25][slot] = diffGradSum;
     partial[26][slot] = clip;
     barrier();
+    if (tid < 216u) {
+        const uint channel = tid / 8u;
+        const uint lane = tid % 8u;
+        float sum = 0.0;
+        for (uint t = lane; t < 256u; t += 8u)
+            sum += partial[channel][t];
+        reduced[channel][lane] = sum;
+    }
+    barrier();
+    if (tid < 27u) {
+        float sum = 0.0;
+        for (uint lane = 0u; lane < 8u; ++lane)
+            sum += reduced[tid][lane];
+        total[tid] = sum;
+    }
+    barrier();
 
     if (tid == 0u) {
-        float total[27];
-        for (uint s = 0u; s < 27u; ++s) {
-            float sum = 0.0;
-            for (uint t = 0u; t < 256u; ++t)
-                sum += partial[s][t];
-            total[s] = sum;
-        }
         const float lowCount = float(w * h);
         const float highCount = float(hw * hh);
         const float lowLumaMean = total[0] / lowCount;

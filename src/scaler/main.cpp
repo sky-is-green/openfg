@@ -5,6 +5,7 @@
 #include "scaler/present/presenter.hpp"
 #include "scaler/scaler.hpp"
 #include "scaler/upscale/easu.hpp"
+#include "scaler/upscale/hybrid.hpp"
 #include "scaler/upscale/neural.hpp"
 #include "scaler/upscale/passthrough.hpp"
 #include "scaler/vulkan.hpp"
@@ -43,6 +44,13 @@ struct Options {
     uint32_t scale{2};
     std::string filter{"easu+rcas"};
     std::string model;
+    std::string gate;
+    std::string preset{"balanced"};
+    float tileBudget{-1.0F};
+    uint32_t gateSmoothing{3};
+    float gateHysteresis{0.02F};
+    float gateMinScore{0.05F};
+    float gateSceneCut{0.35F};
     float sharpness{4.0F};
     uint64_t frames{0};
     bool headless{false};
@@ -75,10 +83,18 @@ void usage(const char* argv0)
         << "Output:\n"
         << "  --output WxH             upscaled resolution (default: input x scale)\n"
         << "  --scale N                output = input * N (default: 2)\n"
-        << "  --filter easu|easu+rcas|passthrough|neural\n"
+        << "  --filter easu|easu+rcas|passthrough|neural|hybrid\n"
         << "                           spatial filter (default: easu+rcas)\n"
-        << "  --model PATH.ofg        2x model for --filter neural (.param\n"
+        << "  --model PATH.ofg        2x model for --filter neural/hybrid (.param\n"
         << "                           selects the optional ncnn backend)\n"
+        << "  --gate PATH.json        portable logistic gate for --filter hybrid\n"
+        << "  --preset balanced|quality|low-cost\n"
+        << "                           hybrid tile budget (40/50/25%, default balanced)\n"
+        << "  --tile-budget N          hybrid tile fraction 0..1 (overrides preset)\n"
+        << "  --gate-smoothing N       causal score smoothing frames (default: 3)\n"
+        << "  --gate-hysteresis F      selection probability bonus (default: 0.02)\n"
+        << "  --gate-min-score F       skip tiles below this probability (default: 0.05)\n"
+        << "  --gate-scene-cut F       mean score jump that resets smoothing (default: 0.35)\n"
         << "  --sharpness N            RCAS sharpness 0..20 (default: 4; 0=max)\n"
         << "  --fullscreen             present fullscreen instead of a window\n"
         << "  --windowed               force a window (default)\n"
@@ -184,6 +200,25 @@ Options parseOptions(int argc, char** argv)
             options.filter = std::string(nextArg(argc, argv, index, "--filter"));
         } else if (argument == "--model") {
             options.model = std::string(nextArg(argc, argv, index, "--model"));
+        } else if (argument == "--gate") {
+            options.gate = std::string(nextArg(argc, argv, index, "--gate"));
+        } else if (argument == "--preset") {
+            options.preset = std::string(nextArg(argc, argv, index, "--preset"));
+        } else if (argument == "--tile-budget") {
+            options.tileBudget = std::stof(
+                std::string(nextArg(argc, argv, index, "--tile-budget")));
+        } else if (argument == "--gate-smoothing") {
+            options.gateSmoothing = static_cast<uint32_t>(std::stoul(
+                std::string(nextArg(argc, argv, index, "--gate-smoothing"))));
+        } else if (argument == "--gate-hysteresis") {
+            options.gateHysteresis = std::stof(
+                std::string(nextArg(argc, argv, index, "--gate-hysteresis")));
+        } else if (argument == "--gate-min-score") {
+            options.gateMinScore = std::stof(
+                std::string(nextArg(argc, argv, index, "--gate-min-score")));
+        } else if (argument == "--gate-scene-cut") {
+            options.gateSceneCut = std::stof(
+                std::string(nextArg(argc, argv, index, "--gate-scene-cut")));
         } else if (argument == "--sharpness") {
             options.sharpness = std::stof(
                 std::string(nextArg(argc, argv, index, "--sharpness")));
@@ -233,35 +268,56 @@ Options parseOptions(int argc, char** argv)
     if (options.capture != "monitor" && options.capture != "window")
         throw std::runtime_error(
             "--capture must be monitor or window");
+    if (options.scale < 1 || options.scale > 4)
+        throw std::runtime_error("--scale must be 1..4");
+    if (options.output.width == 0 || options.output.height == 0)
+        options.output = vk::Extent2D{
+            options.input.width * options.scale,
+            options.input.height * options.scale
+        };
     if (options.filter != "easu" && options.filter != "easu+rcas" &&
-        options.filter != "passthrough" && options.filter != "neural")
+        options.filter != "passthrough" && options.filter != "neural" &&
+        options.filter != "hybrid")
         throw std::runtime_error(
-            "--filter must be easu, easu+rcas, passthrough or neural");
-    if (options.filter == "neural") {
+            "--filter must be easu, easu+rcas, passthrough, neural or hybrid");
+    if (options.preset != "balanced" && options.preset != "quality" &&
+        options.preset != "low-cost")
+        throw std::runtime_error(
+            "--preset must be balanced, quality or low-cost");
+    if (options.tileBudget > 1.0F)
+        throw std::runtime_error("--tile-budget must be 0..1");
+    if (options.gateSmoothing < 1)
+        throw std::runtime_error("--gate-smoothing must be at least 1");
+    if (options.gateHysteresis < 0.0F)
+        throw std::runtime_error("--gate-hysteresis must be non-negative");
+    if (options.gateMinScore < 0.0F || options.gateMinScore > 1.0F)
+        throw std::runtime_error("--gate-min-score must be 0..1");
+    if (options.gateSceneCut < 0.0F)
+        throw std::runtime_error("--gate-scene-cut must be non-negative");
+    if (options.filter == "neural" || options.filter == "hybrid") {
         if (options.model.empty())
             throw std::runtime_error(
-                "--filter neural needs --model PATH.ofg");
+                "--filter " + options.filter + " needs --model PATH.ofg");
         if (options.output.width != options.input.width * 2 ||
             options.output.height != options.input.height * 2)
             throw std::runtime_error(
                 "the v0 neural model is 2x; use 720p -> 1440p or "
                 "1080p -> 4K (1080p -> 1440p is 1.33x, use EASU)");
     } else if (!options.model.empty()) {
-        throw std::runtime_error("--model requires --filter neural");
+        throw std::runtime_error(
+            "--model requires --filter neural or --filter hybrid");
+    }
+    if (options.filter == "hybrid") {
+        if (options.gate.empty())
+            throw std::runtime_error("--filter hybrid needs --gate PATH.json");
+    } else if (!options.gate.empty()) {
+        throw std::runtime_error("--gate requires --filter hybrid");
     }
     if (options.cropSet && options.source != "pipewire")
         throw std::runtime_error(
             "--crop requires --source pipewire");
-    if (options.scale < 1 || options.scale > 4)
-        throw std::runtime_error("--scale must be 1..4");
     if (options.sharpness < 0.0F || options.sharpness > 20.0F)
         throw std::runtime_error("--sharpness must be 0..20");
-
-    if (options.output.width == 0 || options.output.height == 0)
-        options.output = vk::Extent2D{
-            options.input.width * options.scale,
-            options.input.height * options.scale
-        };
     if (options.headless && options.frames == 0)
         options.frames = 1;
     if (options.presentTiming && options.headless)
@@ -391,7 +447,26 @@ int main(int argc, char** argv)
         presenter->show();
 
         std::unique_ptr<Upscaler> upscaler;
-        if (options.filter == "neural") {
+        HybridUpscaler* hybrid = nullptr;
+        if (options.filter == "hybrid") {
+            if (options.tileBudget < 0.0F) {
+                options.tileBudget = options.preset == "quality" ? 0.50F
+                    : options.preset == "low-cost" ? 0.25F : 0.40F;
+            }
+            HybridOptions hybridOptions;
+            hybridOptions.sharpening = true;
+            hybridOptions.sharpness = options.sharpness;
+            hybridOptions.modelPath = options.model;
+            hybridOptions.gatePath = options.gate;
+            hybridOptions.selector.budget = options.tileBudget;
+            hybridOptions.selector.smoothingWindow = options.gateSmoothing;
+            hybridOptions.selector.hysteresis = options.gateHysteresis;
+            hybridOptions.selector.minScore = options.gateMinScore;
+            hybridOptions.selector.sceneCutThreshold = options.gateSceneCut;
+            upscaler = std::make_unique<HybridUpscaler>(
+                *runtime, options.input, options.output, hybridOptions);
+            hybrid = static_cast<HybridUpscaler*>(upscaler.get());
+        } else if (options.filter == "neural") {
             upscaler = std::make_unique<NeuralUpscaler>(
                 *runtime, options.model);
         } else if (options.filter == "passthrough") {
@@ -436,6 +511,10 @@ int main(int argc, char** argv)
         std::vector<double> submitTimes;
         std::vector<double> sourceIntervals;
         std::vector<double> neuralTimes;
+        std::vector<double> hybridPrepareTimes;
+        std::vector<double> hybridSelected;
+        uint64_t hybridFrames = 0;
+        uint64_t hybridFallbacks = 0;
         uint64_t lastSourceTimestamp = 0;
         std::vector<double> upscaleGpuTimes;
         std::vector<double> presentGpuTimes;
@@ -474,10 +553,19 @@ int main(int argc, char** argv)
             const auto prepareStart = std::chrono::steady_clock::now();
             if (!upscaler->prepare(*runtime, frame, error))
                 throw std::runtime_error(error);
+            const double prepareMs =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - prepareStart).count();
             if (options.filter == "neural" && !neuralGpuTimed)
-                neuralTimes.push_back(
-                    std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - prepareStart).count());
+                neuralTimes.push_back(prepareMs);
+            if (hybrid) {
+                hybridPrepareTimes.push_back(prepareMs);
+                hybridSelected.push_back(hybrid->selectedTiles());
+                if (hybrid->hybridActive())
+                    hybridFrames++;
+                else
+                    hybridFallbacks++;
+            }
 
             PresentTarget target;
             if (!presenter->acquire(target, error))
@@ -615,6 +703,27 @@ int main(int argc, char** argv)
                       << " ms avg, " << percentile(captureLatencies, 0.50)
                       << " p50, " << percentile(captureLatencies, 0.95)
                       << " p95\n";
+        }
+        if (hybrid) {
+            if (!hybridPrepareTimes.empty()) {
+                const double total = std::accumulate(
+                    hybridPrepareTimes.begin(), hybridPrepareTimes.end(), 0.0);
+                std::cout << "hybrid prepare: " << total /
+                        static_cast<double>(hybridPrepareTimes.size())
+                          << " ms avg, "
+                          << percentile(hybridPrepareTimes, 0.50)
+                          << " p50, " << percentile(hybridPrepareTimes, 0.95)
+                          << " p95 (EASU + gate + selection)\n";
+            }
+            if (!hybridSelected.empty()) {
+                const double total = std::accumulate(
+                    hybridSelected.begin(), hybridSelected.end(), 0.0);
+                std::cout << "hybrid: " << hybridFrames << " neural frame(s), "
+                          << hybridFallbacks << " fallback(s), "
+                          << total / static_cast<double>(hybridSelected.size())
+                          << " tile(s) selected avg"
+                          << " of " << hybrid->tileCount() << "\n";
+            }
         }
         if (!upscaleGpuTimes.empty()) {
             const double upscale = std::accumulate(

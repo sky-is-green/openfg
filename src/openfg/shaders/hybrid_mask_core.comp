@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+// Binary core mask for the inward feather: the selected tile union eroded by
+// the 16-pixel low-res halo. One thread per low-res pixel; the blur pass reads
+// this buffer into shared memory.
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) writeonly buffer Core {
+    float values[];
+} core;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint tileSize;
+    uint tilesX;
+    uint mask[16];
+} pc;
+
+const int kHalo = 16;
+
+bool selectedAt(ivec2 pixel)
+{
+    if (pixel.x < 0 || pixel.y < 0 ||
+        pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
+        return false;
+    const uint tileX = uint(pixel.x) / pc.tileSize;
+    const uint tileY = uint(pixel.y) / pc.tileSize;
+    if (tileX >= pc.tilesX)
+        return false;
+    const uint index = tileY * pc.tilesX + tileX;
+    if (index >= 512u)
+        return false;
+    return (pc.mask[index / 32u] & (1u << (index % 32u))) != 0u;
+}
+
+bool selectedClamped(ivec2 pixel)
+{
+    return selectedAt(clamp(pixel, ivec2(0),
+        ivec2(int(pc.width) - 1, int(pc.height) - 1)));
+}
+
+bool selectedCore(ivec2 pixel)
+{
+    if (!selectedAt(pixel))
+        return false;
+    const ivec2 offsets[8] = ivec2[8](
+        ivec2(kHalo, 0), ivec2(-kHalo, 0),
+        ivec2(0, kHalo), ivec2(0, -kHalo),
+        ivec2(kHalo, kHalo), ivec2(kHalo, -kHalo),
+        ivec2(-kHalo, kHalo), ivec2(-kHalo, -kHalo));
+    for (uint i = 0u; i < 8u; ++i)
+        if (!selectedClamped(pixel + offsets[i]))
+            return false;
+    return true;
+}
+
+void main()
+{
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
+        return;
+    core.values[uint(pixel.y) * pc.width + uint(pixel.x)] =
+        selectedCore(pixel) ? 1.0 : 0.0;
+}

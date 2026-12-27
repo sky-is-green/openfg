@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT
+// Feathered alpha mask: Gaussian blur of the inward core mask (sigma 4 at low
+// resolution), zeroed outside selected tiles so the neural image is never
+// sampled where it was not computed.
+
+#version 450
+
+#include "gate_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer Core {
+    float values[];
+} core;
+layout(set = 0, binding = 1) writeonly buffer Alpha {
+    float values[];
+} alpha;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint tileSize;
+    uint tilesX;
+    uint mask[16];
+} pc;
+
+const int kRadius = 16;
+const uint kMaskTile = 40u;
+const float kFeather = 4.0;
+
+shared float tile[kMaskTile * kMaskTile];
+shared float horizontal[kMaskTile * 8u];
+shared float weights[33];
+shared float weightSum;
+
+bool selectedAt(ivec2 pixel)
+{
+    if (pixel.x < 0 || pixel.y < 0 ||
+        pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
+        return false;
+    const uint tileX = uint(pixel.x) / pc.tileSize;
+    const uint tileY = uint(pixel.y) / pc.tileSize;
+    if (tileX >= pc.tilesX)
+        return false;
+    const uint index = tileY * pc.tilesX + tileX;
+    if (index >= 512u)
+        return false;
+    return (pc.mask[index / 32u] & (1u << (index % 32u))) != 0u;
+}
+
+void main()
+{
+    const uint local = gl_LocalInvocationIndex;
+    if (local < 33u) {
+        const float k = float(int(local) - kRadius);
+        weights[local] = exp(-(k * k) / (2.0 * kFeather * kFeather));
+    }
+    barrier();
+    if (local == 0u) {
+        float sum = 0.0;
+        for (uint i = 0u; i < 33u; ++i)
+            sum += weights[i];
+        weightSum = sum;
+    }
+    barrier();
+
+    const ivec2 block = ivec2(gl_WorkGroupID.xy) * 8;
+    for (uint i = local; i < kMaskTile * kMaskTile; i += 64u) {
+        const int ty = int(i / kMaskTile);
+        const int tx = int(i % kMaskTile);
+        const int gy = gateReflect(block.y - kRadius + ty, int(pc.height));
+        const int gx = gateReflect(block.x - kRadius + tx, int(pc.width));
+        tile[i] = core.values[uint(gy) * pc.width + uint(gx)];
+    }
+    barrier();
+
+    for (uint i = local; i < kMaskTile * 8u; i += 64u) {
+        const uint row = i / 8u;
+        const uint col = i % 8u;
+        float sum = 0.0;
+        for (int k = -kRadius; k <= kRadius; ++k)
+            sum += weights[k + kRadius] *
+                tile[row * kMaskTile + uint(kRadius + int(col) + k)];
+        horizontal[i] = sum / weightSum;
+    }
+    barrier();
+
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
+        return;
+    if (!selectedAt(pixel)) {
+        alpha.values[uint(pixel.y) * pc.width + uint(pixel.x)] = 0.0;
+        return;
+    }
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+    float sum = 0.0;
+    for (int k = -kRadius; k <= kRadius; ++k)
+        sum += weights[k + kRadius] *
+            horizontal[uint(kRadius + int(ly) + k) * 8u + lx];
+    alpha.values[uint(pixel.y) * pc.width + uint(pixel.x)] =
+        clamp(sum / weightSum, 0.0, 1.0);
+}
