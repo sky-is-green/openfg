@@ -83,6 +83,9 @@ struct SwapchainInfo {
     /// Read-only DRM VRR state from the selected connector/CRTC.
     bool vrrCapable{};
     bool vrrEnabled{};
+    std::string displayCard;
+    uint32_t displayConnectorId{};
+    uint32_t displayCrtcId{};
 };
 
 bool enabled();

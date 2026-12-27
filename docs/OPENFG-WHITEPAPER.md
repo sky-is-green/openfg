@@ -802,8 +802,10 @@ The same connector query also reads the connector `vrr_capable` property and
 the CRTC `VRR_ENABLED` property (read-only, via DRM object/property ioctls)
 when available. The flags are reported in status, benchmark metadata and UI
 and suppress the control panel's fixed-refresh cadence hint while VRR is
-enabled. They do not alter pacing or write DRM state; unavailable properties
-are treated as not capable/disabled.
+enabled. The read-only VRR query is repeated about every two seconds so a
+compositor that enables VRR only for a fullscreen window (for example KWin's
+Automatic mode) is reflected without restarting. They do not alter pacing or
+write DRM state; unavailable properties are treated as not capable/disabled.
 
 ### 7.4 Latency accounting
 

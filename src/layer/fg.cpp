@@ -509,6 +509,10 @@ namespace {
         double displayRefresh{};
         bool vrrCapable{};
         bool vrrEnabled{};
+        std::string displayCard;
+        uint32_t displayConnectorId{};
+        uint32_t displayCrtcId{};
+        std::chrono::steady_clock::time_point vrrRefresh{};
         VkFormat colorFormat{VK_FORMAT_R8G8B8A8_UNORM};
         bool crossGpu{};
         bool timingLogged{};
@@ -972,6 +976,40 @@ namespace {
         return adaptive.generating;
     }
 
+    /// KWin's automatic VRR mode only sets VRR_ENABLED when a fullscreen
+    /// window activates it, often after swapchain creation. Refresh the
+    /// read-only properties periodically so status/overlay/benchmark follow
+    /// the active state without requiring a relaunch.
+    void refreshVrrState(FgState& state, bool debug) {
+        using namespace std::chrono;
+        const auto now = steady_clock::now();
+        if (state.vrrRefresh != steady_clock::time_point{} &&
+            now - state.vrrRefresh < seconds(2))
+            return;
+        state.vrrRefresh = now;
+        if (state.displayCard.empty() ||
+            state.displayConnectorId == 0 ||
+            state.displayCrtcId == 0)
+            return;
+        openfg_layer::DisplayInfo info;
+        info.card = state.displayCard;
+        info.connectorId = state.displayConnectorId;
+        info.crtcId = state.displayCrtcId;
+        info.vrrCapable = state.vrrCapable;
+        info.vrrEnabled = state.vrrEnabled;
+        if (!openfg_layer::refreshDisplayVrr(info))
+            return;
+        const bool changed = info.vrrCapable != state.vrrCapable ||
+            info.vrrEnabled != state.vrrEnabled;
+        state.vrrCapable = info.vrrCapable;
+        state.vrrEnabled = info.vrrEnabled;
+        if (changed && debug) {
+            logLine("%s display VRR: %s\n", TAG,
+                state.vrrEnabled ? "enabled"
+                : state.vrrCapable ? "capable, disabled" : "incapable");
+        }
+    }
+
     void maybeWriteStatus(
         FgState& state,
         const openfg::config::Config& config,
@@ -992,6 +1030,7 @@ namespace {
 
         const double elapsed =
             duration<double>(now - adaptive.statusLast).count();
+        refreshVrrState(state, config.debug);
         const double appFps = elapsed > 0.0
             ? static_cast<double>(adaptive.statusPresents) / elapsed
             : 0.0;
@@ -1528,6 +1567,9 @@ void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
             stored.displayConnector = display->connector;
             stored.vrrCapable = display->vrrCapable;
             stored.vrrEnabled = display->vrrEnabled;
+            stored.displayCard = display->card;
+            stored.displayConnectorId = display->connectorId;
+            stored.displayCrtcId = display->crtcId;
             if (activeConfig().debug) {
                 if (display->width && display->height) {
                     logLine("%s display: %s %ux%u @ %.2f Hz\n", TAG,
@@ -1993,6 +2035,9 @@ VkResult present(
     state->displayRefresh = swapInfo.displayRefresh;
     state->vrrCapable = swapInfo.vrrCapable;
     state->vrrEnabled = swapInfo.vrrEnabled;
+    state->displayCard = swapInfo.displayCard;
+    state->displayConnectorId = swapInfo.displayConnectorId;
+    state->displayCrtcId = swapInfo.displayCrtcId;
     const auto& config = activeConfig();
     syncBenchmark(swapInfo, config, live);
     if (!g_sessionLogged) {
@@ -2087,6 +2132,10 @@ VkResult present(
         state->displayRefresh = swapInfo.displayRefresh;
         state->vrrCapable = swapInfo.vrrCapable;
         state->vrrEnabled = swapInfo.vrrEnabled;
+        state->displayCard = swapInfo.displayCard;
+        state->displayConnectorId = swapInfo.displayConnectorId;
+        state->displayCrtcId = swapInfo.displayCrtcId;
+        state->vrrRefresh = {};
         state->adaptive.resetPending = false;
         state->appliedLive = true;
         state->appliedMultiplier = live.multiplier;

@@ -357,8 +357,10 @@ instead.
 
 This is observation only: OpenFG never writes DRM properties or changes VRR
 state (the compositor owns that), and it does not automatically change pacing.
-Properties are sampled with the display refresh at swapchain creation and
-silently fall back to unknown/disabled in sandboxes where DRM is inaccessible.
+The state is read at swapchain creation and refreshed read-only about every two
+seconds, so compositor Automatic VRR activation on fullscreen is picked up
+without relaunching. It silently falls back to unknown/disabled in sandboxes
+where DRM is inaccessible.
 
 This is an efficiency control, not an input-latency reduction. For lower
 latency, use the highest source rate that still leaves room for 2x (for

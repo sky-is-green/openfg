@@ -18,6 +18,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if __has_include(<drm/drm.h>) && __has_include(<drm/drm_mode.h>)
@@ -147,6 +148,20 @@ namespace {
         return std::nullopt;
     }
 
+    std::optional<std::pair<bool, bool>> readVrrState(int fd,
+        uint32_t connectorId, uint32_t crtcId) {
+        const auto capable = readObjectProperty(fd, connectorId,
+            DRM_MODE_OBJECT_CONNECTOR, "vrr_capable");
+        const auto enabled = readObjectProperty(fd, crtcId,
+            DRM_MODE_OBJECT_CRTC, "VRR_ENABLED");
+        if (!capable && !enabled)
+            return std::nullopt;
+        return std::pair<bool, bool>{
+            capable.value_or(0) != 0,
+            enabled.value_or(0) != 0
+        };
+    }
+
     std::optional<DisplayInfo> queryDrm(
         const std::string& pciAddress,
         uint32_t width,
@@ -239,17 +254,17 @@ namespace {
             if (!(refresh > 0.0))
                 continue;
 
-            const auto capable = readObjectProperty(fd, connectorId,
-                DRM_MODE_OBJECT_CONNECTOR, "vrr_capable");
-            const auto enabled = readObjectProperty(fd, encoder.crtc_id,
-                DRM_MODE_OBJECT_CRTC, "VRR_ENABLED");
+            const auto vrr = readVrrState(fd, connectorId, encoder.crtc_id);
             candidates.push_back({
                 refresh,
                 mode.hdisplay,
                 mode.vdisplay,
                 connector.connector,
-                capable.value_or(0) != 0,
-                enabled.value_or(0) != 0
+                vrr ? vrr->first : false,
+                vrr ? vrr->second : false,
+                connector.card,
+                connectorId,
+                encoder.crtc_id
             });
         }
 
@@ -278,6 +293,27 @@ namespace {
 
 #endif
 
+}
+
+bool refreshDisplayVrr(DisplayInfo& info) {
+#ifdef OPENFG_HAVE_DRM_UAPI
+    if (info.card.empty() || info.connectorId == 0)
+        return false;
+    const std::string path = "/dev/dri/" + info.card;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    const auto vrr = readVrrState(fd, info.connectorId, info.crtcId);
+    ::close(fd);
+    if (!vrr)
+        return false;
+    info.vrrCapable = vrr->first;
+    info.vrrEnabled = vrr->second;
+    return true;
+#else
+    (void)info;
+    return false;
+#endif
 }
 
 std::optional<DisplayInfo> queryDisplayRefresh(
