@@ -183,8 +183,13 @@ int main() {
         "graph-only overlay renders");
     expect(hasColor(graphImage, theme.graph),
         "graph pixels use theme graph color");
-    expect(countColor(graphImage, theme.graph) == 3,
-        "frametime graph is a spaced dotmap (3 single-cell dots at 2x)");
+    const size_t graphPixels = countColor(graphImage, theme.graph);
+    expect(graphPixels > 3 && graphPixels < 60,
+        "frametime graph keeps spaced dots joined by a thin line");
+    const auto flatGraph = renderOverlayFrame(info, options, 60, 60,
+        telemetry, theme, {10.0, 10.0});
+    expect(countColor(flatGraph, theme.graph) == 3,
+        "two flat dots are bridged by one thin line pixel at 2x");
     const auto emptyGraph = renderOverlayFrame(info, options, 60, 60,
         telemetry, theme, {});
     expect(emptyGraph.width > 0 && emptyGraph.height > 0,

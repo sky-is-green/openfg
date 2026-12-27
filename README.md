@@ -170,8 +170,8 @@ The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
   `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`,
   `gate`, `overhead` and `graph`. Without `graph` each selected item prints
   on its own line, so fewer items make a smaller bar. `graph` draws a recent
-  frame-time dotmap; `p99`, `low1` and `low01` show rolling telemetry with
-  the same definitions as benchmark mode.
+  frame-time dotmap with dots joined by a thin line; `p99`, `low1` and
+  `low01` show rolling telemetry with the same definitions as benchmark mode.
 - **Single-line compact bar**: join the selected text items on one line with
   `|` separators. The **Compact one-line preset** button sets single-line,
   compact detail/font, 2x size and a compact FPS/frametime/overhead/1% low/p99

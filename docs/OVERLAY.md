@@ -45,9 +45,9 @@ The `p99`, `low1` and `low01` values use the same rolling definitions as
 benchmark mode: a 1% or 0.1% low is the average of the slowest 1%/0.1% real
 frames converted to FPS, computed over the recent frame window. Before enough
 samples exist the items show `--`. `graph` has no text segment; it reserves a
-small area for a dotmap with one dot per time slot, auto-scaled between the
-shortest and longest frame in the visible window (flat timings sit on the
-baseline; longer frames climb upward).
+small area for a dotmap with one dot per time slot, joined by a thin line,
+auto-scaled between the shortest and longest frame in the visible window
+(flat timings sit on the baseline; longer frames climb upward).
 
 ## User-made themes
 

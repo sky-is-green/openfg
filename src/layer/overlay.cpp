@@ -625,6 +625,38 @@ OverlayImage renderOverlayFrame(const OverlayInfo& info,
             const uint32_t dotSize = std::max<uint32_t>(
                 1u, (scale + 1) / 2);
             const uint32_t dotOffset = (scale - dotSize) / 2;
+            auto drawLine = [&](uint32_t x0, uint32_t y0,
+                                uint32_t x1, uint32_t y1) {
+                int x = static_cast<int>(x0);
+                int y = static_cast<int>(y0);
+                const int endX = static_cast<int>(x1);
+                const int endY = static_cast<int>(y1);
+                const int dx = std::abs(endX - x);
+                const int dy = -std::abs(endY - y);
+                const int sx = x < endX ? 1 : -1;
+                const int sy = y < endY ? 1 : -1;
+                int error = dx + dy;
+                while (true) {
+                    if (x >= 0 && y >= 0)
+                        writePixel(image.rgba, image.width, image.height,
+                            static_cast<uint32_t>(x),
+                            static_cast<uint32_t>(y), theme.graph);
+                    if (x == endX && y == endY)
+                        break;
+                    const int doubled = error * 2;
+                    if (doubled >= dy) {
+                        error += dy;
+                        x += sx;
+                    }
+                    if (doubled <= dx) {
+                        error += dx;
+                        y += sy;
+                    }
+                }
+            };
+            bool havePrevious = false;
+            uint32_t previousX = 0;
+            uint32_t previousY = 0;
             for (size_t i = 0; i < sampleCount; i++) {
                 const double value = frameHistory[first + i];
                 const double norm = range > 0.001
@@ -637,12 +669,19 @@ OverlayImage renderOverlayFrame(const OverlayInfo& info,
                     dotOffset;
                 const uint32_t dotY = graphTop +
                     (rows - 1 - row) * scale + dotOffset;
+                const uint32_t centerX = dotX + dotSize / 2;
+                const uint32_t centerY = dotY + dotSize / 2;
+                if (havePrevious)
+                    drawLine(previousX, previousY, centerX, centerY);
                 for (uint32_t dy = 0; dy < dotSize; dy++) {
                     for (uint32_t dx = 0; dx < dotSize; dx++) {
                         writePixel(image.rgba, image.width, image.height,
                             dotX + dx, dotY + dy, theme.graph);
                     }
                 }
+                previousX = centerX;
+                previousY = centerY;
+                havePrevious = true;
             }
         }
     }
