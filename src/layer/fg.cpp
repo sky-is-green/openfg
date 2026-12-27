@@ -260,6 +260,10 @@ namespace {
                 next.overlayOptions.font = *control.overlayFont;
             if (control.overlayDetail)
                 next.overlayOptions.detail = *control.overlayDetail;
+            if (control.overlayTheme)
+                next.overlayOptions.theme = *control.overlayTheme;
+            if (control.overlaySingleLine)
+                next.overlayOptions.singleLine = *control.overlaySingleLine;
             if (control.overlayItems)
                 next.overlayOptions.items = *control.overlayItems;
         }
@@ -305,10 +309,11 @@ namespace {
         bool generating,
         double overheadMs,
         bool vrrCapable,
-        bool vrrEnabled
+        bool vrrEnabled,
+        bool graphicsQueue
     ) {
         openfg_layer::OverlayInfo info;
-        info.enabled = live.overlay;
+        info.enabled = live.overlay && graphicsQueue;
         info.paused = live.paused;
         info.generating = generating;
         info.performanceMode = config.performanceMode;
@@ -519,6 +524,9 @@ namespace {
         bool ready{};
         bool failed{};
         bool wasActive{};
+        bool queueGraphicsChecked{};
+        bool queueGraphics{true};
+        bool queueWarningLogged{};
         std::string error;
         openfg_layer::Overlay overlay;
         AdaptiveState adaptive;
@@ -556,6 +564,32 @@ namespace {
         std::string jsonPath;
     };
     BenchmarkControl g_benchmark;
+
+    bool queueSupportsGraphics(const LayerDeviceFns& fns, uint32_t family) {
+        if (!fns.getQueueFamilyProperties)
+            return false;
+        uint32_t count{};
+        fns.getQueueFamilyProperties(fns.physdev, &count, nullptr);
+        if (family >= count)
+            return false;
+        std::vector<VkQueueFamilyProperties> properties(count);
+        fns.getQueueFamilyProperties(fns.physdev, &count, properties.data());
+        return openfg_layer::queueFamilySupportsOverlay(
+            properties[family].queueFlags);
+    }
+
+    void configureOverlayQueue(FgState& state, const LayerDeviceFns& fns,
+        uint32_t queueFamily) {
+        if (state.queueGraphicsChecked)
+            return;
+        state.queueGraphicsChecked = true;
+        state.queueGraphics = queueSupportsGraphics(fns, queueFamily);
+        if (!state.queueGraphics && !state.queueWarningLogged) {
+            state.queueWarningLogged = true;
+            logLine("%s present queue family %u does not support graphics; "
+                "overlay disabled on this swapchain\n", TAG, queueFamily);
+        }
+    }
 
     void closeFd(int fd) {
         if (fd >= 0)
@@ -1762,6 +1796,8 @@ VkResult presentOverlayOnly(
     const uint32_t appImage = presentInfo->pImageIndices[0];
     if (appImage >= swapInfo.images.size())
         return presentNext(fns, queue, presentInfo, nextPresent);
+    if (!state.queueGraphics)
+        return presentNext(fns, queue, presentInfo, nextPresent);
 
     // The overlay-only path does not start the generator, so wait for any
     // prior copy/overlay submission before touching the mapped text buffer or
@@ -1774,7 +1810,7 @@ VkResult presentOverlayOnly(
     state.overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
         swapInfo.images,
         overlayInfo(config, live, state.adaptive.generating, 0.0,
-            state.vrrCapable, state.vrrEnabled),
+            state.vrrCapable, state.vrrEnabled, state.queueGraphics),
         live.overlayOptions);
     if (!state.overlay.visible() || !fns.resetCommandBuffer)
         return presentNext(fns, queue, presentInfo, nextPresent);
@@ -2038,6 +2074,7 @@ VkResult present(
     state->displayCard = swapInfo.displayCard;
     state->displayConnectorId = swapInfo.displayConnectorId;
     state->displayCrtcId = swapInfo.displayCrtcId;
+    configureOverlayQueue(*state, fns, queueFamily);
     const auto& config = activeConfig();
     syncBenchmark(swapInfo, config, live);
     if (!g_sessionLogged) {
@@ -2107,7 +2144,8 @@ VkResult present(
         state->overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
             swapInfo.images,
             overlayInfo(config, live, false, 0.0,
-                state->vrrCapable, state->vrrEnabled),
+                state->vrrCapable, state->vrrEnabled,
+                state->queueGraphics),
             live.overlayOptions);
         uint64_t appPresentId{};
         const VkResult result = presentNext(
@@ -2136,6 +2174,7 @@ VkResult present(
         state->displayConnectorId = swapInfo.displayConnectorId;
         state->displayCrtcId = swapInfo.displayCrtcId;
         state->vrrRefresh = {};
+        configureOverlayQueue(*state, fns, queueFamily);
         state->adaptive.resetPending = false;
         state->appliedLive = true;
         state->appliedMultiplier = live.multiplier;
@@ -2257,7 +2296,7 @@ VkResult present(
         swapInfo.images,
         overlayInfo(config, live, state->adaptive.generating,
             state->adaptive.overheadMs, state->vrrCapable,
-            state->vrrEnabled),
+            state->vrrEnabled, state->queueGraphics),
         live.overlayOptions);
 
     const uint32_t layer = state->iteration % 2;

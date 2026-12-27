@@ -167,15 +167,28 @@ The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
 - **Font**: built-in `pixel` (5×7) or `compact` (3×5 uppercase) bitmap fonts.
 - **Detail**: `compact`, `normal` or `detailed` wording for every item.
 - **Items**: pick any number of lines from `fps` (summary), `real_fps`,
-  `gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate` and `overhead`.
-  Each selected item prints on its own line, so fewer items make a smaller
-  bar.
+  `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`,
+  `gate`, `overhead` and `graph`. Without `graph` each selected item prints
+  on its own line, so fewer items make a smaller bar. `graph` draws a recent
+  frame-time sparkline; `p99`, `low1` and `low01` show rolling telemetry with
+  the same definitions as benchmark mode.
+- **Single-line compact bar**: join the selected text items on one line with
+  `|` separators. The **Compact one-line preset** button sets single-line,
+  compact detail/font, 2x size and a compact FPS/frametime/overhead/1% low/p99
+  selection in one click.
+- **Themes**: OpenFG ships only a neutral default palette; add your own
+  `~/.config/openfg/themes/<name>.toml` with `background`, `text` and `graph`
+  colors and pick it in the **Theme** list. See
+  [docs/OVERLAY.md](docs/OVERLAY.md) for the file format and folder shortcut.
 
-**Apply layout to active game** writes the settings to the live control file,
-so position, opacity, size, font, detail, items and the overlay toggle update
-without restarting the game. **Save** persists them under `[overlay]` in
-`conf.toml` for future launches; new profiles copy the base layout, while
-existing profiles keep their own `[overlay]` settings.
+**Apply layout to active game** writes the settings (including theme and
+single-line layout) to the live control file, so position, opacity, size,
+font, detail, theme, items and the overlay toggle update without restarting
+the game. **Save** persists them under `[overlay]` in `conf.toml` for future
+launches; new profiles copy the base layout, while existing profiles keep
+their own `[overlay]` settings. If the application's present queue family has
+no graphics support, the overlay is skipped safely instead of attempting an
+unsupported render pass.
 
 ![OpenFG overlay customization](docs/assets/openfg-overlay.png)
 
@@ -239,7 +252,8 @@ or the process is not saved/video-matched; `false` detaches it even when a
 config or profile would auto-start; omitting the key falls back to the config.
 Detach resets the generator and clears the status file. Overlay layout
 overrides (`overlay_position`, `overlay_margin`, `overlay_opacity`,
-`overlay_size`, `overlay_font`, `overlay_detail`, `overlay_items`) use the same
+`overlay_size`, `overlay_font`, `overlay_detail`, `overlay_theme`,
+`overlay_single_line`, `overlay_items`) use the same
 file; `openfg-cli control show` prints them and **Reset live** in the OSD
 clears them back to the saved config layout. `benchmark = true|false` starts
 or stops the structured benchmark recorder; see
@@ -525,7 +539,9 @@ config, not a partial override, so copy the settings you want it to use.
 | `[overlay] size` | `0` | Bitmap scale `1`–`4`; `0` = automatic from frame height. |
 | `[overlay] font` | `"pixel"` | Built-in bitmap font: `pixel` (5×7) or `compact` (3×5 uppercase). |
 | `[overlay] detail` | `"normal"` | Item wording: `compact`, `normal` or `detailed`. |
-| `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate`, `overhead`. |
+| `[overlay] theme` | `"default"` | Neutral default palette, a user theme id from the themes folder, or a theme file path. See [docs/OVERLAY.md](docs/OVERLAY.md). |
+| `[overlay] single_line` | `false` | Join selected text items on one line with `|` separators. |
+| `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`. |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold` or `off`. |
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
@@ -682,15 +698,19 @@ Near term (layer and control panel):
       stable idle/restart rendering.
 - [x] Single-instance control panel with OSD child/command routing and clean
       OSD close/reopen lifecycle.
-- [ ] Overlay hardening: graphics-queue check/fallback, Vulkan validation pass
-      and automated layout/rendering tests.
+- [x] Overlay hardening: graphics-queue fallback and automated layout,
+      theme parsing and rendering tests.
+- [ ] Vulkan validation-layer smoke pass (layer not installed in the current
+      environment).
 - [ ] CLI runtime parity: attach/detach and overlay layout commands in
       `openfg-cli control`.
 - [ ] Saved-game/profile polish: migrate legacy include-list entries (or
       offer automatic profile creation) and expose overlay layout in the
       profile editor.
-- [ ] Overlay extras: custom TTF fonts, item ordering/per-item detail,
-      frametime graph, 1% low and optional GPU/CPU metrics.
+- [x] Overlay extras: single-line compact bar/preset, user-made theme files,
+      frametime graph and p99/1%/0.1% low telemetry items.
+- [ ] More overlay extras: custom TTF fonts, item ordering/per-item detail
+      and optional GPU/CPU metrics.
 - [x] Benchmark/telemetry mode: live p50/p95/p99, 1%/0.1% lows, jitter,
       overhead, per-mode buckets, CSV/JSON export and partial checkpoints.
 - [x] Fractional adaptive pacing: auto display-refresh fill target, clamped
@@ -1017,6 +1037,7 @@ Flatpak packages are not published yet.
 | [docs/TESTING.md](docs/TESTING.md) | Install checks, test matrix, reporting checklist |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build/test workflow, licensing rules and pull-request checklist |
 | [docs/VIDEO.md](docs/VIDEO.md) | mpv setup, scene-cut guard, video limitations |
+| [docs/OVERLAY.md](docs/OVERLAY.md) | Overlay layout, items, single-line preset and user-made themes |
 | [docs/REPORTING.md](docs/REPORTING.md) | Layer-log metrics and `openfg-report` |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Live benchmark/telemetry mode, CSV/JSON fields and methodology |
 | [docs/MODEL-CONTRACT.md](docs/MODEL-CONTRACT.md) | Neural model package and fixed test-vector contract |

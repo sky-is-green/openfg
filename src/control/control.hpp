@@ -33,6 +33,8 @@ struct State {
     std::optional<unsigned> overlaySize;
     std::optional<std::string> overlayFont;
     std::optional<std::string> overlayDetail;
+    std::optional<std::string> overlayTheme;
+    std::optional<bool> overlaySingleLine;
     std::optional<std::vector<std::string>> overlayItems;
 
     bool empty() const;

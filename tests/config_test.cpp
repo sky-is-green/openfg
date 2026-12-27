@@ -48,6 +48,8 @@ opacity = 75
 size = 2
 font = "compact"
 detail = "detailed"
+theme = "custom"
+single_line = true
 items = ["fps", "frametime", "overhead"]
 
 [video]
@@ -107,9 +109,20 @@ int main() {
         "overlay font parsed");
     expect(parsed.config.overlayOptions.detail == "detailed",
         "overlay detail parsed");
+    expect(parsed.config.overlayOptions.theme == "custom" &&
+        parsed.config.overlayOptions.singleLine,
+        "overlay theme and single-line parsed");
     expect(parsed.config.overlayOptions.items.size() == 3 &&
         parsed.config.overlayOptions.items[1] == "frametime",
         "overlay items parsed");
+    const auto newItems = parse(
+        "[overlay]\ntheme = \"mine\"\nsingle_line = true\n"
+        "items = [\"p99\", \"low1\", \"low01\", \"graph\"]\n",
+        "new-overlay-items.toml");
+    expect(newItems.error.empty() &&
+        newItems.config.overlayOptions.items.size() == 4 &&
+        newItems.config.overlayOptions.items[3] == "graph",
+        "telemetry and graph overlay items parse");
 
     std::string ffxConfig{CONFIG};
     const auto ffxPosition = ffxConfig.find("generator = \"blend\"");
@@ -213,6 +226,8 @@ int main() {
     expect(roundTrip.config.overlayOptions.position == "top-right" &&
         roundTrip.config.overlayOptions.opacity == 75 &&
         roundTrip.config.overlayOptions.font == "compact" &&
+        roundTrip.config.overlayOptions.theme == "custom" &&
+        roundTrip.config.overlayOptions.singleLine &&
         roundTrip.config.overlayOptions.items.size() == 3,
         "round-trip keeps overlay customization");
 

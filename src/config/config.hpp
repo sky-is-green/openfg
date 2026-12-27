@@ -23,8 +23,13 @@ struct OverlayOptions {
     std::string font{"pixel"};
     /// "compact", "normal" or "detailed".
     std::string detail{"normal"};
-    /// One line each, in this order: fps, real_fps, gen_fps, frametime,
-    /// mode, state, fill, gate, overhead.
+    /// User theme id in the themes directory, explicit path, or "default".
+    std::string theme{"default"};
+    /// Join selected text items into one compact line.
+    bool singleLine{false};
+    /// One line each (or pipe-separated in single-line mode), in this order:
+    /// fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
+    /// fill, gate, overhead, graph.
     std::vector<std::string> items{"fps", "mode", "state"};
 
     bool operator==(const OverlayOptions&) const = default;

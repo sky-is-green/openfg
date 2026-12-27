@@ -5,12 +5,14 @@
 #pragma once
 
 #include "config/config.hpp"
+#include "config/theme.hpp"
 #include "layer.hpp"
 
 #include <vulkan/vulkan.h>
 
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -45,6 +47,48 @@ struct OverlayInfo {
     std::string pacing{"adaptive"};
 };
 
+/// Rolling frame-time metrics shown by the telemetry overlay items.
+struct OverlayTelemetry {
+    uint64_t samples{};
+    double p50Ms{};
+    double p95Ms{};
+    double p99Ms{};
+    double low1Fps{};
+    double low01Fps{};
+    double jitterMs{};
+};
+
+/// Telemetry-colored RGBA8 overlay pixels (row-major, top-left origin).
+struct OverlayImage {
+    uint32_t width{};
+    uint32_t height{};
+    std::vector<uint8_t> rgba;
+};
+
+/// Compute p50/p95/p99, 1%/0.1% lows and jitter from real frame intervals in
+/// milliseconds, using the same definitions as benchmark mode.
+OverlayTelemetry computeOverlayTelemetry(
+    const std::vector<double>& frameIntervalsMs);
+
+/// Format the selected items into overlay text. `graph` items add no text.
+/// In single-line mode text items are joined with " | ".
+std::string formatOverlayText(const OverlayInfo& info,
+    const openfg::config::OverlayOptions& options, uint32_t real,
+    uint32_t generated, const OverlayTelemetry& telemetry);
+
+/// Render the full overlay panel into RGBA pixels with the selected palette,
+/// optional single-line layout and optional frametime graph (last entries of
+/// `frameHistory` are the newest).
+OverlayImage renderOverlayFrame(const OverlayInfo& info,
+    const openfg::config::OverlayOptions& options, uint32_t real,
+    uint32_t generated, const OverlayTelemetry& telemetry,
+    const openfg::config::OverlayTheme& theme,
+    const std::vector<double>& frameHistory = {}, uint32_t scale = 0);
+
+/// Overlay rendering uses a graphics render pass; return false for a
+/// present-only queue family so the layer falls back to no overlay.
+bool queueFamilySupportsOverlay(VkQueueFlags flags);
+
 class Overlay {
 public:
     /// Counts one present (real frame) and the frames generated before it.
@@ -58,7 +102,7 @@ public:
 
     [[nodiscard]] bool visible() const {
         return m_enabled && m_graphicsReady &&
-            m_text.width > 0 && m_text.height > 0;
+            m_image.width > 0 && m_image.height > 0;
     }
 
     /// Draw the overlay into `image` (currently COLOR_ATTACHMENT_OPTIMAL).
@@ -82,7 +126,7 @@ private:
     VkDeviceSize m_size{};
     void* m_pixels{};
     VkBufferView m_bufferView{};
-    OverlayText m_text;
+    OverlayImage m_image;
 
     // Vulkan graphics resources for alpha-blended drawing into the swapchain.
     bool m_graphicsReady{};
@@ -119,11 +163,19 @@ private:
     openfg::config::OverlayOptions m_lastOptions;
     VkExtent2D m_lastExtent{};
 
+    openfg::config::OverlayTheme m_theme;
+    std::string m_themeId;
+    bool m_themeLoaded{false};
+
     std::chrono::steady_clock::time_point m_rateSince{};
     uint64_t m_windowReal{0};
     uint64_t m_windowGenerated{0};
     uint32_t m_lastReal{0};
     uint32_t m_lastGenerated{0};
+
+    std::chrono::steady_clock::time_point m_lastFrameSample{};
+    std::deque<double> m_frameHistory;
+    OverlayTelemetry m_telemetry;
 };
 
 } // namespace openfg_layer

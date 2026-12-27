@@ -471,6 +471,8 @@ class OsdWindow(QtWidgets.QWidget):
                 "overlay_size": None,
                 "overlay_font": None,
                 "overlay_detail": None,
+                "overlay_theme": None,
+                "overlay_single_line": None,
                 "overlay_items": None,
             })
         else:

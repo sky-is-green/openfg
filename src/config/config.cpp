@@ -543,13 +543,18 @@ bool validate(const Config& config, std::string& error) {
         error = "overlay.detail must be compact, normal or detailed";
         return false;
     }
+    if (overlay.theme.size() > 256 ||
+        overlay.theme.find_first_of("\r\n") != std::string::npos) {
+        error = "overlay.theme must be a single-line name or path";
+        return false;
+    }
     if (overlay.items.empty()) {
         error = "overlay.items must contain at least one item";
         return false;
     }
     static const std::set<std::string> overlayItems{
-        "fps", "real_fps", "gen_fps", "frametime", "mode", "state",
-        "fill", "gate", "overhead"
+        "fps", "real_fps", "gen_fps", "frametime", "p99", "low1",
+        "low01", "mode", "state", "fill", "gate", "overhead", "graph"
     };
     for (const auto& item : overlay.items) {
         if (!overlayItems.count(item)) {
@@ -678,6 +683,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "openfg.benchmark_path", "openfg.debug",
             "overlay.position", "overlay.margin", "overlay.opacity",
             "overlay.size", "overlay.font", "overlay.detail",
+            "overlay.theme", "overlay.single_line",
             "overlay.items",
             "processes.include", "processes.exclude",
             "video.processes", "video.multiplier", "video.target_fps",
@@ -724,6 +730,10 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
                 config.overlayOptions.font, error) ||
             !getString(values, "overlay", "detail",
                 config.overlayOptions.detail, error) ||
+            !getString(values, "overlay", "theme",
+                config.overlayOptions.theme, error) ||
+            !getBool(values, "overlay", "single_line",
+                config.overlayOptions.singleLine, error) ||
             !getStringArray(values, "overlay", "items",
                 config.overlayOptions.items, error) ||
             !getStringArray(values, "video", "processes", config.video.processes, error) ||
@@ -1226,8 +1236,17 @@ font = "pixel"
 # How much each item prints: "compact", "normal" or "detailed".
 detail = "normal"
 
-# One line per selected item, in this order. Anything omitted is hidden.
-# Items: fps, real_fps, gen_fps, frametime, mode, state, fill, gate, overhead.
+# User-made theme id or path. "default" is the neutral black/white palette.
+# Theme files are TOML-like; see docs/OVERLAY.md and ~/.config/openfg/themes/.
+theme = "default"
+
+# Join the selected text items on one line ("a | b | c") instead of one line
+# per item.
+single_line = false
+
+# One line per selected item (or pipe-separated with single_line), in order.
+# Items: fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
+#        fill, gate, overhead, graph.
 items = ["fps", "mode", "state"]
 
 [video]
@@ -1308,6 +1327,9 @@ std::string toToml(const Config& config) {
     result += "size = " + std::to_string(config.overlayOptions.size) + "\n";
     result += "font = " + quote(config.overlayOptions.font) + "\n";
     result += "detail = " + quote(config.overlayOptions.detail) + "\n";
+    result += "theme = " + quote(config.overlayOptions.theme) + "\n";
+    result += std::string("single_line = ") +
+        (config.overlayOptions.singleLine ? "true" : "false") + "\n";
     result += "items = " + list(config.overlayOptions.items) + "\n\n";
     result += "[video]\n";
     result += "processes = " + list(config.video.processes) + "\n";

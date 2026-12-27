@@ -71,7 +71,8 @@ add_custom_command(OUTPUT "${EMBED_CPP}"
   COMMENT "Embedding openfg shaders")
 
 add_library(openfg-config STATIC
-  "src/config/config.cpp")
+  "src/config/config.cpp"
+  "src/config/theme.cpp")
 target_include_directories(openfg-config PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_target_properties(openfg-config PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -166,6 +167,16 @@ add_test(NAME benchmark COMMAND openfg-benchmark-test)
 add_executable(openfg-pacing-test "tests/pacing_test.cpp")
 target_link_libraries(openfg-pacing-test PRIVATE openfg-pacing)
 add_test(NAME pacing COMMAND openfg-pacing-test)
+
+add_executable(openfg-overlay-test
+  "tests/overlay_test.cpp"
+  "src/layer/overlay.cpp")
+target_include_directories(openfg-overlay-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
+  "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty")
+target_link_libraries(openfg-overlay-test PRIVATE openfg openfg-config vkutil)
+add_test(NAME overlay COMMAND openfg-overlay-test)
 
 add_executable(openfg-gpu-probe
   "tools/gpu-probe/main.cpp")

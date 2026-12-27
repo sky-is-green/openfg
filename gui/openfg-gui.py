@@ -25,9 +25,12 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import openfg_games
 from openfg_shared import (
     gui_socket_path,
+    list_overlay_themes,
+    parse_theme_file,
     read_status,
     send_gui_command,
     status_is_stale,
+    themes_dir,
     toggle_osd,
     update_control,
 )
@@ -41,11 +44,15 @@ OVERLAY_ITEMS = (
     ("real_fps", "Real FPS", "Application/real frame rate"),
     ("gen_fps", "Generated FPS", "Inserted/interpolated frame rate"),
     ("frametime", "Frame time", "Real frame interval in milliseconds"),
+    ("p99", "p99 frame time", "Rolling 99th-percentile real frame time"),
+    ("low1", "1% low", "Rolling 1% low FPS"),
+    ("low01", "0.1% low", "Rolling 0.1% low FPS"),
     ("mode", "Mode", "Multiplier, generator, quality, pacing and video-safe"),
     ("state", "State", "Generating, running/idle or paused"),
     ("fill", "Fill target", "Fill target FPS (or off)"),
     ("gate", "Activation gate", "Start-below and max-presented gate values"),
     ("overhead", "Layer overhead", "Layer present-path overhead in ms"),
+    ("graph", "Frametime graph", "Recent frame-time sparkline below the text"),
 )
 
 OVERLAY_POSITIONS = (
@@ -372,6 +379,8 @@ def load_config(path: Path | None = None) -> dict:
         "overlay_size": 0,
         "overlay_font": "pixel",
         "overlay_detail": "normal",
+        "overlay_theme": "default",
+        "overlay_single_line": False,
         "overlay_items": ["fps", "mode", "state"],
         "extra_swapchain_images": "auto",
         "target_fps": 0,
@@ -434,6 +443,10 @@ def load_config(path: Path | None = None) -> dict:
             config["overlay_font"] = str(overlay["font"])
         if "detail" in overlay:
             config["overlay_detail"] = str(overlay["detail"])
+        if "theme" in overlay:
+            config["overlay_theme"] = str(overlay["theme"])
+        config["overlay_single_line"] = bool(
+            overlay.get("single_line", config["overlay_single_line"]))
         for key in ("margin", "opacity", "size"):
             try:
                 config["overlay_" + key] = int(overlay.get(
@@ -509,6 +522,8 @@ opacity = {config['overlay_opacity']}
 size = {config['overlay_size']}
 font = {quote(config['overlay_font'])}
 detail = {quote(config['overlay_detail'])}
+theme = {quote(config.get('overlay_theme', 'default'))}
+single_line = {'true' if config.get('overlay_single_line', False) else 'false'}
 items = {array(config['overlay_items'])}
 
 [video]
@@ -664,7 +679,7 @@ class ProfileDialog(QtWidgets.QDialog):
             for key in (
                 "overlay_position", "overlay_margin", "overlay_opacity",
                 "overlay_size", "overlay_font", "overlay_detail",
-                "overlay_items")
+                "overlay_theme", "overlay_single_line", "overlay_items")
         }
         self.deleted = False
 
@@ -1355,11 +1370,42 @@ class MainWindow(QtWidgets.QMainWindow):
         self.overlay_detail.setToolTip(
             "How much text each selected item prints.")
         overlay_form.addRow("Detail:", self.overlay_detail)
+
+        theme_row = QtWidgets.QHBoxLayout()
+        theme_row.setSpacing(6)
+        self.overlay_theme = QtWidgets.QComboBox()
+        self.overlay_theme.setToolTip(
+            "User-made color theme from the OpenFG themes folder, or the "
+            "neutral default palette. Theme files are simple TOML files; "
+            "see docs/OVERLAY.md for the format.")
+        theme_row.addWidget(self.overlay_theme, 1)
+        refresh_themes = QtWidgets.QPushButton("Refresh")
+        refresh_themes.setToolTip("Rescan the user themes folder")
+        refresh_themes.clicked.connect(self.refresh_overlay_themes)
+        themes_button = QtWidgets.QPushButton("Folder…")
+        themes_button.setToolTip(
+            "Open the user themes folder. Drop a .toml theme file there and "
+            "press Refresh.")
+        themes_button.clicked.connect(self.open_themes_folder)
+        theme_row.addWidget(refresh_themes)
+        theme_row.addWidget(themes_button)
+        overlay_form.addRow("Theme:", theme_row)
+        self.populate_overlay_themes(self.config.get("overlay_theme", "default"))
+
+        self.overlay_single_line = QtWidgets.QCheckBox(
+            "Single-line compact bar")
+        self.overlay_single_line.setChecked(
+            bool(self.config.get("overlay_single_line", False)))
+        self.overlay_single_line.setToolTip(
+            "Join the selected text items on one line with | separators "
+            "instead of one line per item.")
+        overlay_form.addRow("", self.overlay_single_line)
         overlay_layout.addLayout(overlay_form)
 
         overlay_layout.addWidget(hint(
-            "Pick the items to display (one line per item, in the order "
-            "below). Rivatuner-style: fewer items make a smaller bar."))
+            "Pick items in the order below. Text items stack one per line or "
+            "join on one line; graph draws a frametime sparkline. Fewer "
+            "items make a smaller bar."))
         items_grid = QtWidgets.QGridLayout()
         items_grid.setHorizontalSpacing(14)
         items_grid.setVerticalSpacing(4)
@@ -1384,18 +1430,27 @@ class MainWindow(QtWidgets.QMainWindow):
             "them in conf.toml for future launches.")
         self.apply_overlay_button.clicked.connect(self.apply_overlay_live)
         overlay_actions.addWidget(self.apply_overlay_button)
+        self.overlay_compact_button = QtWidgets.QPushButton(
+            "Compact one-line preset")
+        self.overlay_compact_button.setToolTip(
+            "Set single-line layout, compact detail, compact font, 2x size "
+            "and FPS/frametime/overhead/1% low/p99 items.")
+        self.overlay_compact_button.clicked.connect(
+            self.apply_overlay_compact_preset)
+        overlay_actions.addWidget(self.overlay_compact_button)
         overlay_actions.addStretch(1)
         overlay_layout.addLayout(overlay_actions)
         root.addWidget(overlay_group)
 
         for combo in (self.overlay_position, self.overlay_font,
-                      self.overlay_detail):
+                      self.overlay_detail, self.overlay_theme):
             combo.currentIndexChanged.connect(self._update_overlay_preview)
         self.overlay_size.currentIndexChanged.connect(
             self._update_overlay_preview)
         self.overlay_margin.valueChanged.connect(self._update_overlay_preview)
         self.overlay_opacity.valueChanged.connect(
             self._update_overlay_preview)
+        self.overlay_single_line.toggled.connect(self._update_overlay_preview)
         for check in self.overlay_item_checks.values():
             check.toggled.connect(self._update_overlay_preview)
         self._update_overlay_preview()
@@ -2486,6 +2541,8 @@ class MainWindow(QtWidgets.QMainWindow):
             "overlay_size": int(self.overlay_size.currentData()),
             "overlay_font": self.overlay_font.currentData(),
             "overlay_detail": self.overlay_detail.currentData(),
+            "overlay_theme": self.overlay_theme.currentData() or "default",
+            "overlay_single_line": self.overlay_single_line.isChecked(),
             "overlay_items": [
                 item_id for item_id, _label, _tip in OVERLAY_ITEMS
                 if self.overlay_item_checks[item_id].isChecked()
@@ -2541,6 +2598,84 @@ class MainWindow(QtWidgets.QMainWindow):
             return False
         return True
 
+    def populate_overlay_themes(self, selected="default") -> None:
+        if not hasattr(self, "overlay_theme"):
+            return
+        self.overlay_theme.blockSignals(True)
+        self.overlay_theme.clear()
+        self.overlay_theme.addItem("Default (neutral)", "default")
+        seen = {"default"}
+        for theme_id, label in list_overlay_themes():
+            text = label if label == theme_id else f"{label} ({theme_id})"
+            self.overlay_theme.addItem(text, theme_id)
+            seen.add(theme_id)
+        selected = str(selected or "default")
+        if selected not in seen:
+            self.overlay_theme.addItem(f"{selected} (not found)", selected)
+            seen.add(selected)
+        index = self.overlay_theme.findData(selected)
+        self.overlay_theme.setCurrentIndex(index if index >= 0 else 0)
+        self.overlay_theme.blockSignals(False)
+
+    def refresh_overlay_themes(self) -> None:
+        selected = self.overlay_theme.currentData() or "default"
+        self.populate_overlay_themes(selected)
+        self._update_overlay_preview()
+
+    def open_themes_folder(self) -> None:
+        directory = themes_dir()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self._set_status(f"Cannot create {directory}: {error}", True)
+            return
+        QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(str(directory)))
+
+    def apply_overlay_compact_preset(self) -> None:
+        self.overlay_single_line.setChecked(True)
+        _set_combo_data(self.overlay_detail, "compact")
+        _set_combo_data(self.overlay_font, "compact")
+        _set_combo_data(self.overlay_size, 2)
+        compact_items = {"fps", "frametime", "overhead", "low1", "p99"}
+        for item_id, check in self.overlay_item_checks.items():
+            check.setChecked(item_id in compact_items)
+        self._update_overlay_preview()
+        self._set_status(
+            "Compact one-line preset applied to the preview. Use Apply "
+            "layout to active game and/or Save to keep it.")
+
+    def _theme_preview_style(self) -> str:
+        background = "#0e1217"
+        text = "#e6e8eb"
+        theme_id = (self.overlay_theme.currentData()
+                    if hasattr(self, "overlay_theme") else "default")
+        if theme_id and theme_id != "default":
+            path = Path(theme_id) if (
+                "/" in theme_id or theme_id.endswith(".toml")
+            ) else themes_dir() / f"{theme_id}.toml"
+            parsed = parse_theme_file(path)
+
+            def css_color(value, fallback):
+                if not isinstance(value, str):
+                    return fallback
+                value = value.strip()
+                if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+                    return value
+                if re.fullmatch(r"#[0-9a-fA-F]{8}", value):
+                    r = int(value[1:3], 16)
+                    g = int(value[3:5], 16)
+                    b = int(value[5:7], 16)
+                    a = int(value[7:9], 16) / 255.0
+                    return f"rgba({r}, {g}, {b}, {a:.3f})"
+                return fallback
+
+            background = css_color(parsed.get("background"), background)
+            text = css_color(parsed.get("text"), text)
+        return (
+            f"background:{background}; color:{text}; padding:7px 9px; "
+            "border:1px solid #2b333d; border-radius:6px;")
+
     def _update_overlay_preview(self) -> None:
         if not hasattr(self, "overlay_preview"):
             return
@@ -2552,13 +2687,18 @@ class MainWindow(QtWidgets.QMainWindow):
         size = self.overlay_size.currentText()
         font = self.overlay_font.currentText()
         detail = self.overlay_detail.currentText()
+        theme_text = self.overlay_theme.currentText()
+        layout = ("single-line compact"
+                  if self.overlay_single_line.isChecked() else "stacked")
         if not selected:
             text = "No overlay items selected; choose at least one."
         else:
             text = (
                 f"{self.overlay_position.currentText()} · {size} · "
-                f"opacity {opacity}% · {font} · detail {detail.lower()}\n"
-                f"Lines ({len(selected)}): {', '.join(selected)}")
+                f"opacity {opacity}% · {font} · detail {detail.lower()} · "
+                f"{layout} · theme {theme_text}\n"
+                f"Items ({len(selected)}): {', '.join(selected)}")
+        self.overlay_preview.setStyleSheet(self._theme_preview_style())
         self.overlay_preview.setText(text)
 
     def apply_overlay_live(self) -> None:
@@ -2588,6 +2728,8 @@ class MainWindow(QtWidgets.QMainWindow):
             "overlay_size": int(self.overlay_size.currentData()),
             "overlay_font": self.overlay_font.currentData(),
             "overlay_detail": self.overlay_detail.currentData(),
+            "overlay_theme": self.overlay_theme.currentData() or "default",
+            "overlay_single_line": self.overlay_single_line.isChecked(),
             "overlay_items": items,
         }
         if not update_control(pid, updates):
@@ -2899,6 +3041,9 @@ If display detection fails, add OPENFG_REFRESH=165.
             0, self.overlay_font.findData(self.config["overlay_font"])))
         self.overlay_detail.setCurrentIndex(max(
             0, self.overlay_detail.findData(self.config["overlay_detail"])))
+        self.populate_overlay_themes(self.config["overlay_theme"])
+        self.overlay_single_line.setChecked(
+            bool(self.config["overlay_single_line"]))
         selected_items = set(self.config["overlay_items"])
         for item_id, check in self.overlay_item_checks.items():
             check.setChecked(item_id in selected_items)

@@ -131,7 +131,15 @@ between them:
    update live. **Reset live** in the OSD should return the layout to the
    saved config values. Save the config and relaunch the game to confirm the
    saved `[overlay]` layout persists; verify at least one item is required
-   and invalid values are rejected by `openfg-cli validate`.
+   and invalid values are rejected by `openfg-cli validate`. Exercise the
+   **Compact one-line preset** (single-line pipe-separated text), add
+   `p99`/`low1`/`low01` and `graph` items (values should populate after a
+   few seconds and the sparkline should draw), and create a user theme in
+   `$XDG_CONFIG_HOME/openfg/themes/` (see `docs/OVERLAY.md`), press
+   **Refresh**, select it, and verify background/text/graph colors apply
+   live in both stacked and single-line modes. Confirm an invalid/missing
+   theme falls back to the default palette with a log message and that a
+   present-only queue still presents without the overlay.
 10. **Global hotkeys** — run `openfg-tray`, approve the desktop shortcut dialog
     on first registration (KDE/GNOME Wayland via the GlobalShortcuts portal),
     then test `Meta+Shift+O` (overlay), `Meta+Shift+G` (pause/resume) and

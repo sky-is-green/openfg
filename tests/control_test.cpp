@@ -33,7 +33,8 @@ int main() {
                  "overlay_position = top-right\noverlay_margin = 12\n"
                  "overlay_opacity = 70\noverlay_size = 2\n"
                  "overlay_font = compact\noverlay_detail = detailed\n"
-                 "overlay_items = fps,frametime,overhead\n"
+                 "overlay_theme = mine\noverlay_single_line = true\n"
+                 "overlay_items = fps,p99,low1,low01,graph\n"
                  "unknown_key = 7\n",
                  state, error),
         "control sample parses");
@@ -56,8 +57,12 @@ int main() {
     expect(state.overlayFont && *state.overlayFont == "compact" &&
         state.overlayDetail && *state.overlayDetail == "detailed",
         "overlay font and detail parsed");
-    expect(state.overlayItems && state.overlayItems->size() == 3 &&
-        state.overlayItems->at(1) == "frametime",
+    expect(state.overlayTheme && *state.overlayTheme == "mine" &&
+        state.overlaySingleLine && *state.overlaySingleLine,
+        "overlay theme and single-line parsed");
+    expect(state.overlayItems && state.overlayItems->size() == 5 &&
+        state.overlayItems->at(1) == "p99" &&
+        state.overlayItems->at(4) == "graph",
         "overlay items parsed");
 
     const std::string text = serialize(state);
@@ -78,6 +83,8 @@ int main() {
         roundTrip.overlaySize == state.overlaySize &&
         roundTrip.overlayFont == state.overlayFont &&
         roundTrip.overlayDetail == state.overlayDetail &&
+        roundTrip.overlayTheme == state.overlayTheme &&
+        roundTrip.overlaySingleLine == state.overlaySingleLine &&
         roundTrip.overlayItems == state.overlayItems,
         "round trip keeps every override");
 
@@ -93,6 +100,8 @@ int main() {
         "invalid overlay position rejected");
     expect(!parse("overlay_items = fps,unknown\n", state, error),
         "invalid overlay item rejected");
+    expect(!parse("overlay_theme = \n", state, error),
+        "empty overlay theme rejected");
 
     const auto directory = std::filesystem::temp_directory_path() /
         ("openfg-control-test-" + std::to_string(::getpid()));

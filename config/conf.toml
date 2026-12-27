@@ -85,6 +85,12 @@ opacity = 90
 size = 0
 font = "pixel"
 detail = "normal"
+# User-made theme id or path (see docs/OVERLAY.md); "default" is neutral.
+theme = "default"
+# Join selected text items on one line ("a | b | c") instead of stacked lines.
+single_line = false
+# Items: fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
+#        fill, gate, overhead, graph.
 items = ["fps", "mode", "state"]
 
 [video]
