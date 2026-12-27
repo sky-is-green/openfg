@@ -1237,7 +1237,7 @@ font = "pixel"
 detail = "normal"
 
 # User-made theme id or path. "default" is the neutral black/white palette.
-# Theme files are TOML-like; see docs/OVERLAY.md and ~/.config/openfg/themes/.
+# Theme files are simple TOML; see docs/THEMING.md and ~/.config/openfg/themes/.
 theme = "default"
 
 # Join the selected text items on one line ("a | b | c") instead of one line

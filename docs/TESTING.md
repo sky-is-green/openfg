@@ -134,8 +134,8 @@ between them:
    and invalid values are rejected by `openfg-cli validate`. Exercise the
    **Compact one-line preset** (single-line pipe-separated text), add
    `p99`/`low1`/`low01` and `graph` items (values should populate after a
-   few seconds and the sparkline should draw), and create a user theme in
-   `$XDG_CONFIG_HOME/openfg/themes/` (see `docs/OVERLAY.md`), press
+   few seconds and the dotmap should draw), and create a user theme in
+   `$XDG_CONFIG_HOME/openfg/themes/` (see `docs/THEMING.md`), press
    **Refresh**, select it, and verify background/text/graph colors apply
    live in both stacked and single-line modes. Confirm an invalid/missing
    theme falls back to the default palette with a log message and that a

@@ -85,7 +85,7 @@ opacity = 90
 size = 0
 font = "pixel"
 detail = "normal"
-# User-made theme id or path (see docs/OVERLAY.md); "default" is neutral.
+# User-made theme id or path (see docs/THEMING.md); "default" is neutral.
 theme = "default"
 # Join selected text items on one line ("a | b | c") instead of stacked lines.
 single_line = false

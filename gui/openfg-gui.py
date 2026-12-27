@@ -1377,7 +1377,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.overlay_theme.setToolTip(
             "User-made color theme from the OpenFG themes folder, or the "
             "neutral default palette. Theme files are simple TOML files; "
-            "see docs/OVERLAY.md for the format.")
+            "see docs/THEMING.md for the format.")
         theme_row.addWidget(self.overlay_theme, 1)
         refresh_themes = QtWidgets.QPushButton("Refresh")
         refresh_themes.setToolTip("Rescan the user themes folder")

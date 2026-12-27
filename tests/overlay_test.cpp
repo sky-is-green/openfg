@@ -26,17 +26,23 @@ namespace {
         return std::abs(actual - expected) <= tolerance;
     }
 
-    bool hasColor(const openfg_layer::OverlayImage& image, uint32_t color) {
+    size_t countColor(const openfg_layer::OverlayImage& image,
+        uint32_t color) {
         const uint8_t r = static_cast<uint8_t>((color >> 24) & 0xff);
         const uint8_t g = static_cast<uint8_t>((color >> 16) & 0xff);
         const uint8_t b = static_cast<uint8_t>((color >> 8) & 0xff);
         const uint8_t a = static_cast<uint8_t>(color & 0xff);
+        size_t count = 0;
         for (size_t i = 0; i + 3 < image.rgba.size(); i += 4) {
             if (image.rgba[i] == r && image.rgba[i + 1] == g &&
                 image.rgba[i + 2] == b && image.rgba[i + 3] == a)
-                return true;
+                count++;
         }
-        return false;
+        return count;
+    }
+
+    bool hasColor(const openfg_layer::OverlayImage& image, uint32_t color) {
+        return countColor(image, color) > 0;
     }
 
 }
@@ -177,6 +183,8 @@ int main() {
         "graph-only overlay renders");
     expect(hasColor(graphImage, theme.graph),
         "graph pixels use theme graph color");
+    expect(countColor(graphImage, theme.graph) == 12,
+        "frametime graph is a dotmap (3 samples x 2x2 scale dots)");
     const auto emptyGraph = renderOverlayFrame(info, options, 60, 60,
         telemetry, theme, {});
     expect(emptyGraph.width > 0 && emptyGraph.height > 0,

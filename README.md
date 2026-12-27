@@ -170,7 +170,7 @@ The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
   `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`,
   `gate`, `overhead` and `graph`. Without `graph` each selected item prints
   on its own line, so fewer items make a smaller bar. `graph` draws a recent
-  frame-time sparkline; `p99`, `low1` and `low01` show rolling telemetry with
+  frame-time dotmap; `p99`, `low1` and `low01` show rolling telemetry with
   the same definitions as benchmark mode.
 - **Single-line compact bar**: join the selected text items on one line with
   `|` separators. The **Compact one-line preset** button sets single-line,
@@ -179,7 +179,8 @@ The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
 - **Themes**: OpenFG ships only a neutral default palette; add your own
   `~/.config/openfg/themes/<name>.toml` with `background`, `text` and `graph`
   colors and pick it in the **Theme** list. See
-  [docs/OVERLAY.md](docs/OVERLAY.md) for the file format and folder shortcut.
+  [docs/THEMING.md](docs/THEMING.md) for the full authoring guide, examples
+  and troubleshooting (and [docs/OVERLAY.md](docs/OVERLAY.md) for layout).
 
 **Apply layout to active game** writes the settings (including theme and
 single-line layout) to the live control file, so position, opacity, size,
@@ -539,7 +540,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `[overlay] size` | `0` | Bitmap scale `1`–`4`; `0` = automatic from frame height. |
 | `[overlay] font` | `"pixel"` | Built-in bitmap font: `pixel` (5×7) or `compact` (3×5 uppercase). |
 | `[overlay] detail` | `"normal"` | Item wording: `compact`, `normal` or `detailed`. |
-| `[overlay] theme` | `"default"` | Neutral default palette, a user theme id from the themes folder, or a theme file path. See [docs/OVERLAY.md](docs/OVERLAY.md). |
+| `[overlay] theme` | `"default"` | Neutral default palette, a user theme id from the themes folder, or a theme file path. See [docs/THEMING.md](docs/THEMING.md). |
 | `[overlay] single_line` | `false` | Join selected text items on one line with `|` separators. |
 | `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`. |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold` or `off`. |
@@ -1037,7 +1038,8 @@ Flatpak packages are not published yet.
 | [docs/TESTING.md](docs/TESTING.md) | Install checks, test matrix, reporting checklist |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build/test workflow, licensing rules and pull-request checklist |
 | [docs/VIDEO.md](docs/VIDEO.md) | mpv setup, scene-cut guard, video limitations |
-| [docs/OVERLAY.md](docs/OVERLAY.md) | Overlay layout, items, single-line preset and user-made themes |
+| [docs/OVERLAY.md](docs/OVERLAY.md) | Overlay layout, items, single-line preset and user themes |
+| [docs/THEMING.md](docs/THEMING.md) | Authoring guide for user-made overlay themes |
 | [docs/REPORTING.md](docs/REPORTING.md) | Layer-log metrics and `openfg-report` |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Live benchmark/telemetry mode, CSV/JSON fields and methodology |
 | [docs/MODEL-CONTRACT.md](docs/MODEL-CONTRACT.md) | Neural model package and fixed test-vector contract |

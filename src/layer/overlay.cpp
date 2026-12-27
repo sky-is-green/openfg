@@ -605,31 +605,39 @@ OverlayImage renderOverlayFrame(const OverlayInfo& info,
             });
     }
     if (graph) {
+        // Dotmap: one dot per time slot at the frame's relative height.
         const uint32_t graphTop = padding + textInnerHeight + gap;
-        const uint32_t graphBottom = graphTop + graphHeight;
-        if (!frameHistory.empty() && graphWidth > 0) {
+        const uint32_t columns = graphWidth / scale;
+        const uint32_t rows = 12;
+        if (!frameHistory.empty() && columns > 0 && rows > 0) {
             const size_t sampleCount = std::min<size_t>(
-                frameHistory.size(), graphWidth);
-            double maxMs = 0.0;
-            for (size_t i = frameHistory.size() - sampleCount;
-                 i < frameHistory.size(); i++)
+                frameHistory.size(), columns);
+            const size_t first = frameHistory.size() - sampleCount;
+            double minMs = frameHistory[first];
+            double maxMs = frameHistory[first];
+            for (size_t i = first + 1; i < frameHistory.size(); i++) {
+                minMs = std::min(minMs, frameHistory[i]);
                 maxMs = std::max(maxMs, frameHistory[i]);
-            if (!(maxMs > 0.001))
-                maxMs = 1.0;
-            for (uint32_t x = 0; x < graphWidth; x++) {
-                const size_t index = static_cast<size_t>(x) * sampleCount /
-                    graphWidth;
-                const double value = frameHistory[
-                    frameHistory.size() - sampleCount + index];
-                const double norm = std::clamp(value / maxMs, 0.0, 1.0);
-                const uint32_t bar = std::min<uint32_t>(
-                    graphHeight,
-                    1 + static_cast<uint32_t>(std::lround(
-                        norm * static_cast<double>(
-                            graphHeight > 1 ? graphHeight - 1 : 1))));
-                for (uint32_t row = 0; row < bar; row++) {
-                    writePixel(image.rgba, image.width, image.height,
-                        padding + x, graphBottom - 1 - row, theme.graph);
+            }
+            const double range = maxMs - minMs;
+            const uint32_t firstColumn = columns -
+                static_cast<uint32_t>(sampleCount);
+            for (size_t i = 0; i < sampleCount; i++) {
+                const double value = frameHistory[first + i];
+                const double norm = range > 0.001
+                    ? std::clamp((value - minMs) / range, 0.0, 1.0)
+                    : 0.0;
+                const uint32_t row = static_cast<uint32_t>(std::lround(
+                    norm * static_cast<double>(rows - 1)));
+                const uint32_t dotX = padding +
+                    (firstColumn + static_cast<uint32_t>(i)) * scale;
+                const uint32_t dotY = graphTop +
+                    (rows - 1 - row) * scale;
+                for (uint32_t dy = 0; dy < scale; dy++) {
+                    for (uint32_t dx = 0; dx < scale; dx++) {
+                        writePixel(image.rgba, image.width, image.height,
+                            dotX + dx, dotY + dy, theme.graph);
+                    }
                 }
             }
         }
