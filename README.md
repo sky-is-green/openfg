@@ -946,7 +946,7 @@ Flatpak packages are not published yet.
   does not support HDR/VRR yet.
 - The native neural v0 runtime is ~7 ms p50 at 720p -> 1440p, still about 3x
   the PyTorch/MIOpen proxy, and 1080p -> 4K is ~15 ms (below 60 fps). The
-  EASU + selective-neural hybrid measured ~4.6 ms p50 total at a 40% tile
+  EASU + selective-neural hybrid measured ~4.7 ms p50 total at a 40% tile
   budget on the test pattern. The proxy v1 weights are local-only, the model
   is 2x, and HUD SSIM is slightly below Lanczos. The public synthetic candidate
   is for integration and pretraining evidence, not a real-game quality claim.

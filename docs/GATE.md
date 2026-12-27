@@ -130,12 +130,12 @@ RX 7900 XT, headless, zero selected-tile confidence floor):
 
 | Mode | prepare p50 | GPU record p50 | Total p50 |
 |---|---:|---:|---:|
-| EASU+RCAS4 | — | 0.34 ms | 0.34 ms |
-| Full neural | — | 7.79 ms | 7.79 ms |
-| Hybrid 10% (6 tiles) | 1.36 ms | 2.25 ms | 3.61 ms |
-| Hybrid 25% (15 tiles) | 1.30 ms | 2.88 ms | 4.18 ms |
-| Hybrid 40% (24 tiles) | 1.23 ms | 3.34 ms | 4.57 ms |
-| Hybrid 50% (30 tiles) | 1.15 ms | 4.16 ms | 5.30 ms |
+| EASU+RCAS4 | — | 0.32 ms | 0.32 ms |
+| Full neural | — | 7.80 ms | 7.80 ms |
+| Hybrid 10% (6 tiles) | 1.26 ms | 2.25 ms | 3.51 ms |
+| Hybrid 25% (15 tiles) | 1.27 ms | 2.73 ms | 4.00 ms |
+| Hybrid 40% (24 tiles) | 1.23 ms | 3.45 ms | 4.68 ms |
+| Hybrid 50% (30 tiles) | 1.23 ms | 4.28 ms | 5.51 ms |
 
 `prepare` is wall time around EASU + gate + CPU readback/selection; `GPU record`
 is the neural tile pass plus mask/composite in the present command buffer.

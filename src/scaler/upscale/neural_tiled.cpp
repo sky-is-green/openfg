@@ -102,6 +102,32 @@ vk::UniquePipeline makePipeline(
     return std::move(result.value);
 }
 
+void writeConvSet(
+    Runtime& runtime,
+    vk::DescriptorSet set,
+    const vk::DescriptorBufferInfo& weights,
+    const vk::DescriptorBufferInfo& input,
+    const vk::DescriptorBufferInfo& output,
+    const vk::DescriptorBufferInfo& residual
+) {
+    const std::array<vk::WriteDescriptorSet, 4> writes{{
+        { .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &weights },
+        { .dstSet = set, .dstBinding = 1, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &input },
+        { .dstSet = set, .dstBinding = 2, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &output },
+        { .dstSet = set, .dstBinding = 3, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &residual }
+    }};
+    runtime.device->updateDescriptorSets(
+        4, writes.data(), 0, nullptr, runtime.dld);
+}
+
 } // namespace
 
 struct NeuralTileRenderer::Impl {
@@ -120,8 +146,11 @@ struct NeuralTileRenderer::Impl {
     vk::UniqueDescriptorPool descriptorPool;
 
     vk::DescriptorSet prepareSet{};
-    vk::DescriptorSet convAB{};
+    vk::DescriptorSet convHead{};
     vk::DescriptorSet convBA{};
+    vk::DescriptorSet convCA{};
+    vk::DescriptorSet convAC{};
+    vk::DescriptorSet convAB{};
     vk::DescriptorSet shuffleSet{};
 
     vk::UniquePipeline preparePipeline;
@@ -136,6 +165,8 @@ struct NeuralTileRenderer::Impl {
     vk::UniqueDeviceMemory planesAMemory;
     vk::UniqueBuffer planesB;
     vk::UniqueDeviceMemory planesBMemory;
+    vk::UniqueBuffer planesC;
+    vk::UniqueDeviceMemory planesCMemory;
 
     vk::UniqueImage outputImage;
     vk::UniqueDeviceMemory outputMemory;
@@ -286,18 +317,19 @@ struct NeuralTileRenderer::Impl {
     void createDescriptors()
     {
         const std::array<vk::DescriptorPoolSize, 4> sizes{{
-            { .type = vk::DescriptorType::eStorageBuffer, .descriptorCount = 10 },
+            { .type = vk::DescriptorType::eStorageBuffer, .descriptorCount = 24 },
             { .type = vk::DescriptorType::eSampler, .descriptorCount = 1 },
             { .type = vk::DescriptorType::eSampledImage, .descriptorCount = 1 },
             { .type = vk::DescriptorType::eStorageImage, .descriptorCount = 1 }
         }};
         descriptorPool = runtime.device->createDescriptorPoolUnique({
-            .maxSets = 4,
+            .maxSets = 8,
             .poolSizeCount = static_cast<uint32_t>(sizes.size()),
             .pPoolSizes = sizes.data()
         }, nullptr, runtime.dld);
-        const std::array<vk::DescriptorSetLayout, 4> layouts{{
-            *prepareLayout, *convLayout, *convLayout, *shuffleLayout
+        const std::array<vk::DescriptorSetLayout, 7> layouts{{
+            *prepareLayout, *convLayout, *convLayout, *convLayout,
+            *convLayout, *convLayout, *shuffleLayout
         }};
         const auto sets = runtime.device->allocateDescriptorSets({
             .descriptorPool = *descriptorPool,
@@ -305,9 +337,12 @@ struct NeuralTileRenderer::Impl {
             .pSetLayouts = layouts.data()
         }, runtime.dld);
         prepareSet = sets[0];
-        convAB = sets[1];
+        convHead = sets[1];
         convBA = sets[2];
-        shuffleSet = sets[3];
+        convCA = sets[3];
+        convAC = sets[4];
+        convAB = sets[5];
+        shuffleSet = sets[6];
         const vk::DescriptorImageInfo samplerInfo{ .sampler = *sampler };
         const vk::WriteDescriptorSet samplerWrite{
             .dstSet = prepareSet,
@@ -364,6 +399,9 @@ struct NeuralTileRenderer::Impl {
         auto b = createStorageBuffer(size);
         planesB = std::move(b.first);
         planesBMemory = std::move(b.second);
+        auto c = createStorageBuffer(size);
+        planesC = std::move(c.first);
+        planesCMemory = std::move(c.second);
 
         weightBufferSize =
             static_cast<vk::DeviceSize>(weights.size() * sizeof(float));
@@ -402,43 +440,14 @@ struct NeuralTileRenderer::Impl {
         const vk::DescriptorBufferInfo bInfo{
             .buffer = *planesB, .offset = 0, .range = VK_WHOLE_SIZE
         };
-        const std::array<vk::WriteDescriptorSet, 8> writes{{
-            { .dstSet = convAB, .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &weightInfo },
-            { .dstSet = convAB, .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &aInfo },
-            { .dstSet = convAB, .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &bInfo },
-            { .dstSet = convAB, .dstBinding = 3,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &bInfo },
-            { .dstSet = convBA, .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &weightInfo },
-            { .dstSet = convBA, .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &bInfo },
-            { .dstSet = convBA, .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &aInfo },
-            { .dstSet = convBA, .dstBinding = 3,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                 .pBufferInfo = &aInfo }
-        }};
-        runtime.device->updateDescriptorSets(
-            static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr,
-            runtime.dld);
+        const vk::DescriptorBufferInfo cInfo{
+            .buffer = *planesC, .offset = 0, .range = VK_WHOLE_SIZE
+        };
+        writeConvSet(runtime, convHead, weightInfo, aInfo, bInfo, bInfo);
+        writeConvSet(runtime, convBA, weightInfo, bInfo, aInfo, aInfo);
+        writeConvSet(runtime, convCA, weightInfo, cInfo, aInfo, aInfo);
+        writeConvSet(runtime, convAC, weightInfo, aInfo, cInfo, bInfo);
+        writeConvSet(runtime, convAB, weightInfo, aInfo, bInfo, cInfo);
         const vk::DescriptorBufferInfo prepareOutput{
             .buffer = *planesA, .offset = 0, .range = VK_WHOLE_SIZE
         };
@@ -509,6 +518,8 @@ struct NeuralTileRenderer::Impl {
         outputView = {};
         outputImage = {};
         outputMemory = {};
+        planesC = {};
+        planesCMemory = {};
         planesB = {};
         planesBMemory = {};
         planesA = {};
@@ -627,12 +638,8 @@ struct NeuralTileRenderer::Impl {
         const uint32_t inputX = (inputExtent.width + 7) / 8;
         const uint32_t inputY = (inputExtent.height + 7) / 8;
         const size_t layerCount = layers.size();
-        for (size_t index = 0; index < layerCount; ++index) {
+        auto convLayer = [&](size_t index, vk::DescriptorSet set) {
             const Layer& layer = layers[index];
-            // Head and every second residual conv go A->B (convAB); the
-            // alternating convs and the tail go B->A (convBA).
-            const vk::DescriptorSet set =
-                index % 2 == 0 ? convAB : convBA;
             bufferBarrier(command);
             ConvPushTile push{
                 .width = inputExtent.width,
@@ -656,7 +663,16 @@ struct NeuralTileRenderer::Impl {
                 vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), &push,
                 runtime.dld);
             command.dispatch(inputX, inputY, 1, runtime.dld);
+        };
+        convLayer(0, convHead);
+        bool currentB = true;
+        size_t layerIndex = 1;
+        for (uint32_t block = 0; block < blocks; ++block) {
+            convLayer(layerIndex++, currentB ? convBA : convCA);
+            convLayer(layerIndex++, currentB ? convAC : convAB);
+            currentB = !currentB;
         }
+        convLayer(layerIndex, currentB ? convBA : convCA);
         bufferBarrier(command);
 
         ShufflePush shuffle{

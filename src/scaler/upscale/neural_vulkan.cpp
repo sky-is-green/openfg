@@ -98,6 +98,32 @@ vk::UniquePipeline makePipeline(
     return std::move(result.value);
 }
 
+void writeConvSet(
+    Runtime& runtime,
+    vk::DescriptorSet set,
+    const vk::DescriptorBufferInfo& weights,
+    const vk::DescriptorBufferInfo& input,
+    const vk::DescriptorBufferInfo& output,
+    const vk::DescriptorBufferInfo& residual
+) {
+    const std::array<vk::WriteDescriptorSet, 4> writes{{
+        { .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &weights },
+        { .dstSet = set, .dstBinding = 1, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &input },
+        { .dstSet = set, .dstBinding = 2, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &output },
+        { .dstSet = set, .dstBinding = 3, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &residual }
+    }};
+    runtime.device->updateDescriptorSets(
+        4, writes.data(), 0, nullptr, runtime.dld);
+}
+
 class VulkanNeuralBackend final : public NeuralBackend {
 public:
     VulkanNeuralBackend(Runtime& runtime, const std::string& modelPath)
@@ -244,13 +270,17 @@ public:
             command.dispatch(inputX, inputY, 1, runtime_.dld);
         };
 
-        conv(layers_.front(), convAB_);
+        conv(layers_.front(), convHead_);
+        bool currentB = true;
         for (size_t block = 0; block < static_cast<size_t>(blocks_);
              block++) {
-            conv(layers_[1 + block * 2], convBA_);
-            conv(layers_[2 + block * 2], convAB_);
+            conv(layers_[1 + block * 2],
+                currentB ? convBA_ : convCA_);
+            conv(layers_[2 + block * 2],
+                currentB ? convAC_ : convAB_);
+            currentB = !currentB;
         }
-        conv(layers_.back(), convBA_);
+        conv(layers_.back(), currentB ? convBA_ : convCA_);
 
         bufferBarrier(command);
 
@@ -472,7 +502,7 @@ private:
         const std::array<vk::DescriptorPoolSize, 4> sizes{{
             {
                 .type = vk::DescriptorType::eStorageBuffer,
-                .descriptorCount = 10
+                .descriptorCount = 24
             },
             {
                 .type = vk::DescriptorType::eSampler,
@@ -488,13 +518,14 @@ private:
             }
         }};
         descriptorPool_ = runtime_.device->createDescriptorPoolUnique({
-            .maxSets = 4,
+            .maxSets = 8,
             .poolSizeCount = static_cast<uint32_t>(sizes.size()),
             .pPoolSizes = sizes.data()
         }, nullptr, runtime_.dld);
 
-        const std::array<vk::DescriptorSetLayout, 4> layouts{{
-            *prepareLayout_, *convLayout_, *convLayout_, *shuffleLayout_
+        const std::array<vk::DescriptorSetLayout, 7> layouts{{
+            *prepareLayout_, *convLayout_, *convLayout_, *convLayout_,
+            *convLayout_, *convLayout_, *shuffleLayout_
         }};
         const auto sets = runtime_.device->allocateDescriptorSets({
             .descriptorPool = *descriptorPool_,
@@ -502,9 +533,12 @@ private:
             .pSetLayouts = layouts.data()
         }, runtime_.dld);
         prepareSet_ = sets[0];
-        convAB_ = sets[1];
+        convHead_ = sets[1];
         convBA_ = sets[2];
-        shuffleSet_ = sets[3];
+        convCA_ = sets[3];
+        convAC_ = sets[4];
+        convAB_ = sets[5];
+        shuffleSet_ = sets[6];
 
         const vk::DescriptorImageInfo samplerInfo{
             .sampler = *sampler_
@@ -545,6 +579,9 @@ private:
         auto b = createStorageBuffer(size);
         planesB_ = std::move(b.first);
         planesBMemory_ = std::move(b.second);
+        auto c = createStorageBuffer(size);
+        planesC_ = std::move(c.first);
+        planesCMemory_ = std::move(c.second);
 
         weightBufferSize_ = static_cast<vk::DeviceSize>(
             weights_.size() * sizeof(float));
@@ -613,68 +650,16 @@ private:
         const vk::DescriptorBufferInfo bInfo{
             .buffer = *planesB_, .offset = 0, .range = VK_WHOLE_SIZE
         };
-
-        const std::array<vk::WriteDescriptorSet, 8> writes{{
-            {
-                .dstSet = convAB_,
-                .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &weightInfo
-            },
-            {
-                .dstSet = convAB_,
-                .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &aInfo
-            },
-            {
-                .dstSet = convAB_,
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &bInfo
-            },
-            {
-                .dstSet = convAB_,
-                .dstBinding = 3,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &bInfo
-            },
-            {
-                .dstSet = convBA_,
-                .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &weightInfo
-            },
-            {
-                .dstSet = convBA_,
-                .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &bInfo
-            },
-            {
-                .dstSet = convBA_,
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &aInfo
-            },
-            {
-                .dstSet = convBA_,
-                .dstBinding = 3,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &aInfo
-            }
-        }};
-        runtime_.device->updateDescriptorSets(
-            static_cast<uint32_t>(writes.size()), writes.data(),
-            0, nullptr, runtime_.dld);
+        const vk::DescriptorBufferInfo cInfo{
+            .buffer = *planesC_, .offset = 0, .range = VK_WHOLE_SIZE
+        };
+        // Head A->B. Residual blocks alternate B->A->C and C->A->B so the
+        // residual read never aliases the output write.
+        writeConvSet(runtime_, convHead_, weightInfo, aInfo, bInfo, bInfo);
+        writeConvSet(runtime_, convBA_, weightInfo, bInfo, aInfo, aInfo);
+        writeConvSet(runtime_, convCA_, weightInfo, cInfo, aInfo, aInfo);
+        writeConvSet(runtime_, convAC_, weightInfo, aInfo, cInfo, bInfo);
+        writeConvSet(runtime_, convAB_, weightInfo, aInfo, bInfo, cInfo);
 
         const vk::DescriptorBufferInfo prepareOutput{
             .buffer = *planesA_, .offset = 0, .range = VK_WHOLE_SIZE
@@ -753,6 +738,8 @@ private:
         outputView_ = {};
         outputImage_ = {};
         outputMemory_ = {};
+        planesC_ = {};
+        planesCMemory_ = {};
         planesB_ = {};
         planesBMemory_ = {};
         planesA_ = {};
@@ -777,8 +764,11 @@ private:
     vk::UniqueDescriptorPool descriptorPool_;
 
     vk::DescriptorSet prepareSet_{};
-    vk::DescriptorSet convAB_{};
+    vk::DescriptorSet convHead_{};
     vk::DescriptorSet convBA_{};
+    vk::DescriptorSet convCA_{};
+    vk::DescriptorSet convAC_{};
+    vk::DescriptorSet convAB_{};
     vk::DescriptorSet shuffleSet_{};
 
     vk::UniquePipeline preparePipeline_;
@@ -794,6 +784,8 @@ private:
     vk::UniqueDeviceMemory planesAMemory_;
     vk::UniqueBuffer planesB_;
     vk::UniqueDeviceMemory planesBMemory_;
+    vk::UniqueBuffer planesC_;
+    vk::UniqueDeviceMemory planesCMemory_;
 
     vk::UniqueImage outputImage_;
     vk::UniqueDeviceMemory outputMemory_;
