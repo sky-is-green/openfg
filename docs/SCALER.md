@@ -339,8 +339,13 @@ reads the frame back through CPU memory and measured about **32 ms p50** at
 
 ### EASU + selective neural hybrid
 
-`--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
-neural model only on gate-selected tiles:
+EASU/RCAS remains the full-screen baseline; the neural model is not an EASU
+replacement and is never evaluated as the product metric on its own. It is
+routed only to tiles where the gate expects a meaningful win, and the gate is
+supposed to abstain on harmful tiles (leaving EASU in place). Full-neural
+numbers are diagnostic only.
+
+`--filter hybrid` runs the neural model only on gate-selected tiles:
 
 ```sh
 openfg-scaler --source pipewire --capture window \

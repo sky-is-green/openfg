@@ -8,6 +8,13 @@ a feathered composite seams the neural tiles into the EASU image.
 The 31-feature pass is the same feature order as the training lane's reference
 (`tools/scaler-lab/GATE.md` / `gate_common.FEATURE_NAMES`).
 
+**Design intent:** EASU/RCAS stays the full-screen baseline. The neural model
+is not meant to replace EASU everywhere; it is routed only to tiles where it
+helps a lot. Full-neural vs EASU numbers are diagnostic, not the product
+metric. The product metric is the hybrid: a gate that both selects beneficial
+tiles and abstains on harmful ones. If neural loses on a tile/frame, the
+correct hybrid result is EASU, not a neural regression.
+
 ## Inputs and outputs
 
 - Low input: captured RGBA8/BGRA8 image (view already channel-swizzled to RGB).
@@ -149,6 +156,15 @@ is the neural tile pass plus mask/composite in the present command buffer.
 - `tools/test_hybrid_runtime.py`: local GPU runtime checks: fallback is
   bit-exact EASU, all-tile hybrid matches full neural, 25% budget leaves
   unselected tiles bit-exact EASU; skips when local model/gate is absent.
+
+Known gate caveat: the public synthetic gate is not yet a reliable abstention
+gate. On the held-out synthetic `blocks` artifact scene every tile is a neural
+loss, but the q0 gate still scores them 0.24-0.59 (above the default minimum),
+so the hybrid inherits that regression. Retraining the same features with a
+q50 target suppresses `blocks` (0.016-0.089) but also suppresses the
+`glyph_grid` text tiles (0.000-0.010), so it is not a drop-in fix. More mixed
+harmful/beneficial data or a frame-level reject model is needed; the runtime
+threshold (`--gate-min-score`) and fallback path already exist to support it.
 
 The v1 gate model, local gate labels and `spatial-2x-v1` weights are
 game-derived and stay local. The code is MIT.

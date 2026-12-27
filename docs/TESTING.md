@@ -398,3 +398,49 @@ openfg-scaler --headless --source test --filter neural \
 It reads the frame back through CPU memory and is not the production path.
 Do not commit model weights trained on game footage; keep the package and
 captures local unless the model card explicitly permits redistribution.
+
+## Hybrid runtime checklist (user-driven)
+
+The deterministic test pattern validates plumbing and parity; a real-game pass
+still has to be run by the user with the game already running. The scaler never
+sends input to the game.
+
+1. Offline/runtime checks (no game):
+
+```sh
+# Local GPU fixed-vector and hybrid checks; skip cleanly without local artifacts.
+python3 tools/test_gate_vector.py
+python3 tools/test_hybrid_runtime.py
+
+# On the test pattern: fallback must match EASU, all-tile hybrid must match
+# full neural, and a 25% budget must only change the selected tiles.
+openfg-scaler --headless --source test --static \
+  --input 1280x720 --output 2560x1440 --filter hybrid \
+  --preset balanced --model /path/to/model.ofg \
+  --gate /path/to/gate-q0.json --frames 60
+```
+
+2. Real game via PipeWire (user starts the game, then selects its window):
+
+```sh
+openfg-scaler --source pipewire --capture window \
+  --input 1280x720 --crop 1280x720+0+28 \
+  --output 2560x1440 --fullscreen \
+  --filter hybrid --preset balanced \
+  --model /path/to/model.ofg --gate /path/to/gate-q0.json
+```
+
+3. Check:
+   - `hybrid prepare` and `hybrid: N neural frame(s), M fallback(s), X tile(s)
+     selected` appear and selection averages near the requested budget (40% =
+     24 of 60 tiles at 720p).
+   - Compare `--filter easu+rcas --sharpness 4`, `--filter hybrid` and
+     `--filter neural --model ...` on the same scene/settings. The hybrid should
+     beat EASU on HUD/text and motion-heavy scenes without the full-neural
+     text/artifact regressions; a low-confidence frame must fall back to EASU.
+   - Check tile boundaries for seams and watch `--gate-smoothing 3`/`5` for
+     selection churn. Try `--preset low-cost` and `--preset quality` and
+     `--gate-min-score 0.05`.
+   - If the gate selects harmful tiles on a game, lower `--gate-min-score`
+     (raise the threshold) or report the scene so the gate training data can be
+     extended; the fallback is always safe EASU.

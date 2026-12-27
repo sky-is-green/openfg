@@ -437,7 +437,10 @@ model, but it reads the frame back through CPU memory and measured about
 ### EASU + selective neural hybrid (optional)
 
 `--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
-neural model only on gate-selected 128x128 low-res tiles. A cached Vulkan pass
+neural model only on gate-selected 128x128 low-res tiles. The neural model is
+not intended to replace EASU everywhere; the gate must select beneficial tiles
+and abstain on harmful ones, so full-neural metrics are diagnostic rather than
+the product metric. A cached Vulkan pass
 computes the 31 gate features from the live low/EASU images (0.67-0.72 ms GPU at
 720p/60 tiles), a portable logistic gate JSON scores tiles, and a causal
 selector applies smoothing, hysteresis and scene-cut reset under a tile budget.
