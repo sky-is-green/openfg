@@ -380,6 +380,8 @@ def load_config(path: Path | None = None) -> dict:
         "generator": "ffx",
         "pacing": "adaptive",
         "present_timing": False,
+        "benchmark": False,
+        "benchmark_path": "",
         "debug": False,
         "video_processes": [],
         "video_multiplier": 4,
@@ -419,6 +421,10 @@ def load_config(path: Path | None = None) -> dict:
         config["pacing"] = str(section.get("pacing", config["pacing"]))
         config["present_timing"] = bool(
             section.get("present_timing", config["present_timing"]))
+        config["benchmark"] = bool(
+            section.get("benchmark", config["benchmark"]))
+        config["benchmark_path"] = str(
+            section.get("benchmark_path", config["benchmark_path"]))
         config["debug"] = bool(section.get("debug", config["debug"]))
     overlay = data.get("overlay", {})
     if isinstance(overlay, dict):
@@ -492,6 +498,8 @@ generator = {quote(config['generator'])}
 pacing = {quote(config['pacing'])}
 extra_swapchain_images = {quote(config['extra_swapchain_images'])}
 present_timing = {'true' if config['present_timing'] else 'false'}
+benchmark = {'true' if config['benchmark'] else 'false'}
+benchmark_path = {quote(config['benchmark_path'])}
 debug = {'true' if config['debug'] else 'false'}
 
 [overlay]
@@ -1491,11 +1499,48 @@ class MainWindow(QtWidgets.QMainWindow):
             "Record present-latency percentiles in the log. It can change "
             "compositor pacing; use for measurement runs only."
         )
+        self.benchmark = QtWidgets.QCheckBox(
+            "Benchmark mode (CSV + JSON telemetry)")
+        self.benchmark.setChecked(self.config["benchmark"])
+        self.benchmark.setToolTip(
+            "Start benchmark recording automatically when the layer is "
+            "active. Writes per-frame CSV samples and a JSON summary with "
+            "p50/p95/p99 frame times, 1%/0.1% lows, jitter, overhead and "
+            "per-mode buckets. Can also be toggled live for the active game."
+        )
+        benchmark_path_row = QtWidgets.QHBoxLayout()
+        benchmark_path_row.addWidget(QtWidgets.QLabel("Output prefix:"))
+        self.benchmark_path = QtWidgets.QLineEdit(
+            str(self.config.get("benchmark_path", "")))
+        self.benchmark_path.setPlaceholderText(
+            "Auto: ~/.local/state/openfg/benchmark/")
+        self.benchmark_path.setToolTip(
+            "Optional path or prefix for the .csv/.json pair. Leave empty "
+            "for a timestamped file under the OpenFG state directory."
+        )
+        benchmark_path_row.addWidget(self.benchmark_path, 1)
+        benchmark_live_row = QtWidgets.QHBoxLayout()
+        self.benchmark_live_button = QtWidgets.QPushButton(
+            "Start live benchmark")
+        self.benchmark_live_button.setToolTip(
+            "Toggle benchmark recording for the active game without "
+            "restarting it."
+        )
+        self.benchmark_live_button.setEnabled(False)
+        self.benchmark_live_button.clicked.connect(
+            self.toggle_live_benchmark)
+        benchmark_live_row.addWidget(self.benchmark_live_button)
+        benchmark_live_row.addStretch(1)
         diagnostics_layout.addWidget(self.debug)
         diagnostics_layout.addWidget(self.present_timing)
+        diagnostics_layout.addWidget(self.benchmark)
+        diagnostics_layout.addLayout(benchmark_path_row)
+        diagnostics_layout.addLayout(benchmark_live_row)
         diagnostics_layout.addWidget(hint(
             "Present timing adds VK_KHR_present_id/present_wait and can "
-            "change compositor pacing. Keep it separate from normal play."))
+            "change compositor pacing. Keep it separate from normal play. "
+            "Benchmark files contain timings and process/display metadata only, "
+            "no captured frames."))
         root.addWidget(diagnostics)
 
         # Live OSD and global hotkeys
@@ -1899,6 +1944,9 @@ class MainWindow(QtWidgets.QMainWindow):
         status = read_status()
         if not status or status_is_stale(status):
             self.detach_button.setEnabled(False)
+            if hasattr(self, "benchmark_live_button"):
+                self.benchmark_live_button.setEnabled(False)
+                self.benchmark_live_button.setText("Start live benchmark")
             if (self._last_status_key is not None or
                     self.game_status_label.text() != "No game attached."):
                 self.game_status_label.setText("No game attached.")
@@ -1909,6 +1957,9 @@ class MainWindow(QtWidgets.QMainWindow):
             app_fps = float(status.get("app_fps", 0.0) or 0.0)
             presented = float(status.get("presented_fps", 0.0) or 0.0)
             multiplier = int(status.get("multiplier", 2) or 2)
+            benchmark = bool(status.get("benchmark", False))
+            bench_p50 = float(status.get("benchmark_p50_ms", 0.0) or 0.0)
+            bench_p95 = float(status.get("benchmark_p95_ms", 0.0) or 0.0)
         except (TypeError, ValueError):
             self.detach_button.setEnabled(False)
             return
@@ -1918,14 +1969,23 @@ class MainWindow(QtWidgets.QMainWindow):
         process = str(status.get("process", "unknown"))
         state = str(status.get("state", "idle"))
         key = (pid, process, state, round(app_fps, 1), round(presented, 1),
-               multiplier)
+               multiplier, benchmark, round(bench_p50, 1),
+               round(bench_p95, 1))
         self.detach_button.setEnabled(True)
+        if hasattr(self, "benchmark_live_button"):
+            self.benchmark_live_button.setEnabled(True)
+            self.benchmark_live_button.setText(
+                "Stop live benchmark" if benchmark else "Start live benchmark")
         if key == self._last_status_key:
             return
         self._last_status_key = key
-        self.game_status_label.setText(
+        text = (
             f"Attached: {process} (pid {pid}) · {state} · {multiplier}x · "
             f"{app_fps:.1f} → {presented:.1f} fps")
+        if benchmark:
+            text += (
+                f" · benchmark p50 {bench_p50:.1f} / p95 {bench_p95:.1f} ms")
+        self.game_status_label.setText(text)
 
     def handle_gui_command(self, command: str) -> None:
         if command == "pick":
@@ -2272,6 +2332,8 @@ class MainWindow(QtWidgets.QMainWindow):
             "generator": self.generator.currentData(),
             "pacing": self.pacing.currentData(),
             "present_timing": self.present_timing.isChecked(),
+            "benchmark": self.benchmark.isChecked(),
+            "benchmark_path": self.benchmark_path.text().strip(),
             "debug": self.debug.isChecked(),
             "video_processes": list(self.config.get("video_processes", [])),
             "video_multiplier": int(self.video_multiplier.currentData()),
@@ -2293,6 +2355,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _validate_widgets(self, config: dict) -> bool:
         if not config["overlay_items"]:
             self._set_status("Select at least one overlay item.", True)
+            return False
+        if any(c in config.get("benchmark_path", "") for c in "\r\n"):
+            self._set_status(
+                "Benchmark output path must be a single line.", True)
             return False
         if config["cross_gpu"] and config["gpu"] == "auto":
             self._set_status("Cross-GPU needs an explicit frame-generation GPU.", True)
@@ -2361,6 +2427,33 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_status(
             f"Applied overlay layout live to pid {pid}. Press Save to keep "
             "it for future launches.")
+
+    def toggle_live_benchmark(self) -> None:
+        status = read_status()
+        if not status or status_is_stale(status):
+            self._set_status("No active game to benchmark.", True)
+            return
+        try:
+            pid = int(status.get("pid", 0))
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0:
+            self._set_status("No active game to benchmark.", True)
+            return
+        starting = not bool(status.get("benchmark", False))
+        if not update_control(pid, {"benchmark": starting}):
+            self._set_status(
+                f"Cannot write {short_path(openfg_games.control_path())}.", True)
+            return
+        self._last_status_key = None
+        if starting:
+            self._set_status(
+                f"Benchmark started for pid {pid}. Files are written under "
+                "the OpenFG state benchmark folder (or your configured prefix).")
+        else:
+            self._set_status(
+                f"Benchmark stopped for pid {pid}; the JSON summary and CSV "
+                "are ready.")
 
     def _set_status(self, text: str, error: bool = False) -> None:
         color = "#e06c75" if error else "#7ec699"
@@ -2484,8 +2577,13 @@ class MainWindow(QtWidgets.QMainWindow):
             f"OPENFG_GENERATOR={self.generator.currentData()}",
             f"OPENFG_PACING={self.pacing.currentData()}",
             f"OPENFG_PRESENT_TIMING={1 if self.present_timing.isChecked() else 0}",
+            f"OPENFG_BENCHMARK={1 if self.benchmark.isChecked() else 0}",
             f"OPENFG_DEBUG={1 if self.debug.isChecked() else 0}",
         ]
+        benchmark_path = self.benchmark_path.text().strip()
+        if benchmark_path:
+            args.append(
+                f"OPENFG_BENCHMARK_PATH={shlex.quote(benchmark_path)}")
         line = " ".join(args) + " %command%"
         text = f"""Generated from the current controls, not the saved file:
 
@@ -2647,6 +2745,8 @@ If display detection fails, add OPENFG_REFRESH=165.
         self.target_fps.setValue(self.config["target_fps"])
         self.performance.setChecked(self.config["performance_mode"])
         self.present_timing.setChecked(self.config["present_timing"])
+        self.benchmark.setChecked(self.config["benchmark"])
+        self.benchmark_path.setText(self.config["benchmark_path"])
         self.debug.setChecked(self.config["debug"])
         self.max_presented_spin.setValue(
             self.config["max_presented_fps"]

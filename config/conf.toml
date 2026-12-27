@@ -63,6 +63,16 @@ extra_swapchain_images = "auto"
 # presents, so leave it off for normal use.
 present_timing = false
 
+# Record benchmark mode while active: per-frame CSV samples plus a JSON
+# summary with p50/p95/p99 frame times, 1%/0.1% lows, jitter, overhead and
+# per-mode buckets. Can also be toggled live from the OSD, CLI control file or
+# the control panel. Requires the layer to be active.
+benchmark = false
+
+# Benchmark CSV/JSON path or prefix. Empty = automatic file under
+# $XDG_STATE_HOME/openfg/benchmark/. A .csv or .json suffix selects the pair.
+benchmark_path = ""
+
 # Log generated frames and present results to stderr.
 debug = false
 

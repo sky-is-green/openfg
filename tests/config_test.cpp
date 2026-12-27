@@ -37,6 +37,8 @@ performance_mode = false
 generator = "blend"
 pacing = "capped"
 present_timing = true
+benchmark = true
+benchmark_path = "/tmp/openfg-bench/run1"
 debug = false
 
 [overlay]
@@ -80,6 +82,9 @@ int main() {
     expect(parsed.config.generator == "blend", "generator parsed");
     expect(parsed.config.pacing == "capped", "pacing parsed");
     expect(parsed.config.presentTiming, "present timing parsed");
+    expect(parsed.config.benchmark, "benchmark parsed");
+    expect(parsed.config.benchmarkPath == "/tmp/openfg-bench/run1",
+        "benchmark path parsed");
     expect(parsed.config.fillFps == 165.0, "fill_fps parsed");
     expect(parsed.config.overlay, "overlay parsed");
     expect(parsed.config.extraSwapchainImages == "auto",
@@ -187,6 +192,9 @@ int main() {
         "round-trip keeps the presented-frame cap");
     expect(roundTrip.config.pacing == "capped",
         "round-trip keeps the pacing mode");
+    expect(roundTrip.config.benchmark &&
+        roundTrip.config.benchmarkPath == "/tmp/openfg-bench/run1",
+        "round-trip keeps benchmark mode and path");
     expect(roundTrip.config.fillFps == 165.0,
         "round-trip keeps fill_fps");
     expect(roundTrip.config.overlay, "round-trip keeps overlay");

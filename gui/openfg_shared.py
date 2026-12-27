@@ -37,6 +37,7 @@ CONTROL_KEYS = (
     "attached",
     "overlay",
     "paused",
+    "benchmark",
     "multiplier",
     "fill_fps",
     "target_fps",
@@ -184,7 +185,7 @@ def read_control(path: Path | None = None) -> dict:
                 state["pid"] = int(value)
             except ValueError:
                 return {}
-        elif key in ("attached", "overlay", "paused"):
+        elif key in ("attached", "overlay", "paused", "benchmark"):
             parsed = _parse_bool(value)
             if parsed is None:
                 return {}
@@ -230,6 +231,9 @@ def _serialize_control(state: dict) -> str:
         lines.append(f"overlay = {'true' if state['overlay'] else 'false'}")
     if "paused" in state:
         lines.append(f"paused = {'true' if state['paused'] else 'false'}")
+    if "benchmark" in state:
+        lines.append(
+            f"benchmark = {'true' if state['benchmark'] else 'false'}")
     for key in ("multiplier", "fill_fps", "target_fps",
                 "max_presented_fps"):
         if key in state:

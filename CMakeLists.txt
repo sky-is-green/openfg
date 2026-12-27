@@ -82,6 +82,12 @@ target_include_directories(openfg-control PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_target_properties(openfg-control PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(openfg-benchmark STATIC
+  "src/layer/benchmark.cpp")
+target_include_directories(openfg-benchmark PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set_target_properties(openfg-benchmark PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(vkutil STATIC
   "src/vkutil/vkutil.cpp")
 target_include_directories(vkutil PUBLIC
@@ -146,6 +152,10 @@ add_test(NAME status COMMAND openfg-status-test)
 add_executable(openfg-control-test "tests/control_test.cpp")
 target_link_libraries(openfg-control-test PRIVATE openfg-control)
 add_test(NAME control COMMAND openfg-control-test)
+
+add_executable(openfg-benchmark-test "tests/benchmark_test.cpp")
+target_link_libraries(openfg-benchmark-test PRIVATE openfg-benchmark)
+add_test(NAME benchmark COMMAND openfg-benchmark-test)
 
 add_executable(openfg-gpu-probe
   "tools/gpu-probe/main.cpp")
@@ -224,7 +234,7 @@ add_library(openfg-layer SHARED
 target_include_directories(openfg-layer PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
-target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config openfg-control)
+target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config openfg-control openfg-benchmark)
 set_target_properties(openfg-layer PROPERTIES
   PREFIX "lib"
   OUTPUT_NAME "openfg-layer"

@@ -10,6 +10,7 @@
 // breaking the application.
 
 #include "layer.hpp"
+#include "benchmark.hpp"
 #include "config/config.hpp"
 #include "control/control.hpp"
 #include "display.hpp"
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -59,6 +61,24 @@ namespace {
     }
 
     std::FILE* g_log{};
+
+    std::string processLabel() {
+        const auto names = openfg::config::processNames();
+        for (const auto& name : names) {
+            if (name.size() <= 4)
+                continue;
+            std::string lower = name;
+            for (char& c : lower)
+                c = static_cast<char>(
+                    std::tolower(static_cast<unsigned char>(c)));
+            if (!lower.ends_with(".exe"))
+                continue;
+            const size_t separator = name.find_last_of("/\\");
+            return separator == std::string::npos
+                ? name : name.substr(separator + 1);
+        }
+        return names.empty() ? "unknown" : names.front();
+    }
 
     void logLine(const char* format, ...) {
         using namespace std::chrono;
@@ -172,6 +192,7 @@ namespace {
     struct LiveSettings {
         bool overlay{false};
         bool paused{false};
+        bool benchmark{false};
         unsigned multiplier{2};
         double fillFps{0.0};
         unsigned targetFps{0};
@@ -196,6 +217,7 @@ namespace {
         LiveSettings next;
         next.overlay = config.overlay;
         next.paused = false;
+        next.benchmark = config.benchmark;
         next.multiplier = std::clamp(config.multiplier, 2u, 4u);
         next.fillFps = config.fillFps;
         next.targetFps = config.targetFps;
@@ -215,6 +237,8 @@ namespace {
                 next.overlay = *control.overlay;
             if (control.paused)
                 next.paused = *control.paused;
+            if (control.benchmark)
+                next.benchmark = *control.benchmark;
             if (control.multiplier)
                 next.multiplier = *control.multiplier;
             if (control.fillFps)
@@ -241,6 +265,7 @@ namespace {
 
         const bool changed = haveCached &&
             (cached.overlay != next.overlay || cached.paused != next.paused ||
+             cached.benchmark != next.benchmark ||
              cached.multiplier != next.multiplier ||
              cached.fillFps != next.fillFps ||
              cached.targetFps != next.targetFps ||
@@ -250,12 +275,13 @@ namespace {
              cached.attachedSet != next.attachedSet ||
              cached.attached != next.attached);
         if (changed && config.debug) {
-            logLine("%s control: attached=%s overlay=%s paused=%s multiplier=%ux "
-                "fill=%u target=%u max_presented=%d\n", TAG,
+            logLine("%s control: attached=%s overlay=%s paused=%s benchmark=%s "
+                "multiplier=%ux fill=%u target=%u max_presented=%d\n", TAG,
                 next.controlMatches && next.attachedSet
                     ? (next.attached ? "on" : "off") : "config",
                 next.overlay ? "on" : "off",
-                next.paused ? "yes" : "no", next.multiplier,
+                next.paused ? "yes" : "no",
+                next.benchmark ? "on" : "off", next.multiplier,
                 static_cast<unsigned>(next.fillFps), next.targetFps,
                 next.maxPresentedFps);
         }
@@ -510,6 +536,16 @@ namespace {
     std::map<VkSwapchainKHR, std::unique_ptr<FgState>> g_states;
     std::map<VkSwapchainKHR, SwapchainInfo> g_swapchains;
 
+    // Benchmark recording is process-wide so swapchain recreation or a live
+    // setting reset does not split/overwrite one measurement run.
+    struct BenchmarkControl {
+        std::unique_ptr<openfg_layer::BenchmarkRecorder> recorder;
+        bool failed{};
+        std::string csvPath;
+        std::string jsonPath;
+    };
+    BenchmarkControl g_benchmark;
+
     void closeFd(int fd) {
         if (fd >= 0)
             ::close(fd);
@@ -688,6 +724,89 @@ namespace {
         adaptive.reportOverheadSum += ms;
         adaptive.reportOverheadSamples++;
     }
+
+    void stopBenchmark() {
+        if (!g_benchmark.recorder)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        const auto live = g_benchmark.recorder->live(now);
+        const std::string jsonPath = g_benchmark.recorder->jsonPath();
+        const bool written = g_benchmark.recorder->finish(now);
+        if (activeConfig().debug || !written) {
+            logLine("%s benchmark: %s (%llu samples, %llu generated)\n", TAG,
+                written ? jsonPath.c_str() : "summary write failed",
+                static_cast<unsigned long long>(live.sessionSamples),
+                static_cast<unsigned long long>(live.sessionGenerated));
+        }
+        g_benchmark.recorder.reset();
+        g_benchmark.failed = false;
+    }
+
+    void startBenchmark(const SwapchainInfo& swapInfo,
+        const openfg::config::Config& config, const LiveSettings& live) {
+        auto recorder = std::make_unique<openfg_layer::BenchmarkRecorder>();
+        openfg_layer::BenchmarkMetadata metadata;
+        metadata.pid = static_cast<unsigned>(::getpid());
+        metadata.process = processLabel();
+        metadata.display = swapInfo.displayConnector;
+        metadata.displayRefresh = swapInfo.displayRefresh;
+        metadata.width = swapInfo.extent.width;
+        metadata.height = swapInfo.extent.height;
+        metadata.generator = config.generator;
+        metadata.performanceMode = config.performanceMode;
+        metadata.videoSafe = config.videoSafe;
+        metadata.crossGpu = config.crossGpu;
+        metadata.multiplier = live.multiplier;
+        metadata.fillFps = live.fillFps;
+        metadata.targetFps = live.targetFps;
+        metadata.maxPresentedFps = live.maxPresentedFps;
+        std::string error;
+        if (!recorder->start(metadata, activeConfig().benchmarkPath, &error)) {
+            if (!g_benchmark.failed)
+                logLine("%s benchmark: %s\n", TAG, error.c_str());
+            g_benchmark.failed = true;
+            return;
+        }
+        g_benchmark.csvPath = recorder->csvPath();
+        g_benchmark.jsonPath = recorder->jsonPath();
+        if (config.debug) {
+            logLine("%s benchmark: recording %s\n", TAG,
+                recorder->csvPath().c_str());
+        }
+        g_benchmark.recorder = std::move(recorder);
+        g_benchmark.failed = false;
+    }
+
+    void syncBenchmark(const SwapchainInfo& swapInfo,
+        const openfg::config::Config& config, const LiveSettings& live) {
+        if (live.benchmark) {
+            if (!g_benchmark.recorder && !g_benchmark.failed)
+                startBenchmark(swapInfo, config, live);
+        } else {
+            g_benchmark.failed = false;
+            if (g_benchmark.recorder)
+                stopBenchmark();
+        }
+    }
+
+    struct BenchmarkFrameScope {
+        FgState* state{};
+        const LiveSettings* live{};
+        openfg_layer::BenchmarkSample sample;
+        std::chrono::steady_clock::time_point started{};
+
+        ~BenchmarkFrameScope() {
+            if (!state || !g_benchmark.recorder || !live)
+                return;
+            sample.generating = state->adaptive.generating;
+            sample.multiplier = live->multiplier;
+            sample.fillFps = live->fillFps;
+            const auto now = std::chrono::steady_clock::now();
+            sample.overheadMs = std::chrono::duration<double, std::milli>(
+                now - started).count();
+            g_benchmark.recorder->record(now, sample);
+        }
+    };
 
     bool shouldGenerate(
         FgState& state,
@@ -914,6 +1033,29 @@ namespace {
         status.maxPresentedFps = live.maxPresentedFps;
         status.generator = config.generator;
         status.performanceMode = config.performanceMode;
+        if (g_benchmark.recorder) {
+            const auto bench = g_benchmark.recorder->live(now);
+            status.benchmark = true;
+            status.benchmarkCsv = bench.csvPath;
+            status.benchmarkJson = bench.jsonPath;
+            status.benchmarkSamples =
+                static_cast<unsigned long long>(bench.sessionSamples);
+            status.benchmarkAppFps = bench.rolling.appFps;
+            status.benchmarkPresentedFps = bench.rolling.presentedFps;
+            status.benchmarkP50Ms = bench.rolling.frameP50Ms;
+            status.benchmarkP95Ms = bench.rolling.frameP95Ms;
+            status.benchmarkP99Ms = bench.rolling.frameP99Ms;
+            status.benchmarkLow1Fps = bench.rolling.low1Fps;
+            status.benchmarkLow01Fps = bench.rolling.low01Fps;
+            status.benchmarkJitterMs = bench.rolling.jitterMs;
+            status.benchmarkOverheadMs = bench.rolling.overheadMeanMs;
+            status.benchmarkOverheadP95Ms = bench.rolling.overheadP95Ms;
+            g_benchmark.recorder->maybeCheckpoint(now);
+        } else {
+            status.benchmark = false;
+            status.benchmarkCsv = g_benchmark.csvPath;
+            status.benchmarkJson = g_benchmark.jsonPath;
+        }
         openfg_layer::writeStatus(status);
 
         adaptive.statusLast = now;
@@ -1455,8 +1597,10 @@ void destroyDevice(VkDevice device) {
         else
             ++swapIt;
     }
-    if (g_states.empty())
+    if (g_states.empty()) {
+        stopBenchmark();
         clearStatus();
+    }
 }
 
 std::atomic<uint64_t> g_presentIdCounter{0};
@@ -1514,8 +1658,11 @@ void pollPresentLatency(FgState& state, const LayerDeviceFns& fns) {
         if (result == VK_TIMEOUT)
             break;
         if (result == VK_SUCCESS) {
-            state.adaptive.presentLatencies.push_back(
-                std::chrono::duration<double, std::milli>(now - submitted).count());
+            const double latencyMs =
+                std::chrono::duration<double, std::milli>(now - submitted).count();
+            state.adaptive.presentLatencies.push_back(latencyMs);
+            if (g_benchmark.recorder)
+                g_benchmark.recorder->observePresentLatency(latencyMs);
         }
         state.adaptive.pendingPresents.pop_front();
     }
@@ -1830,6 +1977,7 @@ VkResult present(
     auto stateIt = g_states.find(swapchain);
     if (!active) {
         if (stateIt != g_states.end() && stateIt->second->wasActive) {
+            stopBenchmark();
             resetState(*stateIt->second);
             stateIt->second->wasActive = false;
             clearStatus();
@@ -1855,7 +2003,7 @@ VkResult present(
     state->swapchain = swapchain;
     state->displayRefresh = swapInfo.displayRefresh;
     const auto& config = activeConfig();
-    const std::string generatorName = config.generator;
+    syncBenchmark(swapInfo, config, live);
     if (!g_sessionLogged) {
         g_sessionLogged = true;
         std::string cap = "off";
@@ -1887,6 +2035,7 @@ VkResult present(
     state->adaptive.reportPresents++;
 
     const auto layerStart = std::chrono::steady_clock::now();
+    BenchmarkFrameScope bench{state, &live, {}, layerStart};
 
     // Apply live setting changes from the runtime control file.
     if (state->appliedLive) {
@@ -2176,6 +2325,7 @@ VkResult present(
     }
     const auto generateEnd = std::chrono::steady_clock::now();
 
+    bench.sample.generated = generatedCount;
     state->adaptive.reportGenerated += generatedCount;
 
     VkPresentInfoKHR originalPresent = *presentInfo;
@@ -2190,15 +2340,24 @@ VkResult present(
     const auto presentEnd = std::chrono::steady_clock::now();
 
     auto& path = state->adaptive;
-    path.reportSourceMs += std::chrono::duration<double, std::milli>(
+    const double sourceMs = std::chrono::duration<double, std::milli>(
         sourceEnd - layerStart).count();
-    path.reportGenerateMs += std::chrono::duration<double, std::milli>(
+    const double generateMs = std::chrono::duration<double, std::milli>(
         generateEnd - sourceEnd).count();
-    path.reportCopyMs += std::chrono::duration<double, std::milli>(
+    const double copyMs = std::chrono::duration<double, std::milli>(
         copyEnd - generateEnd).count();
-    path.reportPresentMs += std::chrono::duration<double, std::milli>(
+    const double presentMs = std::chrono::duration<double, std::milli>(
         presentEnd - copyEnd).count();
+    path.reportSourceMs += sourceMs;
+    path.reportGenerateMs += generateMs;
+    path.reportCopyMs += copyMs;
+    path.reportPresentMs += presentMs;
     path.reportPathSamples++;
+    bench.sample.sourceMs = sourceMs;
+    bench.sample.generateMs = generateMs;
+    bench.sample.copyMs = copyMs;
+    bench.sample.presentMs = presentMs;
+    bench.sample.pathValid = true;
     recordOverhead(path, std::chrono::duration<double, std::milli>(
         presentEnd - layerStart).count());
 

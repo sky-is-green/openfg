@@ -38,6 +38,7 @@ design.
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
+| **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
 | **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model, SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
@@ -198,6 +199,7 @@ For the active game it can, without restarting:
 - pick 2x, 3x or 4x directly (`multiplier`),
 - set the fill target (`fill_fps`) and manual start-below source rate
   (`target_fps`),
+- start/stop benchmark recording with live p50/p95 and 1% low readouts,
 - reset live overrides back to the saved config,
 - adjust its own background transparency.
 
@@ -237,7 +239,9 @@ Detach resets the generator and clears the status file. Overlay layout
 overrides (`overlay_position`, `overlay_margin`, `overlay_opacity`,
 `overlay_size`, `overlay_font`, `overlay_detail`, `overlay_items`) use the same
 file; `openfg-cli control show` prints them and **Reset live** in the OSD
-clears them back to the saved config layout.
+clears them back to the saved config layout. `benchmark = true|false` starts
+or stops the structured benchmark recorder; see
+[docs/BENCHMARK.md](docs/BENCHMARK.md).
 
 `openfg-cli control` exposes the same channel for scripts and desktop shortcut
 fallbacks:
@@ -250,6 +254,7 @@ openfg-cli control multiplier 2
 openfg-cli control fill-fps 165
 openfg-cli control target-fps 82
 openfg-cli control max-presented-fps -1
+openfg-cli control benchmark on
 openfg-cli control toggle-overlay
 openfg-cli control reset
 ```
@@ -487,6 +492,8 @@ config, not a partial override, so copy the settings you want it to use.
 | `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. Live via OSD/control. |
 | `max_presented_fps` | `0` | Presented-frame cap; also sets the automatic activation threshold when non-zero. `-1` = detected display refresh; `0` = off. Live via control. |
 | `present_timing` | `false` | Present-id/wait latency instrumentation. |
+| `benchmark` | `false` | Record per-frame CSV samples and a JSON summary while the layer is active. Live via OSD/GUI/control. |
+| `benchmark_path` | `""` | Benchmark path/prefix; empty = timestamped files under `$XDG_STATE_HOME/openfg/benchmark/`. |
 | `debug` | `false` | Per-frame logging to stderr. |
 | `[hotkeys] toggle_overlay` | `"Meta+Shift+O"` | Global overlay toggle registered by `openfg-tray`; empty disables. |
 | `[hotkeys] pause_generation` | `"Meta+Shift+G"` | Global pause/resume shortcut. |
@@ -500,8 +507,9 @@ config, not a partial override, so copy the settings you want it to use.
 Environment overrides: `OPENFG_ENABLE`, `OPENFG_GPU`, `OPENFG_CROSS_GPU`,
 `OPENFG_MULTIPLIER`, `OPENFG_FILL_FPS`, `OPENFG_TARGET_FPS`, `OPENFG_MAX_PRESENTED_FPS`,
 `OPENFG_PERFORMANCE_MODE`, `OPENFG_GENERATOR`, `OPENFG_PACING`,
-`OPENFG_EXTRA_SWAPCHAIN_IMAGES`, `OPENFG_PRESENT_TIMING`, `OPENFG_DEBUG`,
-`OPENFG_REFRESH`, `OPENFG_NO_UI_MASK` and `OPENFG_OVERLAY`.
+`OPENFG_EXTRA_SWAPCHAIN_IMAGES`, `OPENFG_PRESENT_TIMING`, `OPENFG_BENCHMARK`,
+`OPENFG_BENCHMARK_PATH`, `OPENFG_DEBUG`, `OPENFG_REFRESH`,
+`OPENFG_NO_UI_MASK` and `OPENFG_OVERLAY`.
 
 ### Launch options
 
@@ -537,6 +545,9 @@ OPENFG_LOG=/path/to/openfg.log %command%
 
 # Pin the generator and pacing
 OPENFG_GENERATOR=ffx OPENFG_PACING=capped %command%
+
+# Record benchmark CSV/JSON to an explicit prefix
+OPENFG_BENCHMARK=1 OPENFG_BENCHMARK_PATH=/tmp/openfg-bench/run %command%
 
 # Force debug logging
 OPENFG_DEBUG=1 %command%
@@ -635,7 +646,8 @@ Near term (layer and control panel):
       profile editor.
 - [ ] Overlay extras: custom TTF fonts, item ordering/per-item detail,
       frametime graph, 1% low and optional GPU/CPU metrics.
-- [ ] Benchmark/telemetry mode: live p50/p95, overhead, CSV/JSON export.
+- [x] Benchmark/telemetry mode: live p50/p95/p99, 1%/0.1% lows, jitter,
+      overhead, per-mode buckets, CSV/JSON export and partial checkpoints.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [ ] Reduce start/stop churn and improve frame pacing.
 - [ ] HDR/VRR-aware presentation and pacing.
@@ -794,6 +806,11 @@ python3 tools/tile_bench.py --width 2560 --height 1440
 
 # Summarise one or more layer logs
 python3 tools/openfg-report.py raw/*.log --detail
+
+# Live benchmark mode (or set benchmark = true / OPENFG_BENCHMARK=1)
+openfg-cli control benchmark on
+# CSV and JSON are written to $XDG_STATE_HOME/openfg/benchmark/
+# or the configured benchmark_path; see docs/BENCHMARK.md
 ```
 
 Scaler checks:
@@ -951,6 +968,7 @@ Flatpak packages are not published yet.
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build/test workflow, licensing rules and pull-request checklist |
 | [docs/VIDEO.md](docs/VIDEO.md) | mpv setup, scene-cut guard, video limitations |
 | [docs/REPORTING.md](docs/REPORTING.md) | Layer-log metrics and `openfg-report` |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Live benchmark/telemetry mode, CSV/JSON fields and methodology |
 | [docs/MODEL-CONTRACT.md](docs/MODEL-CONTRACT.md) | Neural model package and fixed test-vector contract |
 | [docs/SCALER.md](docs/SCALER.md) | Companion scaler architecture, capture backends, upscaler interfaces |
 | [tools/scaler-lab/DATASET.md](tools/scaler-lab/DATASET.md) | scaler-lab dataset schema and capture protocol |

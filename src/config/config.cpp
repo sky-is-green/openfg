@@ -476,6 +476,10 @@ bool validate(const Config& config, std::string& error) {
         error = "openfg.fill_fps must be between 0 and 1000";
         return false;
     }
+    if (config.benchmarkPath.find_first_of("\r\n") != std::string::npos) {
+        error = "openfg.benchmark_path must be a single-line path";
+        return false;
+    }
     auto validHotkey = [](const std::string& value) {
         if (value.size() > 120)
             return false;
@@ -668,7 +672,8 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "openfg.target_fps", "openfg.max_presented_fps",
             "openfg.performance_mode", "openfg.generator", "openfg.pacing",
             "openfg.extra_swapchain_images",
-            "openfg.present_timing", "openfg.debug",
+            "openfg.present_timing", "openfg.benchmark",
+            "openfg.benchmark_path", "openfg.debug",
             "overlay.position", "overlay.margin", "overlay.opacity",
             "overlay.size", "overlay.font", "overlay.detail",
             "overlay.items",
@@ -699,6 +704,9 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getString(values, "openfg", "extra_swapchain_images",
                 config.extraSwapchainImages, error) ||
             !getBool(values, "openfg", "present_timing", config.presentTiming, error) ||
+            !getBool(values, "openfg", "benchmark", config.benchmark, error) ||
+            !getString(values, "openfg", "benchmark_path",
+                config.benchmarkPath, error) ||
             !getBool(values, "openfg", "debug", config.debug, error) ||
             !getUnsigned(values, "openfg", "fill_fps", fillFps, error) ||
             !getBool(values, "openfg", "overlay", config.overlay, error) ||
@@ -823,6 +831,10 @@ LoadResult load(const std::filesystem::path& path) {
     }
     if (const auto value = envBool("OPENFG_PRESENT_TIMING"); value)
         config.presentTiming = *value;
+    if (const auto value = envBool("OPENFG_BENCHMARK"); value)
+        config.benchmark = *value;
+    if (const char* path = std::getenv("OPENFG_BENCHMARK_PATH"); path && *path)
+        config.benchmarkPath = path;
     if (const auto value = envBool("OPENFG_DEBUG"); value)
         config.debug = *value;
 
@@ -1178,6 +1190,16 @@ extra_swapchain_images = "auto"
 # presents, so leave it off for normal use.
 present_timing = false
 
+# Record benchmark mode while active: per-frame CSV samples plus a JSON
+# summary with p50/p95/p99 frame times, 1%/0.1% lows, jitter, overhead and
+# per-mode buckets. Can also be toggled live from the OSD, CLI control file or
+# the control panel. Requires the layer to be active.
+benchmark = false
+
+# Benchmark CSV/JSON path or prefix. Empty = automatic file under
+# $XDG_STATE_HOME/openfg/benchmark/. A .csv or .json suffix selects the pair.
+benchmark_path = ""
+
 # Log generated frames and present results to stderr.
 debug = false
 
@@ -1271,6 +1293,9 @@ std::string toToml(const Config& config) {
     result += "extra_swapchain_images = " + quote(config.extraSwapchainImages) + "\n";
     result += std::string("present_timing = ") +
         (config.presentTiming ? "true" : "false") + "\n";
+    result += std::string("benchmark = ") +
+        (config.benchmark ? "true" : "false") + "\n";
+    result += "benchmark_path = " + quote(config.benchmarkPath) + "\n";
     result += std::string("debug = ") + (config.debug ? "true" : "false") + "\n\n";
     result += "[overlay]\n";
     result += "position = " + quote(config.overlayOptions.position) + "\n";

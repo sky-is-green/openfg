@@ -94,8 +94,8 @@ namespace {
 }
 
 bool State::empty() const {
-    return pid == 0 && !attached && !overlay && !paused && !multiplier &&
-        !fillFps && !targetFps && !maxPresentedFps &&
+    return pid == 0 && !attached && !overlay && !paused && !benchmark &&
+        !multiplier && !fillFps && !targetFps && !maxPresentedFps &&
         !overlayPosition && !overlayMargin && !overlayOpacity &&
         !overlaySize && !overlayFont && !overlayDetail && !overlayItems;
 }
@@ -148,7 +148,7 @@ bool parse(const std::string& text, State& state, std::string& error) {
                     ": invalid pid");
             parsed.pid = static_cast<unsigned>(value);
         } else if (key == "overlay" || key == "paused" ||
-                   key == "attached") {
+                   key == "attached" || key == "benchmark") {
             bool value{};
             if (!parseBool(valueText, value))
                 return fail(error, "line " + std::to_string(lineNumber) +
@@ -157,6 +157,8 @@ bool parse(const std::string& text, State& state, std::string& error) {
                 parsed.overlay = value;
             else if (key == "paused")
                 parsed.paused = value;
+            else if (key == "benchmark")
+                parsed.benchmark = value;
             else
                 parsed.attached = value;
         } else if (key == "multiplier") {
@@ -245,6 +247,8 @@ std::string serialize(const State& state) {
         line("overlay", *state.overlay ? "true" : "false");
     if (state.paused)
         line("paused", *state.paused ? "true" : "false");
+    if (state.benchmark)
+        line("benchmark", *state.benchmark ? "true" : "false");
     if (state.multiplier)
         line("multiplier", std::to_string(*state.multiplier));
     if (state.fillFps)

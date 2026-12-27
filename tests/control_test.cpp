@@ -27,6 +27,7 @@ int main() {
     State state;
     std::string error;
     expect(parse("pid = 42\nattached = true\noverlay = true\npaused = off\n"
+                 "benchmark = true\n"
                  "multiplier = 3\nfill_fps = 165\ntarget_fps = 60\n"
                  "max_presented_fps = -1\n"
                  "overlay_position = top-right\noverlay_margin = 12\n"
@@ -40,6 +41,7 @@ int main() {
     expect(state.attached && *state.attached, "attached parsed");
     expect(state.overlay && *state.overlay, "overlay parsed");
     expect(state.paused && !*state.paused, "paused parsed");
+    expect(state.benchmark && *state.benchmark, "benchmark parsed");
     expect(state.multiplier && *state.multiplier == 3, "multiplier parsed");
     expect(state.fillFps && *state.fillFps == 165, "fill_fps parsed");
     expect(state.targetFps && *state.targetFps == 60, "target_fps parsed");
@@ -65,6 +67,7 @@ int main() {
     expect(roundTrip.pid == state.pid && roundTrip.attached == state.attached &&
         roundTrip.overlay == state.overlay &&
         roundTrip.paused == state.paused &&
+        roundTrip.benchmark == state.benchmark &&
         roundTrip.multiplier == state.multiplier &&
         roundTrip.fillFps == state.fillFps &&
         roundTrip.targetFps == state.targetFps &&

@@ -203,8 +203,14 @@ class OsdWindow(QtWidgets.QWidget):
         self.pause_check.setToolTip(
             "Pause or resume frame generation without restarting the game")
         self.pause_check.toggled.connect(self._on_pause)
+        self.benchmark_check = QtWidgets.QCheckBox("Benchmark")
+        self.benchmark_check.setToolTip(
+            "Record per-frame CSV samples and a JSON summary for the active "
+            "game without restarting it")
+        self.benchmark_check.toggled.connect(self._on_benchmark)
         toggles.addWidget(self.overlay_check)
         toggles.addWidget(self.pause_check)
+        toggles.addWidget(self.benchmark_check)
         toggles.addStretch(1)
         layout.addLayout(toggles)
 
@@ -298,6 +304,7 @@ class OsdWindow(QtWidgets.QWidget):
         self._controls = (
             self.overlay_check,
             self.pause_check,
+            self.benchmark_check,
             *self.mult_buttons.values(),
             self.fill_spin,
             self.target_spin,
@@ -377,6 +384,11 @@ class OsdWindow(QtWidgets.QWidget):
             "Resume generation" if checked else "Pause generation")
         self._write({"paused": bool(checked)})
 
+    def _on_benchmark(self, checked):
+        if self._loading:
+            return
+        self._write({"benchmark": bool(checked)})
+
     def _on_multiplier(self, value):
         if self._loading:
             return
@@ -406,6 +418,7 @@ class OsdWindow(QtWidgets.QWidget):
                 "attached": True,
                 "overlay": None,
                 "paused": None,
+                "benchmark": None,
                 "multiplier": None,
                 "fill_fps": None,
                 "target_fps": None,
@@ -439,6 +452,8 @@ class OsdWindow(QtWidgets.QWidget):
             self.pause_check.setChecked(paused)
             self.pause_check.setText(
                 "Resume generation" if paused else "Pause generation")
+            self.benchmark_check.setChecked(
+                bool(status.get("benchmark", False)))
             multiplier = int(status.get("multiplier", 2))
             for value, button in self.mult_buttons.items():
                 button.setChecked(value == multiplier)
@@ -468,12 +483,21 @@ class OsdWindow(QtWidgets.QWidget):
         app_fps = float(status.get("app_fps", 0.0) or 0.0)
         presented = float(status.get("presented_fps", 0.0) or 0.0)
         overhead = float(status.get("overhead_ms", 0.0) or 0.0)
+        benchmark = bool(status.get("benchmark", False))
+        bench_p50 = float(status.get("benchmark_p50_ms", 0.0) or 0.0)
+        bench_p95 = float(status.get("benchmark_p95_ms", 0.0) or 0.0)
+        bench_low1 = float(status.get("benchmark_low1_fps", 0.0) or 0.0)
         state = str(status.get("state") or "idle")
         paused = bool(status.get("paused")) or state == "paused"
         self.fps_label.setText(f"{app_fps:.1f} → {presented:.1f} fps")
         self.process_label.setText(process)
-        self.detail_label.setText(
-            f"app → presented  ·  {overhead:.2f} ms overhead")
+        if benchmark:
+            self.detail_label.setText(
+                f"{overhead:.2f} ms overhead · p50 {bench_p50:.1f} / "
+                f"p95 {bench_p95:.1f} ms · 1% low {bench_low1:.1f}")
+        else:
+            self.detail_label.setText(
+                f"app → presented  ·  {overhead:.2f} ms overhead")
         if paused:
             badge, color, dot = "PAUSED", "#e5c07b", "#d29922"
         elif state == "generating":
@@ -488,9 +512,18 @@ class OsdWindow(QtWidgets.QWidget):
         cap = status.get("max_presented_fps", 0)
         cap_text = "auto" if int(cap) < 0 else ("off" if int(cap) == 0
                                                else f"{int(cap)} fps")
-        self.note_label.setText(
+        note = (
             f"{generator} · {'half-res' if performance else 'full-res'} · "
             f"cap {cap_text} · generator/GPU need a restart")
+        if benchmark:
+            note += " · benchmark recording"
+        self.note_label.setText(note)
+        if benchmark:
+            self.detail_label.setToolTip(
+                f"CSV: {status.get('benchmark_csv', '')}\n"
+                f"Summary: {status.get('benchmark_json', '')}")
+        else:
+            self.detail_label.setToolTip("")
 
     def _sync_status(self):
         status = read_status()

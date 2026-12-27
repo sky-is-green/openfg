@@ -20,6 +20,7 @@ struct State {
     std::optional<bool> attached;
     std::optional<bool> overlay;
     std::optional<bool> paused;
+    std::optional<bool> benchmark;
     std::optional<unsigned> multiplier;
     std::optional<unsigned> fillFps;
     std::optional<unsigned> targetFps;

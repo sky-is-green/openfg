@@ -80,6 +80,11 @@ struct Config {
     /// Enable present-id/wait instrumentation. It can make the compositor pace
     /// presents, so it is off by default.
     bool presentTiming{false};
+    /// Record per-frame benchmark samples to CSV and a JSON summary.
+    bool benchmark{false};
+    /// Output path or prefix for benchmark files; empty = automatic state-dir
+    /// path. A `.csv`/`.json` suffix selects the matching pair explicitly.
+    std::string benchmarkPath;
     bool debug{false};
     /// Global shortcuts registered by openfg-tray. Qt key sequence syntax;
     /// an empty string disables that shortcut.

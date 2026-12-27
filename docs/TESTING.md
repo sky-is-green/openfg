@@ -51,6 +51,7 @@ max_presented_fps = -1
 pacing = "adaptive"
 performance_mode = false
 extra_swapchain_images = "auto"
+benchmark = false
 debug = false
 
 [video]
@@ -177,6 +178,21 @@ between them:
     persists. Save once with a legacy `[processes]` section in the config and
     confirm the section is dropped; confirm custom `[overlay]` settings are
     written by the GUI and preserved when editing/creating profiles.
+15. **Benchmark mode** — with the test game running, toggle the OSD
+    **Benchmark** checkbox or run `openfg-cli control benchmark on` (also
+    test the control panel's **Start live benchmark** button and
+    `benchmark = true` in a config). Confirm `status.json` reports
+    `benchmark: true` with rolling p50/p95/overhead values, the OSD/control
+    panel show them, and a `.csv` plus `.json` appear under
+    `$XDG_STATE_HOME/openfg/benchmark/` (or the configured
+    `benchmark_path` prefix). Check the CSV has one row per real frame and
+    the JSON has `overall` and `modes` buckets; wait at least 5 seconds and
+    verify a partial JSON checkpoint (`"complete": false`) exists before the
+    final `"complete": true` summary. Toggle generation (gate or pause) and
+    confirm `idle`/`generating Nx` buckets split accordingly. Toggle
+    benchmark off and confirm the JSON is finalized; recreate/resize the
+    window and confirm a running benchmark continues in the same files.
+    With `present_timing = true`, confirm `present_latency_ms` has samples.
 
 ## Synthetic present benchmark
 

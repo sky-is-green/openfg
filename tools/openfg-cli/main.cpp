@@ -31,9 +31,12 @@ namespace {
             "  control [--pid PID] <setting> <value>\n"
             "  control [--pid PID] toggle-overlay\n"
             "  control [--pid PID] toggle-pause\n"
+            "  control [--pid PID] benchmark on|off\n"
+            "  control [--pid PID] toggle-benchmark\n"
             "  control [--pid PID | --all] reset\n"
-            "  settings: overlay on|off, pause on|off, multiplier 2|3|4,\n"
-            "            fill-fps N, target-fps N, max-presented-fps -1|0|N\n"
+            "  settings: overlay on|off, pause on|off, benchmark on|off,\n"
+            "            multiplier 2|3|4, fill-fps N, target-fps N,\n"
+            "            max-presented-fps -1|0|N\n"
             "\n"
             "OPENFG_CONFIG overrides the path. OPENFG_* environment variables\n"
             "override individual settings.\n",
@@ -393,28 +396,35 @@ namespace {
             return true;
         };
 
-        if (action == "overlay" || action == "pause") {
+        if (action == "overlay" || action == "pause" ||
+            action == "benchmark") {
             bool value{};
             if (!parseValue(value, action.c_str()))
                 return 2;
             if (action == "overlay")
                 state.overlay = value;
-            else
+            else if (action == "pause")
                 state.paused = value;
+            else
+                state.benchmark = value;
         } else if (action == "pause-generation") {
             bool value{};
             if (!parseValue(value, "pause-generation"))
                 return 2;
             state.paused = value;
-        } else if (action == "toggle-overlay" || action == "toggle-pause") {
+        } else if (action == "toggle-overlay" || action == "toggle-pause" ||
+                   action == "toggle-benchmark") {
             if (rest.size() != 1) {
                 usage();
                 return 2;
             }
             const bool isOverlay = action == "toggle-overlay";
-            const std::string key = isOverlay ? "overlay" : "paused";
+            const bool isPause = action == "toggle-pause";
+            const std::string key = isOverlay ? "overlay"
+                : (isPause ? "paused" : "benchmark");
             bool current{};
-            const auto& field = isOverlay ? state.overlay : state.paused;
+            const auto& field = isOverlay ? state.overlay
+                : (isPause ? state.paused : state.benchmark);
             if (field) {
                 current = *field;
             } else if (status.pid == targetPid) {
@@ -423,8 +433,10 @@ namespace {
             }
             if (isOverlay)
                 state.overlay = !current;
-            else
+            else if (isPause)
                 state.paused = !current;
+            else
+                state.benchmark = !current;
         } else if (action == "multiplier") {
             unsigned value{};
             if (rest.size() != 2 || !parseUnsigned(rest[1], value) ||
