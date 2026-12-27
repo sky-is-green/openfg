@@ -52,7 +52,7 @@ OVERLAY_ITEMS = (
     ("fill", "Fill target", "Fill target FPS (or off)"),
     ("gate", "Activation gate", "Start-below and max-presented gate values"),
     ("overhead", "Layer overhead", "Layer present-path overhead in ms"),
-    ("graph", "Frametime graph", "Recent frame-time sparkline below the text"),
+    ("graph", "Frametime graph", "Recent frame-time line graph below the text"),
 )
 
 OVERLAY_POSITIONS = (
@@ -1404,7 +1404,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         overlay_layout.addWidget(hint(
             "Pick items in the order below. Text items stack one per line or "
-            "join on one line; graph draws a frametime sparkline. Fewer "
+            "join on one line; graph draws a frametime line. Fewer "
             "items make a smaller bar."))
         items_grid = QtWidgets.QGridLayout()
         items_grid.setHorizontalSpacing(14)

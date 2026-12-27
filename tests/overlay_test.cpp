@@ -185,11 +185,11 @@ int main() {
         "graph pixels use theme graph color");
     const size_t graphPixels = countColor(graphImage, theme.graph);
     expect(graphPixels > 3 && graphPixels < 60,
-        "frametime graph keeps spaced dots joined by a thin line");
+        "frametime graph is a thin line without large dot markers");
     const auto flatGraph = renderOverlayFrame(info, options, 60, 60,
         telemetry, theme, {10.0, 10.0});
     expect(countColor(flatGraph, theme.graph) == 3,
-        "two flat dots are bridged by one thin line pixel at 2x");
+        "two flat points render as one thin line at 2x");
     const auto emptyGraph = renderOverlayFrame(info, options, 60, 60,
         telemetry, theme, {});
     expect(emptyGraph.width > 0 && emptyGraph.height > 0,

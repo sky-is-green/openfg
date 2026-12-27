@@ -19,7 +19,7 @@ OpenFG reads the themes folder with the same config directory as `conf.toml`.
 In the control panel, **In-game overlay → Theme** lists available themes;
 use **Refresh** after adding a file and **Folder…** to open the directory.
 The preview box uses the theme's `background` and `text` colors immediately;
-the `graph` color appears in the in-game frame-time dotmap.
+the `graph` color appears in the in-game frame-time line graph.
 
 ## File format
 
@@ -48,7 +48,7 @@ graph = "#7ec699ff"
 | `name` | file name | Optional label in the control panel. |
 | `background` | `#000000ff` | Panel background color and alpha. |
 | `text` | `#ffffffff` | Overlay lettering color and alpha. |
-| `graph` | `#ffffffff` | Frame-time dotmap color and alpha. |
+| `graph` | `#ffffffff` | Frame-time line graph color and alpha. |
 
 Missing keys keep their defaults. Unknown keys or bad colors make the file
 invalid; OpenFG logs a warning and falls back to the neutral default palette.
@@ -63,8 +63,8 @@ invalid; OpenFG logs a warning and falls back to the neutral default palette.
 
 For example, `background = "#0d1117cc"` is a mostly-opaque dark blue-grey box
 (about 80% alpha), while `background = "#00000000"` makes the box fully
-transparent and leaves only the text/dotmap. `text = "#ffd166ff"` gives warm
-amber lettering, and `graph = "#ff6b6bff"` gives a red error/spike dotmap.
+transparent and leaves only the text/graph. `text = "#ffd166ff"` gives warm
+amber lettering, and `graph = "#ff6b6bff"` gives a red error/spike line.
 
 ## Selecting a theme
 
@@ -88,7 +88,7 @@ application starts. If you edit a theme file while it is already selected,
 reselect it (select another theme and back, or Apply live after changing the
 selection) or restart the game to reload the new colors.
 
-## Example: transparent box with a colored dotmap
+## Example: transparent box with a colored graph
 
 ```toml
 name = "Minimal"

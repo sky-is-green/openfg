@@ -622,9 +622,6 @@ OverlayImage renderOverlayFrame(const OverlayInfo& info,
             const double range = maxMs - minMs;
             const uint32_t firstColumn = columns -
                 static_cast<uint32_t>(sampleCount);
-            const uint32_t dotSize = std::max<uint32_t>(
-                1u, (scale + 1) / 2);
-            const uint32_t dotOffset = (scale - dotSize) / 2;
             auto drawLine = [&](uint32_t x0, uint32_t y0,
                                 uint32_t x1, uint32_t y1) {
                 int x = static_cast<int>(x0);
@@ -664,23 +661,19 @@ OverlayImage renderOverlayFrame(const OverlayInfo& info,
                     : 0.0;
                 const uint32_t row = static_cast<uint32_t>(std::lround(
                     norm * static_cast<double>(rows - 1)));
-                const uint32_t dotX = padding +
+                const uint32_t pointX = padding +
                     (firstColumn + static_cast<uint32_t>(i)) * scale +
-                    dotOffset;
-                const uint32_t dotY = graphTop +
-                    (rows - 1 - row) * scale + dotOffset;
-                const uint32_t centerX = dotX + dotSize / 2;
-                const uint32_t centerY = dotY + dotSize / 2;
-                if (havePrevious)
-                    drawLine(previousX, previousY, centerX, centerY);
-                for (uint32_t dy = 0; dy < dotSize; dy++) {
-                    for (uint32_t dx = 0; dx < dotSize; dx++) {
-                        writePixel(image.rgba, image.width, image.height,
-                            dotX + dx, dotY + dy, theme.graph);
-                    }
+                    scale / 2;
+                const uint32_t pointY = graphTop +
+                    (rows - 1 - row) * scale + scale / 2;
+                if (havePrevious) {
+                    drawLine(previousX, previousY, pointX, pointY);
+                } else {
+                    writePixel(image.rgba, image.width, image.height,
+                        pointX, pointY, theme.graph);
                 }
-                previousX = centerX;
-                previousY = centerY;
+                previousX = pointX;
+                previousY = pointY;
                 havePrevious = true;
             }
         }

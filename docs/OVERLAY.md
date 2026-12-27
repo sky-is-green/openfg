@@ -39,15 +39,15 @@ panel sets single-line layout, compact detail/font, 2x size and
 | `fill` | Fill target (explicit, auto/display refresh, or off) |
 | `gate` | Start-below threshold and max-presented cap |
 | `overhead` | Layer present-path overhead in ms |
-| `graph` | Recent real-frame-time dotmap below the text |
+| `graph` | Recent real-frame-time line graph below the text |
 
 The `p99`, `low1` and `low01` values use the same rolling definitions as
 benchmark mode: a 1% or 0.1% low is the average of the slowest 1%/0.1% real
 frames converted to FPS, computed over the recent frame window. Before enough
 samples exist the items show `--`. `graph` has no text segment; it reserves a
-small area for a dotmap with one dot per time slot, joined by a thin line,
-auto-scaled between the shortest and longest frame in the visible window
-(flat timings sit on the baseline; longer frames climb upward).
+small area for a thin line graph, auto-scaled between the shortest and
+longest frame in the visible window (flat timings sit on the baseline; longer
+frames climb upward) with no dot markers over the line.
 
 ## User-made themes
 
