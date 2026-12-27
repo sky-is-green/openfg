@@ -16,6 +16,7 @@
 #include "display.hpp"
 #include "openfg_backend.hpp"
 #include "overlay.hpp"
+#include "pacing.hpp"
 #include "status.hpp"
 
 #include <vulkan/vulkan.h>
@@ -282,7 +283,7 @@ namespace {
                 next.overlay ? "on" : "off",
                 next.paused ? "yes" : "no",
                 next.benchmark ? "on" : "off", next.multiplier,
-                static_cast<unsigned>(next.fillFps), next.targetFps,
+                static_cast<int>(next.fillFps), next.targetFps,
                 next.maxPresentedFps);
         }
         cached = next;
@@ -312,7 +313,7 @@ namespace {
         info.videoSafe = config.videoSafe;
         info.crossGpu = config.crossGpu;
         info.multiplier = live.multiplier;
-        info.fillFps = static_cast<unsigned>(live.fillFps);
+        info.fillFps = static_cast<int>(live.fillFps);
         info.targetFps = live.targetFps;
         info.maxPresentedFps = live.maxPresentedFps;
         info.overheadMs = overheadMs;
@@ -463,7 +464,7 @@ namespace {
         bool generating{false};
         bool resetPending{false};
 
-        double fillOwed{};
+        openfg_layer::FractionalPacer fillPacer;
         std::chrono::steady_clock::time_point fillLast{};
         bool pausedReset{false};
 
@@ -650,38 +651,6 @@ namespace {
         return true;
     }
 
-    struct TargetLimit {
-        double fps{};
-        /// The limit comes from max_presented_fps rather than target_fps.
-        bool presented{};
-    };
-
-    // Effective source-rate cap. `target_fps` is the manual source cap;
-    // `max_presented_fps` expresses the same limit in presented frames, so it
-    // automatically tracks the multiplier. -1 means the detected refresh.
-    TargetLimit effectiveTarget(
-        const FgState& state,
-        const LiveSettings& live
-    ) {
-        const double manual = live.targetFps > 0
-            ? static_cast<double>(live.targetFps)
-            : 0.0;
-        if (live.maxPresentedFps == 0)
-            return { manual, false };
-
-        const double presented = live.maxPresentedFps < 0
-            ? state.displayRefresh
-            : static_cast<double>(live.maxPresentedFps);
-        if (presented <= 0.0)
-            return { manual, false };
-
-        const double capped =
-            presented / static_cast<double>(std::clamp(live.multiplier, 2u, 4u));
-        if (manual > 0.0 && manual < capped)
-            return { manual, false };
-        return { capped, true };
-    }
-
     size_t latencyBin(double ms) {
         if (!(ms > 0.0))
             return 0;
@@ -808,6 +777,11 @@ namespace {
         }
     };
 
+    void resetFill(AdaptiveState& adaptive) {
+        adaptive.fillLast = {};
+        adaptive.fillPacer.reset();
+    }
+
     bool shouldGenerate(
         FgState& state,
         const openfg::config::Config& config,
@@ -823,8 +797,7 @@ namespace {
                 // fresh real frame instead of the one before the pause.
                 adaptive.pausedReset = true;
                 adaptive.resetPending = true;
-                adaptive.fillLast = {};
-                adaptive.fillOwed = 0.0;
+                resetFill(adaptive);
                 adaptive.aboveSince = {};
                 adaptive.belowSince = {};
             }
@@ -861,20 +834,21 @@ namespace {
             return false;
         }
 
-        const TargetLimit limit = effectiveTarget(state, live);
-        const double target = limit.fps;
+        const bool capped = config.pacing == "capped";
+        const openfg_layer::PacingPlan plan = openfg_layer::resolvePacing(
+            state.displayRefresh, live.fillFps, live.maxPresentedFps,
+            live.multiplier, live.targetFps, capped);
+        const double target = plan.gateSourceFps;
         if (target <= 0.0) {
             adaptive.generating = true;
             return true;
         }
 
-        const bool capped = config.pacing == "capped";
-        // A capped source is expected to sit at the cap. Use a little more
-        // tolerance than the adaptive path so a 60.0 fps cap is not rejected
-        // by measurement jitter around a 60 fps target.
-        const double startThreshold = capped
-            ? target * 1.03
-            : (limit.presented ? target * 1.005 : target * 0.95);
+        // Fill targets use a tight hysteresis around the presented target;
+        // manual and integer-cap gates keep their historical bands. A capped
+        // source sits at the gate, so its tolerance is a little wider.
+        const double startThreshold = plan.startThresholdFps;
+        const double stopThreshold = plan.stopThresholdFps;
 
         auto startGenerating = [&](double fps, const char* mode, double dwellMs) {
             adaptive.generating = true;
@@ -926,7 +900,7 @@ namespace {
                 now - adaptive.generationRequested < milliseconds(200);
             if (justStarted) {
                 adaptive.aboveSince = {};
-            } else if (fps > target * 1.05) {
+            } else if (fps > stopThreshold) {
                 if (adaptive.aboveSince == steady_clock::time_point{}) {
                     adaptive.aboveSince = now;
                     // Capped mode is expected to sit near the cap; crossing
@@ -934,7 +908,7 @@ namespace {
                     if (config.debug && !capped)
                         logLine("%s adaptive: above stop threshold (%.1f fps, "
                             "target %.1f, stop %.1f)\n", TAG, fps, target,
-                            target * 1.05);
+                            stopThreshold);
                 }
                 if (now - adaptive.aboveSince >= seconds(1)) {
                     adaptive.generating = false;
@@ -1065,23 +1039,19 @@ namespace {
     }
 
     /// Frames to insert before this one so that real and generated frames
-    /// together reach `fillFps`. The fraction a frame leaves over is carried
-    /// to the next, so 100 fps filled to 144 gets 44 generated frames.
-    uint32_t fillCount(AdaptiveState& adaptive, double fillFps, uint32_t most) {
+    /// together reach `fillTargetFps`. The fraction a frame leaves over is
+    /// carried to the next frame; a stall resets instead of bursting.
+    uint32_t fillCount(AdaptiveState& adaptive, double fillTargetFps,
+        uint32_t most) {
         using namespace std::chrono;
         const auto now = steady_clock::now();
         const auto last = std::exchange(adaptive.fillLast, now);
         const double elapsed = duration<double>(now - last).count();
         if (last == steady_clock::time_point{} || elapsed > 0.5) {
-            adaptive.fillOwed = 0.0;
+            adaptive.fillPacer.reset();
             return 0;
         }
-        adaptive.fillOwed += elapsed * fillFps - 1.0;
-        const auto count = static_cast<uint32_t>(std::clamp(
-            std::floor(adaptive.fillOwed), 0.0, static_cast<double>(most)));
-        // Neither a stall nor a burst of real frames is made up for later.
-        adaptive.fillOwed = std::clamp(adaptive.fillOwed - count, -1.0, 1.0);
-        return count;
+        return adaptive.fillPacer.update(elapsed, fillTargetFps, most);
     }
 
     bool importImage(
@@ -1556,11 +1526,13 @@ void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
                         display->refreshHz, display->connector.c_str());
                 }
             }
-        } else if (activeConfig().maxPresentedFps < 0) {
+        } else if (activeConfig().maxPresentedFps < 0 ||
+                   activeConfig().fillFps < 0.0) {
             static std::atomic<bool> warned{false};
             if (!warned.exchange(true)) {
                 logLine("%s display refresh detection failed; "
-                    "max_presented_fps = -1 has no effect\n", TAG);
+                    "fill_fps/max_presented_fps = -1 cannot resolve the "
+                    "display refresh\n", TAG);
             }
         }
     }
@@ -2041,22 +2013,18 @@ VkResult present(
     if (state->appliedLive) {
         if (state->appliedMultiplier != live.multiplier) {
             state->adaptive.resetPending = true;
-            state->adaptive.fillLast = {};
-            state->adaptive.fillOwed = 0.0;
+            resetFill(state->adaptive);
             if (config.debug)
                 logLine("%s control: multiplier %u -> %u\n", TAG,
                     state->appliedMultiplier, live.multiplier);
         }
-        if (state->appliedFillFps != live.fillFps) {
-            state->adaptive.fillLast = {};
-            state->adaptive.fillOwed = 0.0;
-        }
+        if (state->appliedFillFps != live.fillFps)
+            resetFill(state->adaptive);
         if (state->appliedTargetFps != live.targetFps ||
             state->appliedMaxPresentedFps != live.maxPresentedFps) {
             state->adaptive.aboveSince = {};
             state->adaptive.belowSince = {};
-            state->adaptive.fillLast = {};
-            state->adaptive.fillOwed = 0.0;
+            resetFill(state->adaptive);
         }
     }
     state->appliedLive = true;
@@ -2134,7 +2102,11 @@ VkResult present(
         // it is visible; otherwise skipped frames would make it flash.
         if (!live.overlay &&
             fns.getFenceStatus(fns.device, state->fence) == VK_NOT_READY) {
-            state->adaptive.fillLast = {};
+            const auto plan = openfg_layer::resolvePacing(
+                state->displayRefresh, live.fillFps, live.maxPresentedFps,
+                live.multiplier, live.targetFps, config.pacing == "capped");
+            if (plan.fillTargetFps <= 0.0)
+                resetFill(state->adaptive);
             state->afterSkip = true;
             uint64_t appPresentId{};
             const VkResult result = presentNext(
@@ -2154,11 +2126,25 @@ VkResult present(
 
     const uint32_t mostFrames = std::min(
         state->multiplier - 1, openfg::kMaxInterpolatedFrames);
-    const double fillFps = live.fillFps;
+    const openfg_layer::PacingPlan pacing = openfg_layer::resolvePacing(
+        state->displayRefresh, live.fillFps, live.maxPresentedFps,
+        live.multiplier, live.targetFps, config.pacing == "capped");
+    const double fillTarget = pacing.fillTargetFps;
     const bool afterSkip = std::exchange(state->afterSkip, false);
-    const uint32_t requestedCount = fillFps > 0.0
-        ? fillCount(state->adaptive, fillFps, mostFrames)
-        : afterSkip ? 0 : mostFrames;
+    uint32_t requestedCount = 0;
+    if (fillTarget > 0.0) {
+        const uint32_t desired = fillCount(
+            state->adaptive, fillTarget, mostFrames);
+        if (afterSkip) {
+            // The skipped pair cannot be interpolated; carry a bounded amount
+            // of the missed target into the next pair instead of losing it.
+            state->adaptive.fillPacer.returnCredit(desired);
+        } else {
+            requestedCount = desired;
+        }
+    } else {
+        requestedCount = afterSkip ? 0 : mostFrames;
+    }
     const uint32_t appImage = presentInfo->pImageIndices[0];
     if (appImage >= state->imageSync.size())
         return presentNext(fns, queue, presentInfo, nextPresent);
@@ -2179,6 +2165,8 @@ VkResult present(
             break;
         generatedCount++;
     }
+    if (generatedCount < requestedCount && fillTarget > 0.0)
+        state->adaptive.fillPacer.returnCredit(requestedCount - generatedCount);
     // With none to insert the frame is still copied: the next one is
     // interpolated from it.
     state->adaptive.statusGenerated += generatedCount;

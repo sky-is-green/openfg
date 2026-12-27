@@ -169,11 +169,14 @@ bool parse(const std::string& text, State& state, std::string& error) {
             parsed.multiplier = static_cast<unsigned>(value);
         } else if (key == "fill_fps" || key == "target_fps") {
             long long value{};
-            if (!parseInteger(valueText, value) || value < 0 || value > 1000)
+            const long long minimum = key == "fill_fps" ? -1 : 0;
+            if (!parseInteger(valueText, value) || value < minimum ||
+                value > 1000)
                 return fail(error, "line " + std::to_string(lineNumber) +
-                    ": " + key + " must be between 0 and 1000");
+                    ": " + key + " must be between " +
+                    std::to_string(minimum) + " and 1000");
             if (key == "fill_fps")
-                parsed.fillFps = static_cast<unsigned>(value);
+                parsed.fillFps = static_cast<int>(value);
             else
                 parsed.targetFps = static_cast<unsigned>(value);
         } else if (key == "max_presented_fps") {

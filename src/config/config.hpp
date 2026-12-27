@@ -52,8 +52,9 @@ struct Config {
     std::string gpu{"auto"};
     bool crossGpu{false};
     unsigned multiplier{2};
-    /// Fill generated frames up to this presented rate. 0 = off.
-    /// (The existing generated/real multiplier is still the upper bound.)
+    /// Fill generated frames up to this presented rate. 0 = off,
+    /// -1 = detected display refresh, >0 = explicit target. The multiplier
+    /// remains the upper bound on generated frames per real frame.
     double fillFps{0.0};
     /// Show the diagnostic overlay. Runtime can toggle it live.
     bool overlay{false};
@@ -63,11 +64,12 @@ struct Config {
     /// native Vulkan games (for example Path of Exile 2 on an sRGB swapchain)
     /// crash if the count changes.
     std::string extraSwapchainImages{"auto"};
-    /// Rate generation starts below, if manual. 0 = off. `multiplier` bounds
-    /// each gap.
+    /// Manual source-rate threshold generation starts below. 0 = off. The
+    /// fill target or max_presented_fps / multiplier also gates when set.
     unsigned targetFps{0};
-    /// Stop generating when the presented rate would exceed this value.
-    /// -1 = detected display refresh, 0 = off, >0 = explicit presents/s.
+    /// Presented-frame cap. -1 = detected display refresh, 0 = off, >0 =
+    /// explicit presents/s. Also clamps the fill target and otherwise sets the
+    /// automatic source gate (cap / multiplier).
     int maxPresentedFps{0};
     /// Skip the full-resolution flow refinement (faster, softer edges).
     bool performanceMode{false};

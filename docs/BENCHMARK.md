@@ -73,7 +73,8 @@ elapsed_ms,app_frame_ms,out_frame_ms,generated,overhead_ms,source_ms,generate_ms
 - `last_present_latency_ms`: latest completed present-latency sample, blank
   until available (requires `present_timing`).
 - `generating`: `1`/`0`; `mode` is `idle` or `generating Nx` (with
-  ` fill <fps>` when `fill_fps` is active).
+  ` fill <fps>` for an explicit fill target or ` fill auto` when
+  `fill_fps = -1` targets the detected display refresh).
 
 ### JSON summary
 

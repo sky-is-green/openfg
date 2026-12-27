@@ -88,6 +88,12 @@ target_include_directories(openfg-benchmark PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_target_properties(openfg-benchmark PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+add_library(openfg-pacing STATIC
+  "src/layer/pacing.cpp")
+target_include_directories(openfg-pacing PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+set_target_properties(openfg-pacing PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 add_library(vkutil STATIC
   "src/vkutil/vkutil.cpp")
 target_include_directories(vkutil PUBLIC
@@ -156,6 +162,10 @@ add_test(NAME control COMMAND openfg-control-test)
 add_executable(openfg-benchmark-test "tests/benchmark_test.cpp")
 target_link_libraries(openfg-benchmark-test PRIVATE openfg-benchmark)
 add_test(NAME benchmark COMMAND openfg-benchmark-test)
+
+add_executable(openfg-pacing-test "tests/pacing_test.cpp")
+target_link_libraries(openfg-pacing-test PRIVATE openfg-pacing)
+add_test(NAME pacing COMMAND openfg-pacing-test)
 
 add_executable(openfg-gpu-probe
   "tools/gpu-probe/main.cpp")
@@ -234,7 +244,7 @@ add_library(openfg-layer SHARED
 target_include_directories(openfg-layer PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
-target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config openfg-control openfg-benchmark)
+target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config openfg-control openfg-benchmark openfg-pacing)
 set_target_properties(openfg-layer PROPERTIES
   PREFIX "lib"
   OUTPUT_NAME "openfg-layer"

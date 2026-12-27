@@ -22,7 +22,7 @@ struct State {
     std::optional<bool> paused;
     std::optional<bool> benchmark;
     std::optional<unsigned> multiplier;
-    std::optional<unsigned> fillFps;
+    std::optional<int> fillFps;
     std::optional<unsigned> targetFps;
     std::optional<int> maxPresentedFps;
 

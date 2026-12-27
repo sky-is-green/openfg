@@ -31,7 +31,7 @@ design.
 | **Frame insertion** | 2x, 3x and 4x |
 | **Backends** | FidelityFX optical flow (default), original OpenFG flow, linear blend, hold, timing-only off |
 | **GPUs** | Same-GPU (OpaqueFd) and same-vendor cross-GPU (DMA-BUF) |
-| **Pacing** | Adaptive or capped source; target FPS; refresh-aware presented-frame cap |
+| **Pacing** | Adaptive or capped source; fractional fill target (explicit or detected display refresh) bounded by the multiplier; target FPS; refresh-aware presented-frame cap |
 | **Activation gate** | Starts below display refresh ÷ multiplier (82.5 fps for 2x on 165 Hz); no generator work above it |
 | **Profiles and status** | Per-game TOML profiles, a status tray with autostart, live status JSON, and a saved-games list built from click-to-window attachment |
 | **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device |
@@ -147,6 +147,8 @@ Presets:
 - **Always 2x** — 2x on every real frame, full-resolution FFX. Turns the activation gate off (no threshold; the presented rate can exceed the display).
 - **Always 2x · Fast** — 2x on every real frame, half-resolution flow, ~50% cheaper at 1440p.
 - **Video · 4x** — 4x for detected Vulkan video players, with the cut guard.
+- **Refresh fill · 4x** — fractional fill to the detected display refresh
+  (average 1×–4× as the source rate allows), adaptive gate at the refresh.
 
 The **Activation gate** section has an on/off checkbox. Turning it off hides
 the gate controls and sets `target_fps = 0` and `max_presented_fps = 0` (always
@@ -252,6 +254,7 @@ openfg-cli control overlay on
 openfg-cli control pause on
 openfg-cli control multiplier 2
 openfg-cli control fill-fps 165
+openfg-cli control fill-fps -1
 openfg-cli control target-fps 82
 openfg-cli control max-presented-fps -1
 openfg-cli control benchmark on
@@ -320,6 +323,27 @@ The panel also reports the display cadence. For the cleanest motion, the
 presented rate should divide the refresh evenly: 60 and 120 fps on a 120 Hz
 mode are exact, while 60/120 on 165 Hz alternate between two and three (or one
 and two) refresh intervals and look uneven.
+
+### Fractional fill and refresh lock
+
+**Fill target** adds fractional pacing on top of the multiplier. Set it to
+**Auto (detected display refresh)** (`fill_fps = -1` in the config or
+`openfg-cli control fill-fps -1`) to fill toward the display refresh with an
+average insertion rate between 1× and the maximum multiplier. For example, a
+60 fps source on 165 Hz with a 4× cap averages 2.75× presented frames (165 fps)
+using a balanced fractional cadence instead of jumping between 2× and 3×; a
+90 fps source averages about 1.83×. Explicit values such as `fill_fps = 120`
+work the same way toward that presented target.
+
+The effective fill target is clamped by **Max presented FPS** when both are
+set, and the multiplier remains the upper bound on frames inserted before each
+real frame. When a fill target is active, the activation gate uses it as the
+source threshold (with a tight 1% adaptive hysteresis band, or immediate start
+in capped mode); **Start below** still applies if it is stricter. A skipped
+interpolation pair or failed swapchain acquire carries a bounded amount of
+deferred credit forward, while stalls reset the accumulator instead of
+bursting. The control panel's **Refresh fill · 4x** preset sets this up for a
+high-refresh display.
 
 This is an efficiency control, not an input-latency reduction. For lower
 latency, use the highest source rate that still leaves room for 2x (for
@@ -476,7 +500,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `gpu` | `"auto"` | Interpolation GPU: `auto`, PCI address, device name or `vendor:device`. |
 | `cross_gpu` | `false` | Run on `gpu` and share frames with the display GPU over DMA-BUF. |
 | `multiplier` | `2` | Generated frames per real frame: 2, 3 or 4. |
-| `fill_fps` | `0` | Fill generated frames up to this presented frame rate. `0` = off. The multiplier still bounds frames per real frame. Live via OSD/control. |
+| `fill_fps` | `0` | Fractional fill target: `0` = off, `-1` = detected display refresh, or explicit `1`–`1000` presented fps. Clamped by `max_presented_fps`; the multiplier still bounds frames per real frame. Live via OSD/control. |
 | `overlay` | `false` | Show the customizable in-game FPS overlay. Live via OSD/tray/hotkey/control. |
 | `[overlay] position` | `"bottom-left"` | Overlay anchor: top/middle/bottom × left/center/right. |
 | `[overlay] margin` | `0` | Margin in pixels; `0` = automatic from text size. |
@@ -490,7 +514,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
 | `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds them on non-sRGB swapchains; `always` on every swapchain; `never` leaves the app's count. Some native Vulkan games (Path of Exile 2) crash if an sRGB swapchain's count changes. |
 | `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. Live via OSD/control. |
-| `max_presented_fps` | `0` | Presented-frame cap; also sets the automatic activation threshold when non-zero. `-1` = detected display refresh; `0` = off. Live via control. |
+| `max_presented_fps` | `0` | Presented-frame cap; clamps a fill target, otherwise sets the automatic activation threshold = cap / multiplier. `-1` = detected display refresh; `0` = off. Live via control. |
 | `present_timing` | `false` | Present-id/wait latency instrumentation. |
 | `benchmark` | `false` | Record per-frame CSV samples and a JSON summary while the layer is active. Live via OSD/GUI/control. |
 | `benchmark_path` | `""` | Benchmark path/prefix; empty = timestamped files under `$XDG_STATE_HOME/openfg/benchmark/`. |
@@ -536,6 +560,10 @@ OPENFG_TARGET_FPS=120 %command%
 # Fill the frame rate up to the display's refresh rate (here a 144 Hz display),
 # generating at most the multiplier's frames per real one
 OPENFG_FILL_FPS=144 %command%
+
+# Fractional refresh lock: fill to the detected display refresh up to the
+# multiplier (for example 60 fps -> 165 Hz at an average 2.75x with 4x)
+OPENFG_FILL_FPS=-1 %command%
 
 # Show real and generated frames per second over the game
 OPENFG_OVERLAY=1 %command%
@@ -648,6 +676,9 @@ Near term (layer and control panel):
       frametime graph, 1% low and optional GPU/CPU metrics.
 - [x] Benchmark/telemetry mode: live p50/p95/p99, 1%/0.1% lows, jitter,
       overhead, per-mode buckets, CSV/JSON export and partial checkpoints.
+- [x] Fractional adaptive pacing: auto display-refresh fill target, clamped
+      fractional fill, fill-aware gate with hysteresis, bounded deferred
+      credit and a Refresh fill preset.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [ ] Reduce start/stop churn and improve frame pacing.
 - [ ] HDR/VRR-aware presentation and pacing.

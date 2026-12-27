@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -472,8 +473,9 @@ bool validate(const Config& config, std::string& error) {
         error = "openfg.gpu must not contain whitespace";
         return false;
     }
-    if (config.fillFps < 0.0 || config.fillFps > 1000.0) {
-        error = "openfg.fill_fps must be between 0 and 1000";
+    if (config.fillFps < -1.0 || config.fillFps > 1000.0) {
+        error = "openfg.fill_fps must be -1 (display refresh), 0 (off) "
+            "or between 1 and 1000";
         return false;
     }
     if (config.benchmarkPath.find_first_of("\r\n") != std::string::npos) {
@@ -691,7 +693,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
 
         std::string error;
         Config& config = result.config;
-        unsigned fillFps{0};
+        int fillFps{0};
         if (!getBool(values, "openfg", "enabled", config.enabled, error) ||
             !getString(values, "openfg", "gpu", config.gpu, error) ||
             !getBool(values, "openfg", "cross_gpu", config.crossGpu, error) ||
@@ -708,7 +710,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getString(values, "openfg", "benchmark_path",
                 config.benchmarkPath, error) ||
             !getBool(values, "openfg", "debug", config.debug, error) ||
-            !getUnsigned(values, "openfg", "fill_fps", fillFps, error) ||
+            !getInt(values, "openfg", "fill_fps", fillFps, error) ||
             !getBool(values, "openfg", "overlay", config.overlay, error) ||
             !getString(values, "overlay", "position",
                 config.overlayOptions.position, error) ||
@@ -780,10 +782,11 @@ LoadResult load(const std::filesystem::path& path) {
             result.warnings.push_back("OPENFG_MULTIPLIER must be 2, 3 or 4; ignored");
     }
     if (const auto value = envInt("OPENFG_FILL_FPS"); value) {
-        if (*value >= 0 && *value <= 1000)
+        if (*value >= -1 && *value <= 1000)
             config.fillFps = static_cast<double>(*value);
         else
-            result.warnings.push_back("OPENFG_FILL_FPS must be between 0 and 1000; ignored");
+            result.warnings.push_back(
+                "OPENFG_FILL_FPS must be -1, 0 or between 1 and 1000; ignored");
     }
     if (const auto value = envBool("OPENFG_OVERLAY"); value)
         config.overlay = *value;
@@ -1147,22 +1150,22 @@ cross_gpu = false
 # Generated frames per real frame: 2, 3 or 4.
 multiplier = 2
 
-# Fill generated frames up to this presented frame rate. 0 = off. The
-# multiplier above still bounds the generated frames per real frame.
+# Fill generated frames to this presented rate: 0 = off, -1 = detected display
+# refresh (fractional pacing up to the multiplier), or an explicit 1..1000 fps.
+# The multiplier above remains the max generated frames per real frame.
 fill_fps = 0
 
 # Show the diagnostic overlay (real and generated frames per second).
 overlay = false
 
-# Manual activation threshold. 0 = no manual threshold; the presented cap
-# still applies. The effective threshold is min(target_fps,
-# max_presented_fps / multiplier). Above it, the layer stays off.
+# Manual activation threshold. 0 = no manual threshold; the fill target or
+# presented cap still applies. Above the effective threshold the layer stays
+# off.
 target_fps = 0
 
-# Cap presented frames per second and set the automatic activation threshold:
-# source threshold = this value / multiplier. -1 = detected display refresh
-# (recommended for efficiency), 0 = off (always generate), or an explicit
-# value such as 165.
+# Cap presented frames per second. -1 = detected display refresh, 0 = off, or
+# an explicit value such as 165. With fill_fps active this clamps the fill
+# target; otherwise it sets the automatic source gate = this / multiplier.
 max_presented_fps = 0
 
 # Half-resolution flow: for flow it also narrows refinement; for ffx it runs
@@ -1282,7 +1285,8 @@ std::string toToml(const Config& config) {
     result += "gpu = " + quote(config.gpu) + "\n";
     result += std::string("cross_gpu = ") + (config.crossGpu ? "true" : "false") + "\n";
     result += "multiplier = " + std::to_string(config.multiplier) + "\n";
-    result += "fill_fps = " + std::to_string(static_cast<unsigned>(config.fillFps)) + "\n";
+    result += "fill_fps = " + std::to_string(
+        static_cast<long long>(std::llround(config.fillFps))) + "\n";
     result += std::string("overlay = ") + (config.overlay ? "true" : "false") + "\n";
     result += "target_fps = " + std::to_string(config.targetFps) + "\n";
     result += "max_presented_fps = " + std::to_string(config.maxPresentedFps) + "\n";

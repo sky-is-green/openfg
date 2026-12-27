@@ -35,7 +35,7 @@ namespace {
             "  control [--pid PID] toggle-benchmark\n"
             "  control [--pid PID | --all] reset\n"
             "  settings: overlay on|off, pause on|off, benchmark on|off,\n"
-            "            multiplier 2|3|4, fill-fps N, target-fps N,\n"
+            "            multiplier 2|3|4, fill-fps -1|0|N, target-fps N,\n"
             "            max-presented-fps -1|0|N\n"
             "\n"
             "OPENFG_CONFIG overrides the path. OPENFG_* environment variables\n"
@@ -447,17 +447,23 @@ namespace {
             }
             state.multiplier = value;
         } else if (action == "fill-fps" || action == "target-fps") {
-            unsigned value{};
-            if (rest.size() != 2 || !parseUnsigned(rest[1], value) ||
-                value > 1000) {
+            if (rest.size() != 2) {
+                usage();
+                return 2;
+            }
+            const int minimum = action == "fill-fps" ? -1 : 0;
+            char* end{};
+            const long parsed = std::strtol(rest[1].c_str(), &end, 10);
+            if (!end || *end != '\0' || parsed < minimum || parsed > 1000) {
                 std::fprintf(stderr,
-                    "error: %s must be between 0 and 1000\n", action.c_str());
+                    "error: %s must be between %d and 1000\n",
+                    action.c_str(), minimum);
                 return 2;
             }
             if (action == "fill-fps")
-                state.fillFps = value;
+                state.fillFps = static_cast<int>(parsed);
             else
-                state.targetFps = value;
+                state.targetFps = static_cast<unsigned>(parsed);
         } else if (action == "max-presented-fps") {
             if (rest.size() != 2) {
                 usage();

@@ -240,18 +240,30 @@ class OsdWindow(QtWidgets.QWidget):
         mult_row.addStretch(1)
         form.addLayout(mult_row, 0, 1)
 
+        fill_row = QtWidgets.QHBoxLayout()
+        fill_row.setSpacing(5)
+        self.fill_mode = QtWidgets.QComboBox()
+        self.fill_mode.addItem("Off", 0)
+        self.fill_mode.addItem("Auto (refresh)", -1)
+        self.fill_mode.addItem("Custom", 1)
+        self.fill_mode.setToolTip(
+            "Fill target: off, detected display refresh, or a custom "
+            "presented rate. Fractional frames are bounded by the multiplier.")
+        self.fill_mode.currentIndexChanged.connect(self._on_fill_mode)
         self.fill_spin = QtWidgets.QSpinBox()
-        self.fill_spin.setRange(0, 1000)
+        self.fill_spin.setRange(1, 1000)
         self.fill_spin.setSingleStep(5)
         self.fill_spin.setSuffix(" fps")
-        self.fill_spin.setSpecialValueText("Off")
         self.fill_spin.setKeyboardTracking(False)
+        self.fill_spin.setValue(165)
         self.fill_spin.setToolTip(
-            "Generate extra frames up to this presented frame rate "
-            "(real + generated). 0 = off.")
+            "Custom presented frame rate (real + generated).")
         self.fill_spin.valueChanged.connect(self._on_fill)
+        fill_row.addWidget(self.fill_mode, 1)
+        fill_row.addWidget(self.fill_spin)
         form.addWidget(QtWidgets.QLabel("Fill target"), 1, 0)
-        form.addWidget(self.fill_spin, 1, 1)
+        form.addLayout(fill_row, 1, 1)
+        self._set_fill_value(0)
 
         self.target_spin = QtWidgets.QSpinBox()
         self.target_spin.setRange(0, 1000)
@@ -306,6 +318,7 @@ class OsdWindow(QtWidgets.QWidget):
             self.pause_check,
             self.benchmark_check,
             *self.mult_buttons.values(),
+            self.fill_mode,
             self.fill_spin,
             self.target_spin,
             self.reset_button,
@@ -394,10 +407,39 @@ class OsdWindow(QtWidgets.QWidget):
             return
         self._write({"multiplier": int(value)})
 
+    def _fill_value(self):
+        mode = int(self.fill_mode.currentData())
+        return int(self.fill_spin.value()) if mode == 1 else mode
+
+    def _set_fill_value(self, value):
+        previous = self._loading
+        self._loading = True
+        try:
+            value = int(value)
+            if value < 0:
+                self.fill_mode.setCurrentIndex(
+                    max(0, self.fill_mode.findData(-1)))
+            elif value > 0:
+                self.fill_mode.setCurrentIndex(
+                    max(0, self.fill_mode.findData(1)))
+                self.fill_spin.setValue(min(1000, max(1, value)))
+            else:
+                self.fill_mode.setCurrentIndex(
+                    max(0, self.fill_mode.findData(0)))
+        finally:
+            self._loading = previous
+        self.fill_spin.setVisible(self.fill_mode.currentData() == 1)
+
+    def _on_fill_mode(self):
+        self.fill_spin.setVisible(self.fill_mode.currentData() == 1)
+        if self._loading:
+            return
+        self._write({"fill_fps": self._fill_value()})
+
     def _on_fill(self, value):
         if self._loading:
             return
-        self._write({"fill_fps": int(value)})
+        self._write({"fill_fps": self._fill_value()})
 
     def _on_target(self, value):
         if self._loading:
@@ -457,8 +499,9 @@ class OsdWindow(QtWidgets.QWidget):
             multiplier = int(status.get("multiplier", 2))
             for value, button in self.mult_buttons.items():
                 button.setChecked(value == multiplier)
-            if not self.fill_spin.hasFocus():
-                self.fill_spin.setValue(int(round(status.get("fill_fps", 0))))
+            if not self.fill_spin.hasFocus() and not self.fill_mode.hasFocus():
+                self._set_fill_value(
+                    int(round(status.get("fill_fps", 0))))
             if not self.target_spin.hasFocus():
                 self.target_spin.setValue(int(status.get("target_fps", 0)))
         except (TypeError, ValueError):
@@ -512,9 +555,15 @@ class OsdWindow(QtWidgets.QWidget):
         cap = status.get("max_presented_fps", 0)
         cap_text = "auto" if int(cap) < 0 else ("off" if int(cap) == 0
                                                else f"{int(cap)} fps")
+        fill = int(status.get("fill_fps", 0) or 0)
+        fill_text = ("fill refresh" if fill < 0
+                     else f"fill {fill}" if fill > 0 else "")
         note = (
             f"{generator} · {'half-res' if performance else 'full-res'} · "
-            f"cap {cap_text} · generator/GPU need a restart")
+            f"cap {cap_text}")
+        if fill_text:
+            note += f" · {fill_text}"
+        note += " · generator/GPU need a restart"
         if benchmark:
             note += " · benchmark recording"
         self.note_label.setText(note)

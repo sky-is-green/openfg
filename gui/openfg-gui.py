@@ -568,6 +568,82 @@ def _set_combo_data(combo: QtWidgets.QComboBox, value) -> None:
     combo.setCurrentIndex(index if index >= 0 else 0)
 
 
+class FillTargetRow(QtWidgets.QWidget):
+    """Off / automatic display refresh / custom presented-rate fill target."""
+
+    changed = QtCore.Signal()
+
+    def __init__(self, value=0, parent=None):
+        super().__init__(parent)
+        self._loading = True
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        self.mode = QtWidgets.QComboBox()
+        self.mode.addItem("Off", 0)
+        self.mode.addItem("Auto (detected display refresh)", -1)
+        self.mode.addItem("Custom", 1)
+        self.mode.setToolTip(
+            "Off disables fractional fill. Auto targets the detected display "
+            "refresh (up to the multiplier); Custom uses the presented rate "
+            "beside it. The multiplier still bounds generated frames per real "
+            "frame."
+        )
+        self.spin = QtWidgets.QSpinBox()
+        self.spin.setRange(1, 1000)
+        self.spin.setSingleStep(5)
+        self.spin.setSuffix(" presented fps")
+        screen = QtWidgets.QApplication.primaryScreen()
+        refresh = screen.refreshRate() if screen else 0.0
+        default = round(refresh) if 20 <= refresh <= 1000 else 165
+        self.spin.setValue(default)
+        layout.addWidget(self.mode, 1)
+        layout.addWidget(self.spin)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.spin.valueChanged.connect(self._spin_changed)
+        self.setValue(value)
+        self._loading = False
+        self._sync_visible()
+
+    def _sync_visible(self):
+        self.spin.setVisible(self.mode.currentData() == 1)
+
+    def _mode_changed(self):
+        self._sync_visible()
+        if not self._loading:
+            self.changed.emit()
+
+    def _spin_changed(self):
+        if not self._loading:
+            self.changed.emit()
+
+    def value(self) -> int:
+        mode = int(self.mode.currentData())
+        return int(self.spin.value()) if mode == 1 else mode
+
+    def setValue(self, value) -> None:
+        previous = self._loading
+        before = self.value()
+        self._loading = True
+        try:
+            value = int(value)
+            if value < 0:
+                self.mode.setCurrentIndex(
+                    max(0, self.mode.findData(-1)))
+            elif value > 0:
+                self.mode.setCurrentIndex(
+                    max(0, self.mode.findData(1)))
+                self.spin.setValue(min(1000, max(1, value)))
+            else:
+                self.mode.setCurrentIndex(
+                    max(0, self.mode.findData(0)))
+        finally:
+            self._loading = previous
+        self._sync_visible()
+        if not previous and self.value() != before:
+            self.changed.emit()
+
+
 class ProfileDialog(QtWidgets.QDialog):
     """Per-game profile editor opened from the stored games list."""
 
@@ -625,12 +701,7 @@ class ProfileDialog(QtWidgets.QDialog):
         _set_combo_data(self.multiplier, config.get("multiplier", 2))
         form.addRow("Multiplier:", self.multiplier)
 
-        self.fill_fps = QtWidgets.QSpinBox()
-        self.fill_fps.setRange(0, 1000)
-        self.fill_fps.setSingleStep(5)
-        self.fill_fps.setSpecialValueText("Off")
-        self.fill_fps.setSuffix(" fps")
-        self.fill_fps.setValue(int(config.get("fill_fps", 0)))
+        self.fill_fps = FillTargetRow(config.get("fill_fps", 0))
         form.addRow("Fill target:", self.fill_fps)
 
         self.overlay = QtWidgets.QCheckBox("Show FPS overlay")
@@ -1072,10 +1143,17 @@ class MainWindow(QtWidgets.QMainWindow):
             "4x for a Vulkan video player (mpv/gpu-next); adds mpv to the "
             "video profile and enables the cut guard.",
             lambda: self._apply_preset("video")), 1, 1)
+        preset_layout.addWidget(preset(
+            "Refresh fill · 4x",
+            "Fractional pacing: fill to the detected display refresh (up to "
+            "4x, averaging between 1x and 4x as the source rate allows), "
+            "starting below the refresh in adaptive mode.",
+            lambda: self._apply_preset("fill")), 2, 0, 1, 2)
         preset_layout.addWidget(hint(
             "Efficiency uses the display refresh / multiplier threshold. "
-            "Always 2x generates on every real frame, even above the display "
-            "refresh. Nothing is written until Save."), 2, 0, 1, 2)
+            "Refresh fill targets the display refresh with fractional frame "
+            "insertion; Always 2x generates on every real frame, even above "
+            "the display refresh. Nothing is written until Save."), 3, 0, 1, 2)
         root.addWidget(presets)
 
         # Frame generation settings
@@ -1130,19 +1208,12 @@ class MainWindow(QtWidgets.QMainWindow):
         )
         form.addRow("Multiplier:", self.multiplier)
 
-        self.fill_fps = QtWidgets.QSpinBox()
-        self.fill_fps.setRange(0, 1000)
-        self.fill_fps.setSingleStep(5)
-        self.fill_fps.setSpecialValueText("Off")
-        self.fill_fps.setSuffix(" fps")
-        self.fill_fps.setValue(self.config["fill_fps"])
-        self.fill_fps.setSizePolicy(
-            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.fill_fps = FillTargetRow(self.config["fill_fps"])
         self.fill_fps.setToolTip(
-            "Fill generated frames up to this presented frame rate (real + "
-            "generated). 0 = off. The multiplier still bounds the frames "
-            "inserted before each real frame. Can also be changed live in "
-            "the OSD."
+            "Fill generated frames to a presented rate (real + generated): "
+            "Off, Auto (detected display refresh), or an explicit custom "
+            "rate. This is fractional pacing bounded by the multiplier. Can "
+            "also be changed live in the OSD."
         )
         form.addRow("Fill target:", self.fill_fps)
 
@@ -1651,7 +1722,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.target_fps.valueChanged,
             self.max_presented_spin.valueChanged,
             self.multiplier.currentIndexChanged,
-            self.fill_fps.valueChanged,
+            self.fill_fps.changed,
             self.gpu.currentIndexChanged,
             self.gpu.editTextChanged,
             self.video_multiplier.currentIndexChanged,
@@ -1659,6 +1730,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ):
             signal.connect(self._update_summary)
         self.target_fps.valueChanged.connect(self._update_target_note)
+        self.fill_fps.changed.connect(self._update_target_note)
         self.max_presented.currentIndexChanged.connect(self._update_cap_state)
         self.max_presented_spin.valueChanged.connect(self._update_target_note)
         self.multiplier.currentIndexChanged.connect(self._update_target_note)
@@ -2132,8 +2204,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.enabled.setChecked(True)
         self.cross_gpu.setChecked(False)
         self.multiplier.setCurrentIndex(self.multiplier.findData(2))
+        self.fill_fps.setValue(0)
         self.generator.setCurrentIndex(self.generator.findData("ffx"))
         self.pacing.setCurrentIndex(self.pacing.findData("adaptive"))
+        if name == "fill":
+            self.multiplier.setCurrentIndex(self.multiplier.findData(4))
+            self.fill_fps.setValue(-1)
+            self._apply_gate(True, target=0, max_mode=-1)
+            self.performance.setChecked(False)
+            self._set_status(
+                "Preset applied: fractional fill targets the detected display "
+                "refresh up to 4x. Press Save to write it.")
+            self._update_summary()
+            return
         if name == "video":
             self._apply_gate(False)
             self.performance.setChecked(False)
@@ -2179,9 +2262,14 @@ class MainWindow(QtWidgets.QMainWindow):
             pacing = self.pacing.currentData()
             pacing_text = "capped source" if pacing == "capped" else "adaptive"
             threshold = self._effective_threshold()
+            fill_target = self._fill_target()
             if threshold <= 0:
                 pacing_text = ""
-            if threshold <= 0:
+            if fill_target > 0:
+                target_text = (
+                    f"fill {fill_target:.0f} presented "
+                    f"(gate {threshold:.1f} source)")
+            elif threshold <= 0:
                 target_text = f"always generating ({multiplier}× source)"
             elif pacing == "capped":
                 target_text = (
@@ -2202,9 +2290,6 @@ class MainWindow(QtWidgets.QMainWindow):
             if pacing_text:
                 text += f"{pacing_text} · "
             text += f"{target_text} · {gen_text}"
-            fill = int(self.fill_fps.value())
-            if fill > 0:
-                text += f" · fill {fill}"
             color = "#7ec699"
         self.summary.setText(text)
         self.summary.setStyleSheet(
@@ -2212,42 +2297,76 @@ class MainWindow(QtWidgets.QMainWindow):
             "padding:8px 10px; background:#1d2630; border:1px solid #2e4359; "
             "border-radius:6px;")
 
-    def _cap_threshold(self) -> float:
+    def _cap_presented(self) -> float:
         if hasattr(self, "gate_enabled") and not self.gate_enabled.isChecked():
             return 0.0
-        multiplier = max(2, int(self.multiplier.currentData()))
-        cap = int(self.max_presented.currentData())
         refresh = self.display_refresh if self.display_refresh >= 20 else 165.0
+        cap = int(self.max_presented.currentData())
         if cap == -1:
-            return refresh / multiplier
+            return refresh
         if cap == 1:
-            return self.max_presented_spin.value() / multiplier
+            return float(self.max_presented_spin.value())
         return 0.0
+
+    def _fill_target(self) -> float:
+        raw = int(self.fill_fps.value())
+        refresh = self.display_refresh if self.display_refresh >= 20 else 165.0
+        if raw < 0:
+            target = refresh
+        elif raw > 0:
+            target = float(raw)
+        else:
+            return 0.0
+        cap = self._cap_presented()
+        if cap > 0:
+            target = min(target, cap)
+        return target
+
+    def _cap_threshold(self) -> float:
+        cap = self._cap_presented()
+        if cap <= 0:
+            return 0.0
+        multiplier = max(2, int(self.multiplier.currentData()))
+        return cap / multiplier
+
+    def _gate_target(self) -> tuple[float, str]:
+        gate_on = not hasattr(self, "gate_enabled") or \
+            self.gate_enabled.isChecked()
+        target = int(self.target_fps.value()) if gate_on else 0
+        fill = self._fill_target()
+        auto = fill if fill > 0 else self._cap_threshold()
+        if target > 0 and (auto <= 0 or target < auto):
+            return float(target), "manual"
+        if fill > 0:
+            return fill, "fill"
+        if auto > 0:
+            return auto, "cap"
+        return 0.0, "none"
 
     def _effective_threshold(self) -> float:
         """The source rate below which generation activates.
 
-        The manual target and the presented cap are both limits; the stricter
-        one wins. 0 means no automatic threshold.
+        The manual target and the automatic limit (the fractional fill target
+        or the integer presented cap / multiplier) are both limits; the
+        stricter one wins. 0 means no automatic threshold.
         """
-        if hasattr(self, "gate_enabled") and not self.gate_enabled.isChecked():
-            return 0.0
-        target = int(self.target_fps.value())
-        cap_threshold = self._cap_threshold()
-        if target > 0 and cap_threshold > 0:
-            return min(float(target), cap_threshold)
-        if target > 0:
-            return float(target)
-        return cap_threshold
+        return self._gate_target()[0]
 
     def _update_cadence_note(self) -> None:
         refresh = self.display_refresh if self.display_refresh >= 20 else 0.0
         multiplier = max(2, int(self.multiplier.currentData()))
-        threshold = self._effective_threshold()
-        if threshold <= 0 or refresh <= 0:
+        threshold, mode = self._gate_target()
+        fill = self._fill_target()
+        if refresh <= 0:
             self.cadence_note.setText("")
             return
-        presented = threshold * multiplier
+        if fill > 0:
+            presented = fill
+        elif threshold > 0:
+            presented = threshold * multiplier
+        else:
+            self.cadence_note.setText("")
+            return
         if presented > refresh * 1.01:
             self.cadence_note.setText(
                 f"Cadence: {presented:.0f} presented fps exceeds "
@@ -2267,11 +2386,37 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_target_note(self) -> None:
         self._update_cadence_note()
-        threshold = self._effective_threshold()
+        threshold, mode = self._gate_target()
         target = int(self.target_fps.value())
         cap_threshold = self._cap_threshold()
         multiplier = max(2, int(self.multiplier.currentData()))
-        if self.pacing.currentData() == "capped":
+        fill = self._fill_target()
+        capped = self.pacing.currentData() == "capped"
+        if fill > 0:
+            factor = 1.03 if capped else 0.95
+            start_factor = (factor if mode == "manual"
+                            else (0.995 if capped else 0.99))
+            stop_factor = 1.05 if mode == "manual" else 1.01
+            start = threshold * start_factor
+            stop = threshold * stop_factor
+            if mode == "manual":
+                self.target_note.setText(
+                    f"Manual gate {target} source fps is stricter than the "
+                    f"{fill:.0f} fps fill target; generation runs below "
+                    f"{start:.1f} source and fills fractionally up to "
+                    f"{fill:.0f} presented (max {multiplier}×).")
+            elif capped:
+                self.target_note.setText(
+                    f"Starts immediately below {start:.1f} source; "
+                    f"fractional fill targets {fill:.0f} presented fps "
+                    f"(bounded by {multiplier}×), stops above {stop:.1f}.")
+            else:
+                self.target_note.setText(
+                    f"Adaptive fractional fill targets {fill:.0f} presented "
+                    f"fps; starts below {start:.1f} source after the "
+                    f"dwell, stops above {stop:.1f}.")
+            return
+        if capped:
             if threshold > 0:
                 self.target_note.setText(
                     f"Starts immediately. Cap the game at {threshold:.1f} "

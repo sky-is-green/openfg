@@ -22,7 +22,7 @@ int main() {
     status.overheadMs = 0.75;
     status.overlay = true;
     status.paused = false;
-    status.fillFps = 165.0;
+    status.fillFps = -1.0;
     status.targetFps = 82;
     status.maxPresentedFps = -1;
     status.generator = "ffx";
@@ -52,7 +52,7 @@ int main() {
         text.find("\"multiplier\": 2") != std::string::npos &&
         text.find("\"overlay\": true") != std::string::npos &&
         text.find("\"paused\": false") != std::string::npos &&
-        text.find("\"fill_fps\": 165") != std::string::npos &&
+        text.find("\"fill_fps\": -1") != std::string::npos &&
         text.find("\"target_fps\": 82") != std::string::npos &&
         text.find("\"max_presented_fps\": -1") != std::string::npos &&
         text.find("\"performance_mode\": true") != std::string::npos &&

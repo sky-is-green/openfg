@@ -46,6 +46,7 @@ enabled = true
 gpu = "auto"
 cross_gpu = false
 multiplier = 2
+fill_fps = 0
 target_fps = 0
 max_presented_fps = -1
 pacing = "adaptive"
@@ -193,6 +194,20 @@ between them:
     benchmark off and confirm the JSON is finalized; recreate/resize the
     window and confirm a running benchmark continues in the same files.
     With `present_timing = true`, confirm `present_latency_ms` has samples.
+16. **Fractional fill / refresh lock** — with a 60 fps source on a high-refresh
+    display (>120 Hz), set **Fill target** to **Auto (detected display
+    refresh)** (or `fill_fps = -1`, `multiplier = 4`, adaptive gate). Status
+    and benchmark should show presented fps near the display refresh with
+    fractional average generated frames per real frame (for 60 → 165 about
+    1.75, not only 2×/3× integer jumps). Confirm the overlay/OSD show
+    `fill auto`, the control panel's **Refresh fill · 4x** preset fills the
+    same way, and a custom target is clamped by **Max presented FPS** (for
+    example custom 165 with cap 120 targets 120). Check hysteresis: staying
+    within ~1% of the target does not flap generation; a lower manual
+    **Start below** overrides the fill gate. Live-change `fill_fps` with
+    `openfg-cli control fill-fps -1` / `--pid` and confirm the accumulator
+    resets cleanly (no burst) and `openfg-cli validate` accepts `-1` while
+    rejecting `-2`.
 
 ## Synthetic present benchmark
 

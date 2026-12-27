@@ -19,23 +19,23 @@ cross_gpu = false
 # Generated frames per real frame: 2, 3 or 4.
 multiplier = 2
 
-# Fill generated frames up to this presented frame rate. 0 = off. The
-# multiplier above still bounds the generated frames per real frame.
+# Fill generated frames to this presented rate: 0 = off, -1 = detected display
+# refresh (fractional pacing up to the multiplier), or an explicit 1..1000 fps.
+# The multiplier above remains the max generated frames per real frame.
 fill_fps = 0
 
 # Show the diagnostic overlay (real and generated frames per second).
 # openfg-osd or the tray can also toggle it live.
 overlay = false
 
-# Manual activation threshold. 0 = no manual threshold; the presented cap
-# still applies. The effective threshold is min(target_fps,
-# max_presented_fps / multiplier). Above it, the layer stays off.
+# Manual activation threshold. 0 = no manual threshold; the fill target or
+# presented cap still applies. Above the effective threshold the layer stays
+# off.
 target_fps = 0
 
-# Cap presented frames per second and set the automatic activation threshold:
-# source threshold = this value / multiplier. -1 = detected display refresh
-# (recommended for efficiency), 0 = off (always generate), or an explicit
-# value such as 165.
+# Cap presented frames per second. -1 = detected display refresh, 0 = off, or
+# an explicit value such as 165. With fill_fps active this clamps the fill
+# target; otherwise it sets the automatic source gate = this / multiplier.
 max_presented_fps = 0
 
 # Half-resolution flow: for flow it also narrows refinement; for ffx it runs

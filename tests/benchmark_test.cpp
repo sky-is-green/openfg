@@ -112,6 +112,7 @@ int main() {
         current.generated = (i % 2 == 0) ? 1u : 0u;
         current.overheadMs = 0.5 + static_cast<double>(i % 5) * 0.1;
         current.generating = i < 500;
+        current.fillFps = i < 10 ? -1.0 : 0.0;
         current.pathValid = (i % 3 != 0);
         current.sourceMs = 0.1;
         current.generateMs = 0.2;
@@ -161,8 +162,9 @@ int main() {
     expect(csv.find(header) == 0 &&
         csv.find(header, 1) == std::string::npos,
         "CSV has one header");
-    expect(csv.find(",generating 2x\n") != std::string::npos,
-        "CSV records the generating mode label");
+    expect(csv.find(",generating 2x\n") != std::string::npos &&
+        csv.find(",generating 2x fill auto\n") != std::string::npos,
+        "CSV records generating and fill-auto mode labels");
     expect(csv.find(",idle\n") != std::string::npos,
         "CSV records the idle mode label");
 

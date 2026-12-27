@@ -123,6 +123,12 @@ int main() {
     expect(defaults.error.empty(), "minimal config parses");
     expect(defaults.config.pacing == "adaptive",
         "pacing defaults to adaptive");
+    const auto autoFill = parse("[openfg]\nenabled = true\nfill_fps = -1\n",
+        "auto-fill.toml");
+    expect(autoFill.error.empty() && autoFill.config.fillFps == -1.0,
+        "fill_fps = -1 resolves to the display refresh later");
+    expect(parse(toToml(autoFill.config), "auto-fill-roundtrip.toml").config
+        .fillFps == -1.0, "round-trip keeps fill_fps = -1");
     expect(defaults.config.generator == "ffx",
         "generator defaults to ffx");
     expect(defaults.config.overlayOptions.position == "bottom-left" &&
@@ -232,6 +238,13 @@ int main() {
         "fill_fps = 2000");
     expect(!parse(badFill, "bad-fill.toml").error.empty(),
         "an out-of-range fill_fps is rejected");
+
+    std::string negFill{CONFIG};
+    const auto negFillPosition = negFill.find("fill_fps = 165");
+    negFill.replace(negFillPosition, std::string("fill_fps = 165").size(),
+        "fill_fps = -2");
+    expect(!parse(negFill, "neg-fill.toml").error.empty(),
+        "fill_fps below -1 is rejected");
 
     std::string badImages{CONFIG};
     const auto imagesPosition =

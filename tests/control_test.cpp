@@ -83,7 +83,10 @@ int main() {
 
     expect(!parse("multiplier = 5\n", state, error), "bad multiplier rejected");
     expect(!parse("overlay = maybe\n", state, error), "bad bool rejected");
-    expect(!parse("fill_fps = -1\n", state, error), "negative fill rejected");
+    expect(!parse("fill_fps = -2\n", state, error), "out-of-range fill rejected");
+    State autoFill;
+    expect(parse("fill_fps = -1\n", autoFill, error) && autoFill.fillFps &&
+        *autoFill.fillFps == -1, "auto display-refresh fill parsed");
     expect(!parse("max_presented_fps = 5\n", state, error),
         "out of range presented cap rejected");
     expect(!parse("overlay_position = nowhere\n", state, error),

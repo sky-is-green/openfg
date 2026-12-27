@@ -746,6 +746,18 @@ uncapped application pays no generator cost. It is an efficiency control, not
 an input-latency reduction; a higher source rate remains the lower-latency
 choice.
 
+A fractional fill target (`fill_fps`: $0$ off, $-1$ detected display refresh,
+or explicit presented fps) changes the automatic limit. The effective target
+is $F = \min(\text{fill},\,\text{cap})$ when both are set, and $F$ becomes the
+source gate threshold because insertion is useful while source fps is below
+the presented target. The manual target still wins when it is stricter. A
+fractional accumulator turns elapsed real intervals into generated frames:
+$\text{owed} \mathrel{+}= \Delta t \cdot F - 1$, emitting the integer part up
+to the multiplier cap and carrying the remainder (clamped to $[0,1]$). Skipped
+pairs and failed acquires return bounded credit for deferred catch-up; a
+stall over 0.5 s resets instead of bursting. Fill gates use a 1% adaptive
+hysteresis band (or immediate start below 0.995 $F$ in capped mode).
+
 ### 7.2 Start and stop state machine
 
 The layer measures inter-present intervals with an exponential moving average
@@ -756,11 +768,13 @@ overhead to estimate the application's native rate, then applies a 1 ms floor.
 |---|---|
 | `generator = off` | never |
 | capped, first frame | start immediately |
-| capped, measured | `fps < 1.03 T` |
+| capped, measured | `fps < 1.03 T` (fill target: `fps < 0.995 T`) |
 | adaptive, presented cap | `fps < 1.005 T` for 1 s |
+| adaptive, fill target | `fps < 0.99 T` for 1 s |
 | adaptive, manual target | `fps < 0.95 T` for 1 s |
 
-Stop requires `fps > 1.05 T` continuously for one second in both modes. After
+Stop requires `fps > 1.05 T` continuously for one second for integer/manual
+gates (`fps > 1.01 T` for fill targets). After
 a start, a 200 ms grace period ignores the stop threshold so decoder/engine
 startup bursts do not flap the state. A present gap over 500 ms resets the
 rate estimate and hysteresis timers.
@@ -847,7 +861,7 @@ override individual values.
 | `gpu` | `"auto"` | `auto`, PCI address, name or `vendor:device` |
 | `cross_gpu` | `false` | DMA-BUF transport |
 | `multiplier` | `2` | 2, 3 or 4 |
-| `fill_fps` | `0` | Fill generated frames to this presented rate; 0 = off |
+| `fill_fps` | `0` | Fractional fill target: 0 = off, -1 = display refresh, or explicit presented fps |
 | `overlay` | `false` | Diagnostic in-game FPS overlay (live toggle) |
 | `[overlay]` | defaults | Customizable HUD: position, margin, opacity, size, built-in font, detail, items |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold`, `off` |

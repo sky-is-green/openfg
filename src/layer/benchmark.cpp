@@ -73,9 +73,12 @@ namespace {
         if (!generating)
             return "idle";
         std::string result = "generating " + std::to_string(multiplier) + "x";
-        if (fillFps > 0.5)
+        if (fillFps > 0.5) {
             result += " fill " + std::to_string(
                 static_cast<unsigned long>(std::llround(fillFps)));
+        } else if (fillFps < -0.5) {
+            result += " fill auto";
+        }
         return result;
     }
 

@@ -131,6 +131,9 @@ low-fps and not GPU-bound; `false` is the better starting point for quality.
   not multiplied past the display. On a 60 Hz display this also disables 4x
   for 24 fps (24 × 4 = 96 > 60); use `0` there if you prefer the extra
   generated frames over the added latency.
+- Optional: `fill_fps = -1` targets the display refresh fractionally (bounded
+  by the multiplier). For example, 60 fps material on 165 Hz with 4x averages
+  about 2.75× instead of holding at a fixed integer multiplier.
 - `performance_mode = false`
 - `generator = "ffx"` (the default; includes the static-UI mask). This is a
   global `[openfg]` setting; the `[video]` profile inherits it.

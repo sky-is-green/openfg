@@ -232,7 +232,8 @@ namespace {
             } else if (item == "state") {
                 addLine(overlayStatus(info, detail));
             } else if (item == "fill") {
-                const std::string value = info.fillFps > 0
+                const std::string value = info.fillFps < 0
+                    ? "auto" : info.fillFps > 0
                     ? std::to_string(info.fillFps) : "off";
                 if (detail == 0)
                     addLine(value);
@@ -240,10 +241,11 @@ namespace {
                     addLine("fill " + value);
                 else
                     addLine("fill target " + value +
-                        (info.fillFps > 0 ? " fps" : ""));
+                        (info.fillFps > 0 ? " fps"
+                         : info.fillFps < 0 ? " (refresh)" : ""));
             } else if (item == "gate") {
                 const bool off = info.targetFps == 0 &&
-                    info.maxPresentedFps == 0;
+                    info.maxPresentedFps == 0 && info.fillFps == 0;
                 const std::string below = info.targetFps > 0
                     ? std::to_string(info.targetFps) : "auto";
                 const std::string cap = info.maxPresentedFps < 0 ? "auto"
