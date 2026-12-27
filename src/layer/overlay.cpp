@@ -622,6 +622,9 @@ OverlayImage renderOverlayFrame(const OverlayInfo& info,
             const double range = maxMs - minMs;
             const uint32_t firstColumn = columns -
                 static_cast<uint32_t>(sampleCount);
+            const uint32_t dotSize = std::max<uint32_t>(
+                1u, (scale + 1) / 2);
+            const uint32_t dotOffset = (scale - dotSize) / 2;
             for (size_t i = 0; i < sampleCount; i++) {
                 const double value = frameHistory[first + i];
                 const double norm = range > 0.001
@@ -630,11 +633,12 @@ OverlayImage renderOverlayFrame(const OverlayInfo& info,
                 const uint32_t row = static_cast<uint32_t>(std::lround(
                     norm * static_cast<double>(rows - 1)));
                 const uint32_t dotX = padding +
-                    (firstColumn + static_cast<uint32_t>(i)) * scale;
+                    (firstColumn + static_cast<uint32_t>(i)) * scale +
+                    dotOffset;
                 const uint32_t dotY = graphTop +
-                    (rows - 1 - row) * scale;
-                for (uint32_t dy = 0; dy < scale; dy++) {
-                    for (uint32_t dx = 0; dx < scale; dx++) {
+                    (rows - 1 - row) * scale + dotOffset;
+                for (uint32_t dy = 0; dy < dotSize; dy++) {
+                    for (uint32_t dx = 0; dx < dotSize; dx++) {
                         writePixel(image.rgba, image.width, image.height,
                             dotX + dx, dotY + dy, theme.graph);
                     }

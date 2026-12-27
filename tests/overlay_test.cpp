@@ -183,8 +183,8 @@ int main() {
         "graph-only overlay renders");
     expect(hasColor(graphImage, theme.graph),
         "graph pixels use theme graph color");
-    expect(countColor(graphImage, theme.graph) == 12,
-        "frametime graph is a dotmap (3 samples x 2x2 scale dots)");
+    expect(countColor(graphImage, theme.graph) == 3,
+        "frametime graph is a spaced dotmap (3 single-cell dots at 2x)");
     const auto emptyGraph = renderOverlayFrame(info, options, 60, 60,
         telemetry, theme, {});
     expect(emptyGraph.width > 0 && emptyGraph.height > 0,
