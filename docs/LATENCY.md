@@ -166,6 +166,13 @@ highest-refresh active connector is used. On a mixed-refresh multi-monitor
 setup, a windowed game can therefore be capped for the faster display; set an
 explicit `max_presented_fps` in that case.
 
+When DRM exposes the connector property `vrr_capable` and the CRTC property
+`VRR_ENABLED`, the layer records both read-only alongside the refresh in
+status, benchmark metadata, the OSD, the control panel and detailed overlay
+mode. If VRR is enabled, the control panel suppresses its fixed-refresh
+cadence warning. This does not change pacing, and the layer never writes DRM
+properties; properties are unavailable in sandboxes without DRM access.
+
 With a concurrent GPU load, 4x at 24 fps also slipped to a p50 of ~83 ms.
 Measure at the actual game rate and load.
 

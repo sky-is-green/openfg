@@ -227,6 +227,10 @@ namespace {
                     line += info.crossGpu ? " / cross-GPU" : " / same-GPU";
                     if (info.videoSafe)
                         line += " / video-safe";
+                    if (info.vrrEnabled)
+                        line += " / VRR active";
+                    else if (info.vrrCapable)
+                        line += " / VRR capable";
                     addLine(line);
                 }
             } else if (item == "state") {
@@ -430,6 +434,8 @@ void Overlay::frame(
         m_lastInfo.performanceMode != info.performanceMode ||
         m_lastInfo.videoSafe != info.videoSafe ||
         m_lastInfo.crossGpu != info.crossGpu ||
+        m_lastInfo.vrrCapable != info.vrrCapable ||
+        m_lastInfo.vrrEnabled != info.vrrEnabled ||
         m_lastInfo.multiplier != info.multiplier ||
         m_lastInfo.fillFps != info.fillFps ||
         m_lastInfo.targetFps != info.targetFps ||

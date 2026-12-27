@@ -93,6 +93,10 @@ void writeStatus(const Status& status) {
         << "  \"generator\": \"" << escape(status.generator) << "\",\n"
         << "  \"performance_mode\": "
         << (status.performanceMode ? "true" : "false") << ",\n"
+        << "  \"vrr_capable\": " << (status.vrrCapable ? "true" : "false")
+        << ",\n"
+        << "  \"vrr_enabled\": " << (status.vrrEnabled ? "true" : "false")
+        << ",\n"
         << "  \"benchmark\": "
         << (status.benchmark ? "true" : "false") << ",\n"
         << "  \"benchmark_csv\": \""

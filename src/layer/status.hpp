@@ -19,6 +19,8 @@ struct Status {
     int maxPresentedFps{0};
     std::string generator{"ffx"};
     bool performanceMode{false};
+    bool vrrCapable{false};
+    bool vrrEnabled{false};
 
     // Benchmark/telemetry recording (live rolling window while active).
     bool benchmark{false};

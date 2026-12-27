@@ -303,7 +303,9 @@ namespace {
         const openfg::config::Config& config,
         const LiveSettings& live,
         bool generating,
-        double overheadMs
+        double overheadMs,
+        bool vrrCapable,
+        bool vrrEnabled
     ) {
         openfg_layer::OverlayInfo info;
         info.enabled = live.overlay;
@@ -312,6 +314,8 @@ namespace {
         info.performanceMode = config.performanceMode;
         info.videoSafe = config.videoSafe;
         info.crossGpu = config.crossGpu;
+        info.vrrCapable = vrrCapable;
+        info.vrrEnabled = vrrEnabled;
         info.multiplier = live.multiplier;
         info.fillFps = static_cast<int>(live.fillFps);
         info.targetFps = live.targetFps;
@@ -503,6 +507,8 @@ namespace {
         uint32_t iteration{};
         uint32_t multiplier{2};
         double displayRefresh{};
+        bool vrrCapable{};
+        bool vrrEnabled{};
         VkFormat colorFormat{VK_FORMAT_R8G8B8A8_UNORM};
         bool crossGpu{};
         bool timingLogged{};
@@ -725,6 +731,8 @@ namespace {
         metadata.performanceMode = config.performanceMode;
         metadata.videoSafe = config.videoSafe;
         metadata.crossGpu = config.crossGpu;
+        metadata.vrrCapable = swapInfo.vrrCapable;
+        metadata.vrrEnabled = swapInfo.vrrEnabled;
         metadata.multiplier = live.multiplier;
         metadata.fillFps = live.fillFps;
         metadata.targetFps = live.targetFps;
@@ -1007,6 +1015,8 @@ namespace {
         status.maxPresentedFps = live.maxPresentedFps;
         status.generator = config.generator;
         status.performanceMode = config.performanceMode;
+        status.vrrCapable = state.vrrCapable;
+        status.vrrEnabled = state.vrrEnabled;
         if (g_benchmark.recorder) {
             const auto bench = g_benchmark.recorder->live(now);
             status.benchmark = true;
@@ -1516,6 +1526,8 @@ void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
         if (display) {
             stored.displayRefresh = display->refreshHz;
             stored.displayConnector = display->connector;
+            stored.vrrCapable = display->vrrCapable;
+            stored.vrrEnabled = display->vrrEnabled;
             if (activeConfig().debug) {
                 if (display->width && display->height) {
                     logLine("%s display: %s %ux%u @ %.2f Hz\n", TAG,
@@ -1525,6 +1537,10 @@ void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
                     logLine("%s display refresh: %.2f Hz (%s)\n", TAG,
                         display->refreshHz, display->connector.c_str());
                 }
+                if (display->vrrEnabled)
+                    logLine("%s display VRR: enabled\n", TAG);
+                else if (display->vrrCapable)
+                    logLine("%s display VRR: capable, disabled\n", TAG);
             }
         } else if (activeConfig().maxPresentedFps < 0 ||
                    activeConfig().fillFps < 0.0) {
@@ -1715,7 +1731,8 @@ VkResult presentOverlayOnly(
 
     state.overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
         swapInfo.images,
-        overlayInfo(config, live, state.adaptive.generating, 0.0),
+        overlayInfo(config, live, state.adaptive.generating, 0.0,
+            state.vrrCapable, state.vrrEnabled),
         live.overlayOptions);
     if (!state.overlay.visible() || !fns.resetCommandBuffer)
         return presentNext(fns, queue, presentInfo, nextPresent);
@@ -1974,6 +1991,8 @@ VkResult present(
     state->fns = &fns;
     state->swapchain = swapchain;
     state->displayRefresh = swapInfo.displayRefresh;
+    state->vrrCapable = swapInfo.vrrCapable;
+    state->vrrEnabled = swapInfo.vrrEnabled;
     const auto& config = activeConfig();
     syncBenchmark(swapInfo, config, live);
     if (!g_sessionLogged) {
@@ -2042,7 +2061,8 @@ VkResult present(
         maybeWriteStatus(*state, config, live);
         state->overlay.frame(fns, 0, swapInfo.format, swapInfo.extent,
             swapInfo.images,
-            overlayInfo(config, live, false, 0.0),
+            overlayInfo(config, live, false, 0.0,
+                state->vrrCapable, state->vrrEnabled),
             live.overlayOptions);
         uint64_t appPresentId{};
         const VkResult result = presentNext(
@@ -2065,6 +2085,8 @@ VkResult present(
         state->fns = &fns;
         state->swapchain = swapchain;
         state->displayRefresh = swapInfo.displayRefresh;
+        state->vrrCapable = swapInfo.vrrCapable;
+        state->vrrEnabled = swapInfo.vrrEnabled;
         state->adaptive.resetPending = false;
         state->appliedLive = true;
         state->appliedMultiplier = live.multiplier;
@@ -2185,7 +2207,8 @@ VkResult present(
     state->overlay.frame(fns, generatedCount, swapInfo.format, swapInfo.extent,
         swapInfo.images,
         overlayInfo(config, live, state->adaptive.generating,
-            state->adaptive.overheadMs),
+            state->adaptive.overheadMs, state->vrrCapable,
+            state->vrrEnabled),
         live.overlayOptions);
 
     const uint32_t layer = state->iteration % 2;

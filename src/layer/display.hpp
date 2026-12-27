@@ -15,6 +15,11 @@ struct DisplayInfo {
     uint32_t height{};
     /// Connector name from sysfs, e.g. "DP-2".
     std::string connector;
+    /// Read-only DRM VRR state: connector `vrr_capable` and CRTC
+    /// `VRR_ENABLED` (`vrr_enabled` on some drivers). Both stay false when
+    /// the properties are unavailable.
+    bool vrrCapable{false};
+    bool vrrEnabled{false};
 };
 
 /// Best-effort display refresh detection for the frame-generation cap.

@@ -558,11 +558,15 @@ class OsdWindow(QtWidgets.QWidget):
         fill = int(status.get("fill_fps", 0) or 0)
         fill_text = ("fill refresh" if fill < 0
                      else f"fill {fill}" if fill > 0 else "")
+        vrr_text = ("VRR active" if status.get("vrr_enabled")
+                    else "VRR capable" if status.get("vrr_capable") else "")
         note = (
             f"{generator} · {'half-res' if performance else 'full-res'} · "
             f"cap {cap_text}")
         if fill_text:
             note += f" · {fill_text}"
+        if vrr_text:
+            note += f" · {vrr_text}"
         note += " · generator/GPU need a restart"
         if benchmark:
             note += " · benchmark recording"

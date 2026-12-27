@@ -86,6 +86,8 @@ int main() {
     metadata.width = 2560;
     metadata.height = 1440;
     metadata.generator = "ffx";
+    metadata.vrrCapable = true;
+    metadata.vrrEnabled = false;
     metadata.multiplier = 2;
     metadata.fillFps = 0;
     metadata.targetFps = 60;
@@ -173,6 +175,9 @@ int main() {
     const std::string summary = readFile(jsonPath);
     expect(summary.find("\"complete\": true") != std::string::npos,
         "summary is complete");
+    expect(summary.find("\"vrr_capable\": true") != std::string::npos &&
+        summary.find("\"vrr_enabled\": false") != std::string::npos,
+        "summary records VRR metadata");
     expect(summary.find("\"process\": \"game\\\"x.exe\"") != std::string::npos,
         "JSON escapes string fields");
     expect(containsNumber(summary, "samples", 1000, 0.0),

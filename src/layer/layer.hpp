@@ -76,9 +76,13 @@ struct SwapchainInfo {
     VkExtent2D extent{};
     uint32_t queueFamily{UINT32_MAX};
     std::vector<VkImage> images;
-    /// Current display refresh, when max_presented_fps asks for auto.
+    /// Current display refresh, when max_presented_fps or fill_fps asks for
+    /// auto.
     double displayRefresh{};
     std::string displayConnector;
+    /// Read-only DRM VRR state from the selected connector/CRTC.
+    bool vrrCapable{};
+    bool vrrEnabled{};
 };
 
 bool enabled();

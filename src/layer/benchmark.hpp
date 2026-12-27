@@ -23,6 +23,8 @@ struct BenchmarkMetadata {
     bool performanceMode{};
     bool videoSafe{};
     bool crossGpu{};
+    bool vrrCapable{};
+    bool vrrEnabled{};
     unsigned multiplier{2};
     double fillFps{};
     unsigned targetFps{};

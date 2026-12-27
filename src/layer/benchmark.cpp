@@ -509,6 +509,10 @@ bool BenchmarkRecorder::writeJson(bool complete,
         << (m_metadata.performanceMode ? "true" : "false") << ",\n"
         << "  \"video_safe\": " << (m_metadata.videoSafe ? "true" : "false") << ",\n"
         << "  \"cross_gpu\": " << (m_metadata.crossGpu ? "true" : "false") << ",\n"
+        << "  \"vrr_capable\": " << (m_metadata.vrrCapable ? "true" : "false")
+        << ",\n"
+        << "  \"vrr_enabled\": " << (m_metadata.vrrEnabled ? "true" : "false")
+        << ",\n"
         << "  \"multiplier\": " << m_metadata.multiplier << ",\n"
         << "  \"fill_fps\": " << m_metadata.fillFps << ",\n"
         << "  \"target_fps\": " << m_metadata.targetFps << ",\n"

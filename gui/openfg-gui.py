@@ -987,6 +987,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._live_timer.setInterval(500)
         self._live_timer.timeout.connect(self._refresh_live_status)
         self._last_status_key = None
+        self.vrr_capable = False
+        self.vrr_enabled = False
 
         outer = QtWidgets.QWidget()
         outer_layout = QtWidgets.QVBoxLayout(outer)
@@ -2008,6 +2010,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_status(
             "Detached live; the game continues with native presentation.")
 
+    def _set_vrr_state(self, capable: bool, enabled: bool) -> None:
+        capable = bool(capable)
+        enabled = bool(enabled)
+        if self.vrr_capable == capable and self.vrr_enabled == enabled:
+            return
+        self.vrr_capable = capable
+        self.vrr_enabled = enabled
+        if hasattr(self, "target_note"):
+            self._update_cadence_note()
+
     def _refresh_live_status(self) -> None:
         if not hasattr(self, "game_status_label"):
             return
@@ -2019,6 +2031,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if hasattr(self, "benchmark_live_button"):
                 self.benchmark_live_button.setEnabled(False)
                 self.benchmark_live_button.setText("Start live benchmark")
+            self._set_vrr_state(False, False)
             if (self._last_status_key is not None or
                     self.game_status_label.text() != "No game attached."):
                 self.game_status_label.setText("No game attached.")
@@ -2032,6 +2045,8 @@ class MainWindow(QtWidgets.QMainWindow):
             benchmark = bool(status.get("benchmark", False))
             bench_p50 = float(status.get("benchmark_p50_ms", 0.0) or 0.0)
             bench_p95 = float(status.get("benchmark_p95_ms", 0.0) or 0.0)
+            vrr_capable = bool(status.get("vrr_capable", False))
+            vrr_enabled = bool(status.get("vrr_enabled", False))
         except (TypeError, ValueError):
             self.detach_button.setEnabled(False)
             return
@@ -2042,18 +2057,23 @@ class MainWindow(QtWidgets.QMainWindow):
         state = str(status.get("state", "idle"))
         key = (pid, process, state, round(app_fps, 1), round(presented, 1),
                multiplier, benchmark, round(bench_p50, 1),
-               round(bench_p95, 1))
+               round(bench_p95, 1), vrr_capable, vrr_enabled)
         self.detach_button.setEnabled(True)
         if hasattr(self, "benchmark_live_button"):
             self.benchmark_live_button.setEnabled(True)
             self.benchmark_live_button.setText(
                 "Stop live benchmark" if benchmark else "Start live benchmark")
+        self._set_vrr_state(vrr_capable, vrr_enabled)
         if key == self._last_status_key:
             return
         self._last_status_key = key
         text = (
             f"Attached: {process} (pid {pid}) · {state} · {multiplier}x · "
             f"{app_fps:.1f} → {presented:.1f} fps")
+        if vrr_enabled:
+            text += " · VRR active"
+        elif vrr_capable:
+            text += " · VRR capable"
         if benchmark:
             text += (
                 f" · benchmark p50 {bench_p50:.1f} / p95 {bench_p95:.1f} ms")
@@ -2353,6 +2373,11 @@ class MainWindow(QtWidgets.QMainWindow):
         return self._gate_target()[0]
 
     def _update_cadence_note(self) -> None:
+        if getattr(self, "vrr_enabled", False):
+            self.cadence_note.setText(
+                "Cadence: VRR active — the display follows the presented "
+                "rate; fixed-refresh cadence warnings are off.")
+            return
         refresh = self.display_refresh if self.display_refresh >= 20 else 0.0
         multiplier = max(2, int(self.multiplier.currentData()))
         threshold, mode = self._gate_target()

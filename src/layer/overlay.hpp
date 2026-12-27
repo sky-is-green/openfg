@@ -34,6 +34,8 @@ struct OverlayInfo {
     bool performanceMode{false};
     bool videoSafe{false};
     bool crossGpu{false};
+    bool vrrCapable{false};
+    bool vrrEnabled{false};
     unsigned multiplier{2};
     int fillFps{0};
     unsigned targetFps{0};

@@ -27,6 +27,8 @@ int main() {
     status.maxPresentedFps = -1;
     status.generator = "ffx";
     status.performanceMode = true;
+    status.vrrCapable = true;
+    status.vrrEnabled = true;
     status.benchmark = true;
     status.benchmarkCsv = "/tmp/bench.csv";
     status.benchmarkJson = "/tmp/bench.json";
@@ -56,6 +58,8 @@ int main() {
         text.find("\"target_fps\": 82") != std::string::npos &&
         text.find("\"max_presented_fps\": -1") != std::string::npos &&
         text.find("\"performance_mode\": true") != std::string::npos &&
+        text.find("\"vrr_capable\": true") != std::string::npos &&
+        text.find("\"vrr_enabled\": true") != std::string::npos &&
         text.find("\"benchmark\": true") != std::string::npos &&
         text.find("\"benchmark_csv\": \"/tmp/bench.csv\"") != std::string::npos &&
         text.find("\"benchmark_p95_ms\": 34.5") != std::string::npos &&

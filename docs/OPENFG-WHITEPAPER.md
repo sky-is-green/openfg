@@ -798,6 +798,13 @@ otherwise the highest refresh among connected displays wins. Detection runs
 once per swapchain creation. `OPENFG_REFRESH` overrides it when
 `/dev/dri/card*` is hidden.
 
+The same connector query also reads the connector `vrr_capable` property and
+the CRTC `VRR_ENABLED` property (read-only, via DRM object/property ioctls)
+when available. The flags are reported in status, benchmark metadata and UI
+and suppress the control panel's fixed-refresh cadence hint while VRR is
+enabled. They do not alter pacing or write DRM state; unavailable properties
+are treated as not capable/disabled.
+
 ### 7.4 Latency accounting
 
 Generated frames are presented before the real frame, so the real frame is

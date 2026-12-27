@@ -34,7 +34,7 @@ design.
 | **Pacing** | Adaptive or capped source; fractional fill target (explicit or detected display refresh) bounded by the multiplier; target FPS; refresh-aware presented-frame cap |
 | **Activation gate** | Starts below display refresh ÷ multiplier (82.5 fps for 2x on 165 Hz); no generator work above it |
 | **Profiles and status** | Per-game TOML profiles, a status tray with autostart, live status JSON, and a saved-games list built from click-to-window attachment |
-| **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device |
+| **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device; read-only DRM VRR-capable/enabled state in status, benchmark metadata and UI |
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
@@ -344,6 +344,21 @@ interpolation pair or failed swapchain acquire carries a bounded amount of
 deferred credit forward, while stalls reset the accumulator instead of
 bursting. The control panel's **Refresh fill · 4x** preset sets this up for a
 high-refresh display.
+
+### VRR state detection (read-only)
+
+When the kernel/DRM exposes `vrr_capable` on the selected connector and
+`VRR_ENABLED` on its CRTC, the layer reads those properties alongside the
+display refresh and reports `vrr_capable`/`vrr_enabled` in `status.json`,
+benchmark metadata, the OSD, the control panel's live status and the overlay's
+detailed mode line. When VRR is enabled, the control panel suppresses its
+fixed-refresh cadence warning because the display follows the presented rate
+instead.
+
+This is observation only: OpenFG never writes DRM properties or changes VRR
+state (the compositor owns that), and it does not automatically change pacing.
+Properties are sampled with the display refresh at swapchain creation and
+silently fall back to unknown/disabled in sandboxes where DRM is inaccessible.
 
 This is an efficiency control, not an input-latency reduction. For lower
 latency, use the highest source rate that still leaves room for 2x (for
@@ -679,9 +694,11 @@ Near term (layer and control panel):
 - [x] Fractional adaptive pacing: auto display-refresh fill target, clamped
       fractional fill, fill-aware gate with hysteresis, bounded deferred
       credit and a Refresh fill preset.
+- [x] Read-only DRM VRR capability/enabled detection in status, benchmark
+      metadata and UI; fixed-refresh cadence hint is suppressed under VRR.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [ ] Reduce start/stop churn and improve frame pacing.
-- [ ] HDR/VRR-aware presentation and pacing.
+- [ ] HDR and automatic VRR-aware pacing policies.
 - [ ] Compatibility profiles: community-tested per-game recommendations.
 
 Packaging and QA:

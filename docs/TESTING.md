@@ -208,6 +208,14 @@ between them:
     `openfg-cli control fill-fps -1` / `--pid` and confirm the accumulator
     resets cleanly (no burst) and `openfg-cli validate` accepts `-1` while
     rejecting `-2`.
+17. **Read-only VRR detection** — on a VRR-capable display with DRM access,
+    confirm `debug = true` logs display VRR state, `status.json` and the
+    control panel/OSD show `VRR active` or `VRR capable`, and benchmark JSON
+    includes `vrr_capable`/`vrr_enabled`. With VRR enabled by the compositor,
+    the control panel cadence note should switch to the VRR message instead
+    of the fixed-refresh warning. Verify pacing is unchanged and no DRM
+    property is ever written; in a sandbox without DRM access the fields
+    should simply report false without affecting refresh detection.
 
 ## Synthetic present benchmark
 

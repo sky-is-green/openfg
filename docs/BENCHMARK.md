@@ -79,7 +79,8 @@ elapsed_ms,app_frame_ms,out_frame_ms,generated,overhead_ms,source_ms,generate_ms
 ### JSON summary
 
 The final JSON (`"complete": true`) contains session metadata (`pid`,
-`process`, display/refresh, swapchain size, generator, mode flags), total
+`process`, display/refresh, `vrr_capable`/`vrr_enabled`, swapchain size,
+generator, mode flags), total
 frame/generated/presented counts, `overall` statistics and `modes` buckets
 keyed by mode label (`idle`, `generating 2x`, etc.). Each statistics object
 contains:
