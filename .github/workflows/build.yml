@@ -40,6 +40,16 @@ jobs:
           ./build/openfg-cli status --json
           ./build/openfg-cli themes
           ./build/openfg-cli control show
+          printf '0\n' | ./build/openfg-cli ui --plain >/dev/null
 
       - name: Check the Python syntax
         run: python3 -m py_compile gui/*.py tools/*.py tools/scaler-lab/*.py
+
+      - name: Python helper tests
+        run: |
+          python3 tools/test_openfg_report.py
+          python3 tools/test_openfg_profiles.py
+          python3 tools/test_openfg_diagnostics.py
+          python3 tools/test_openfg_steam.py
+          python3 tools/test_openfg_shared.py
+          python3 tools/test_openfg_cli_ui.py

@@ -91,6 +91,30 @@ another OpenFG process.
 For UI work, `scripts/install-gui.sh --dev` symlinks the installed launchers to
 the repo copies; edits appear on the next launch without reinstalling.
 
+### Terminal UI (CLI)
+
+`openfg-cli ui` (or the installed `openfg-cli-ui`) opens an interactive
+terminal control panel for the same files and live control channel as the GUI:
+
+- dashboard with live layer status/benchmark stats, VRR, overlay and config
+  summary,
+- live controls for attach/detach, overlay/pause/benchmark toggles, multiplier,
+  fill target, start-below gate, max-presented cap, overlay layout/theme and
+  live resets,
+- full configuration editor grouped by frame generation, overlay, gate/pacing/
+  telemetry, video profile and hotkeys (validated through `openfg-cli validate`
+  before saving),
+- per-game profiles with create/template/validate/delete and
+  `.openfg-profile.json` export/import,
+- saved games/Steam read-only scan, user theme validation, and local
+  diagnostics support bundle creation.
+
+The control panel footer has **Switch to CLI**: it opens the terminal UI in
+Konsole/Alacritty/Kitty/Foot/GNOME Terminal/Xterm (or `$OPENFG_TERMINAL`) and
+hides the control panel. Pick **Switch to OpenFG Control (GUI)** in the CLI
+menu to show the existing control panel again. `openfg-cli ui --plain` and
+`--no-clear` are available for simpler terminals or scripting.
+
 ### Games, click-to-attach and profiles
 
 The layer is loaded as an implicit Vulkan layer and prepared in standby, so a

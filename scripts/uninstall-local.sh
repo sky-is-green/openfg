@@ -62,7 +62,7 @@ remove_empty_dir() {
 
 for name in fg-lab scaler-gpu openfg-cli openfg-gpu-probe \
             openfg-gate-test openfg-scaler openfg-gui openfg-tray \
-            openfg-osd; do
+            openfg-osd openfg-cli-ui; do
     remove_file "$prefix/bin/$name"
 done
 remove_file "$prefix/lib/libopenfg-layer.so"
@@ -72,7 +72,8 @@ remove_empty_dir "$prefix/share/vulkan/implicit_layer.d"
 remove_tree "$prefix/share/doc/openfg"
 remove_tree "$prefix/share/licenses/openfg"
 
-for name in openfg-gui.py openfg-tray.py openfg-osd.py openfg_shared.py \
+for name in openfg-gui.py openfg-tray.py openfg-osd.py \
+            openfg-cli-ui.py openfg_shared.py openfg_config.py \
             openfg_games.py openfg_profiles.py openfg_diagnostics.py \
             openfg_steam.py openfg.svg chevron-down.svg chevron-up.svg \
             check.svg; do

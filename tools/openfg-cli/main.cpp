@@ -15,6 +15,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #ifndef OPENFG_VERSION
@@ -36,6 +37,8 @@ namespace {
             "                   folder, or validate a theme file/id\n"
             "  path             print the config path\n"
             "  init [--force]   write the default config file\n"
+            "  ui [--plain] [--no-clear]\n"
+            "                   open the interactive terminal control panel\n"
             "  --version        print the OpenFG version\n"
             "\n"
             "Runtime control (live, without restarting the game):\n"
@@ -466,6 +469,66 @@ namespace {
         return 2;
     }
 
+    int uiCommand(const std::vector<std::string>& args) {
+        std::vector<std::string> candidates;
+        if (const char* overridePath = std::getenv("OPENFG_CLI_UI");
+            overridePath && *overridePath)
+            candidates.emplace_back(overridePath);
+
+        std::error_code ec;
+        const auto self = std::filesystem::read_symlink(
+            "/proc/self/exe", ec);
+        if (!ec && self.has_parent_path()) {
+            const auto dir = self.parent_path();
+            candidates.push_back((dir / "openfg-cli-ui").string());
+            candidates.push_back((dir / "openfg-cli-ui.py").string());
+            candidates.push_back(
+                (dir / ".." / "gui" / "openfg-cli-ui.py").string());
+            candidates.push_back(
+                (dir / ".." / "share" / "openfg" / "gui" /
+                 "openfg-cli-ui.py").string());
+        }
+        if (const char* home = std::getenv("HOME"); home && *home) {
+            candidates.push_back(
+                (std::filesystem::path(home) / ".local" / "share" /
+                 "openfg" / "gui" / "openfg-cli-ui.py").string());
+        }
+
+        auto tryExec = [](const std::vector<std::string>& command) {
+            std::vector<char*> argv;
+            argv.reserve(command.size() + 1);
+            for (const auto& part : command)
+                argv.push_back(const_cast<char*>(part.c_str()));
+            argv.push_back(nullptr);
+            if (command.front().find('/') != std::string::npos)
+                execv(command.front().c_str(), argv.data());
+            else
+                execvp(command.front().c_str(), argv.data());
+        };
+
+        for (const auto& candidate : candidates) {
+            std::error_code existsError;
+            if (!std::filesystem::is_regular_file(candidate, existsError))
+                continue;
+            if (::access(candidate.c_str(), X_OK) == 0) {
+                std::vector<std::string> command{candidate};
+                command.insert(command.end(), args.begin(), args.end());
+                tryExec(command);
+            }
+            std::vector<std::string> command{"python3", candidate};
+            command.insert(command.end(), args.begin(), args.end());
+            tryExec(command);
+        }
+
+        std::vector<std::string> wrapper{"openfg-cli-ui"};
+        wrapper.insert(wrapper.end(), args.begin(), args.end());
+        tryExec(wrapper);
+        std::fprintf(stderr,
+            "error: CLI UI helper not found; install the GUI helpers "
+            "(scripts/install-gui.sh) or set OPENFG_CLI_UI\n");
+        return 1;
+    }
+
     bool parseOnOff(const std::string& text, bool& value) {
         if (text == "on" || text == "true" || text == "1" || text == "yes") {
             value = true;
@@ -885,6 +948,9 @@ int main(int argc, char** argv) {
 
     if (command == "themes")
         return themesCommand(args);
+
+    if (command == "ui")
+        return uiCommand(args);
 
     if (command == "init") {
         bool force{false};

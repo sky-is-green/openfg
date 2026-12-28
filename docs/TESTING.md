@@ -282,6 +282,21 @@ between them:
     theme files fall back to the neutral palette). Confirm a user theme with
     an unknown key or bad color is previewed with defaults rather than custom
     colors.
+21. **CLI UI and GUI switch** — run `openfg-cli ui` (or `openfg-cli-ui`) in a
+    terminal and verify the dashboard/menu renders cleanly (colors/clear when
+    interactive, plain output when piped). Exercise live controls against a
+    running game (toggles, multiplier, fill/cap, overlay layout apply/reset),
+    edit and save a config value through the grouped editor (invalid values
+    are rejected before saving), create a profile from the current config and
+    apply a template, check the profile validate/export/import flow, add a
+    game/run the read-only Steam scan, validate a theme, and create a local
+    support bundle (verify the preview list/options and ZIP). In the control
+    panel press **Switch to CLI** at the bottom: a terminal should open on the
+    CLI UI and the control panel should hide; choose **Switch to OpenFG Control
+    (GUI)** in the CLI menu and confirm the existing control panel reappears
+    (no duplicate GUI process). Confirm `OPENFG_TERMINAL` overrides the terminal
+    command and a missing terminal shows a clear status error without hiding
+    the panel.
 
 ## Synthetic present benchmark
 

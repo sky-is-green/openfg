@@ -113,6 +113,31 @@ class SharedTest(unittest.TestCase):
             self.assertTrue(shared.clear_control(456, path))
             self.assertEqual(shared.read_control(path), {})
 
+    def test_terminal_command(self):
+        with mock.patch.dict(os.environ,
+                             {"OPENFG_TERMINAL": "myterm -x"}):
+            self.assertEqual(
+                shared.terminal_command(["openfg-cli", "ui"]),
+                ("OPENFG_TERMINAL",
+                 ["myterm", "-x", "openfg-cli", "ui"]))
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OPENFG_TERMINAL", None)
+
+            def which(name):
+                return "/usr/bin/alacritty" if name == "alacritty" else None
+
+            with mock.patch.object(shared.shutil, "which", side_effect=which):
+                name, command = shared.terminal_command(["openfg-cli", "ui"])
+                self.assertEqual(name, "alacritty")
+                self.assertEqual(command[:3],
+                                 ["alacritty", "--title", "OpenFG CLI"])
+                self.assertIn("ui", command)
+            with mock.patch.object(shared.shutil, "which", return_value=None):
+                self.assertIsNone(shared.terminal_command(["x"]))
+                ok, message = shared.launch_terminal(["x"])
+                self.assertFalse(ok)
+                self.assertIn("No terminal emulator", message)
+
 
 if __name__ == "__main__":
     unittest.main()

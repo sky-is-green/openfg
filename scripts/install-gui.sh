@@ -31,6 +31,8 @@ if [ "$dev" -eq 1 ]; then
     ln -sfn "$repo/gui/openfg-gui.py" "$appdir/openfg-gui.py"
     ln -sfn "$repo/gui/openfg-tray.py" "$appdir/openfg-tray.py"
     ln -sfn "$repo/gui/openfg-osd.py" "$appdir/openfg-osd.py"
+    ln -sfn "$repo/gui/openfg-cli-ui.py" "$appdir/openfg-cli-ui.py"
+    ln -sfn "$repo/gui/openfg_config.py" "$appdir/openfg_config.py"
     ln -sfn "$repo/gui/openfg_shared.py" "$appdir/openfg_shared.py"
     ln -sfn "$repo/gui/openfg_games.py" "$appdir/openfg_games.py"
     ln -sfn "$repo/gui/openfg_profiles.py" "$appdir/openfg_profiles.py"
@@ -40,6 +42,8 @@ else
     install -m 0755 "$repo/gui/openfg-gui.py" "$appdir/openfg-gui.py"
     install -m 0755 "$repo/gui/openfg-tray.py" "$appdir/openfg-tray.py"
     install -m 0755 "$repo/gui/openfg-osd.py" "$appdir/openfg-osd.py"
+    install -m 0755 "$repo/gui/openfg-cli-ui.py" "$appdir/openfg-cli-ui.py"
+    install -m 0644 "$repo/gui/openfg_config.py" "$appdir/openfg_config.py"
     install -m 0644 "$repo/gui/openfg_shared.py" "$appdir/openfg_shared.py"
     install -m 0644 "$repo/gui/openfg_games.py" "$appdir/openfg_games.py"
     install -m 0644 "$repo/gui/openfg_profiles.py" "$appdir/openfg_profiles.py"
@@ -69,6 +73,12 @@ cat > "$bindir/openfg-osd" <<EOF
 exec python3 "$appdir/openfg-osd.py" "\$@"
 EOF
 chmod 0755 "$bindir/openfg-osd"
+
+cat > "$bindir/openfg-cli-ui" <<EOF
+#!/usr/bin/env bash
+exec python3 "$appdir/openfg-cli-ui.py" "\$@"
+EOF
+chmod 0755 "$bindir/openfg-cli-ui"
 
 cat > "$appl/openfg-gui.desktop" <<EOF
 [Desktop Entry]
@@ -117,6 +127,7 @@ echo "Installed GUI:"
 echo "  launcher : $bindir/openfg-gui"
 echo "  tray     : $bindir/openfg-tray"
 echo "  osd      : $bindir/openfg-osd"
+echo "  cli ui   : $bindir/openfg-cli-ui"
 echo "  desktop  : $appl/openfg-gui.desktop"
 echo "  status   : $appl/openfg-tray.desktop"
 echo "  icon     : $icondir/openfg.svg"

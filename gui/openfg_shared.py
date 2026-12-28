@@ -9,6 +9,7 @@ Vulkan layer (`src/control/control.cpp`).
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -631,6 +632,47 @@ def send_gui_command(command: str, timeout: float = 0.75) -> bool:
             sock.close()
         except OSError:
             pass
+
+
+def terminal_command(args: list[str]):
+    """Return (terminal_name, argv) that runs `args` in a terminal window."""
+    command_args = list(args)
+    override = os.environ.get("OPENFG_TERMINAL")
+    if override:
+        return "OPENFG_TERMINAL", shlex.split(override) + command_args
+    candidates = [
+        ("konsole", ["konsole", "--new-tab", "-e", *command_args]),
+        ("alacritty", ["alacritty", "--title", "OpenFG CLI",
+                       "-e", *command_args]),
+        ("kitty", ["kitty", "--title", "OpenFG CLI", *command_args]),
+        ("foot", ["foot", *command_args]),
+        ("gnome-terminal", ["gnome-terminal", "--title=OpenFG CLI",
+                            "--", *command_args]),
+        ("xterm", ["xterm", "-T", "OpenFG CLI", "-e", *command_args]),
+        ("xdg-terminal-exec", ["xdg-terminal-exec", *command_args]),
+    ]
+    for name, command in candidates:
+        if shutil.which(name):
+            return name, command
+    return None
+
+
+def launch_terminal(args: list[str]) -> tuple[bool, str]:
+    """Open `args` in a terminal window, detached from this process."""
+    found = terminal_command(args)
+    if not found:
+        return False, (
+            "No terminal emulator found (install konsole, alacritty, kitty, "
+            "foot, gnome-terminal or xterm, or set OPENFG_TERMINAL).")
+    name, command = found
+    try:
+        proc = subprocess.Popen(
+            command, start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        return False, f"Cannot launch {name}: {error}"
+    _reap_later(proc)
+    return True, name
 
 
 def launch_gui(args: list[str] | None = None) -> bool:
