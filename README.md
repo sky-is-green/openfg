@@ -1,5 +1,3 @@
-# OpenFG
-
 <img src="docs/assets/openfg-logo.svg" alt="OpenFG" width="196" height="52">
 
 [![build](https://github.com/sky-is-green/openfg/actions/workflows/build.yml/badge.svg)](https://github.com/sky-is-green/openfg/actions/workflows/build.yml)
