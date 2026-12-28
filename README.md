@@ -285,6 +285,8 @@ fallbacks:
 
 ```sh
 openfg-cli control show
+openfg-cli control attach
+openfg-cli control detach
 openfg-cli control overlay on
 openfg-cli control pause on
 openfg-cli control multiplier 2
@@ -293,6 +295,16 @@ openfg-cli control fill-fps -1
 openfg-cli control target-fps 82
 openfg-cli control max-presented-fps -1
 openfg-cli control benchmark on
+openfg-cli control overlay-position top-right
+openfg-cli control overlay-margin 12
+openfg-cli control overlay-opacity 75
+openfg-cli control overlay-size 2
+openfg-cli control overlay-font compact
+openfg-cli control overlay-detail detailed
+openfg-cli control overlay-theme mine
+openfg-cli control overlay-single-line on
+openfg-cli control overlay-items fps,p99,low1,graph
+openfg-cli control overlay-reset
 openfg-cli control toggle-overlay
 openfg-cli control reset
 ```
@@ -749,7 +761,7 @@ Near term (layer and control panel):
       theme parsing and rendering tests.
 - [ ] Vulkan validation-layer smoke pass (layer not installed in the current
       environment).
-- [ ] CLI runtime parity: attach/detach and overlay layout commands in
+- [x] CLI runtime parity: attach/detach and overlay layout/theme commands in
       `openfg-cli control`.
 - [x] Profile templates, overlay layout/theme fields in the profile editor
       and shareable profile export/import (`.openfg-profile.json`).
@@ -777,8 +789,8 @@ Near term (layer and control panel):
 
 Packaging and QA:
 
-- [ ] Add the missing `scripts/uninstall-local.sh` referenced by
-      `docs/TESTING.md`.
+- [x] Add `scripts/uninstall-local.sh` (preserves user data by default,
+      `--purge` removes config/state/runtime data).
 - [ ] Validate on NVIDIA, Intel and RDNA1/RDNA2; HDR/10-bit swapchains,
       multi-monitor, Wayland/X11 and separate present queue families.
 - [ ] Publish AUR and Flatpak packages; verify `packaging/PKGBUILD` in a clean
@@ -1004,6 +1016,10 @@ cmake --build build -j"$(nproc)"
 # per-user, no root
 scripts/install-local.sh
 scripts/install-gui.sh
+
+# remove the per-user install (keeps config/state; --purge removes them too)
+scripts/uninstall-local.sh
+# scripts/uninstall-local.sh --purge
 
 # or system-wide
 sudo cmake --install build --prefix /usr/local

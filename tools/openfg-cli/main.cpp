@@ -3,6 +3,7 @@
 #include "config/config.hpp"
 #include "control/control.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -29,10 +30,20 @@ namespace {
             "Runtime control (live, without restarting the game):\n"
             "  control show\n"
             "  control [--pid PID] <setting> <value>\n"
+            "  control [--pid PID] attach|detach\n"
             "  control [--pid PID] toggle-overlay\n"
             "  control [--pid PID] toggle-pause\n"
             "  control [--pid PID] benchmark on|off\n"
             "  control [--pid PID] toggle-benchmark\n"
+            "  control [--pid PID] overlay-position POSITION\n"
+            "  control [--pid PID] overlay-margin N | overlay-opacity N\n"
+            "  control [--pid PID] overlay-size 0..4\n"
+            "  control [--pid PID] overlay-font pixel|compact\n"
+            "  control [--pid PID] overlay-detail compact|normal|detailed\n"
+            "  control [--pid PID] overlay-theme NAME_OR_PATH\n"
+            "  control [--pid PID] overlay-single-line on|off\n"
+            "  control [--pid PID] overlay-items ITEM,ITEM,...\n"
+            "  control [--pid PID] overlay-reset\n"
             "  control [--pid PID | --all] reset\n"
             "  settings: overlay on|off, pause on|off, benchmark on|off,\n"
             "            multiplier 2|3|4, fill-fps -1|0|N, target-fps N,\n"
@@ -437,6 +448,133 @@ namespace {
                 state.paused = !current;
             else
                 state.benchmark = !current;
+        } else if (action == "attach" || action == "detach") {
+            if (rest.size() != 1) {
+                usage();
+                return 2;
+            }
+            state.attached = action == "attach";
+        } else if (action == "overlay-position") {
+            if (rest.size() != 2) {
+                usage();
+                return 2;
+            }
+            static const std::vector<std::string> positions{
+                "top-left", "top-center", "top-right",
+                "middle-left", "middle-center", "middle-right",
+                "bottom-left", "bottom-center", "bottom-right"
+            };
+            if (std::find(positions.begin(), positions.end(), rest[1]) ==
+                positions.end()) {
+                std::fprintf(stderr,
+                    "error: overlay-position must be top/middle/bottom + "
+                    "left/center/right\n");
+                return 2;
+            }
+            state.overlayPosition = rest[1];
+        } else if (action == "overlay-margin" ||
+                   action == "overlay-opacity" ||
+                   action == "overlay-size") {
+            if (rest.size() != 2) {
+                usage();
+                return 2;
+            }
+            char* end{};
+            const long parsed = std::strtol(rest[1].c_str(), &end, 10);
+            const long maximum = action == "overlay-margin" ? 512
+                : action == "overlay-opacity" ? 100 : 4;
+            if (!end || *end != '\0' || parsed < 0 || parsed > maximum) {
+                std::fprintf(stderr, "error: %s must be between 0 and %ld\n",
+                    action.c_str(), maximum);
+                return 2;
+            }
+            if (action == "overlay-margin")
+                state.overlayMargin = static_cast<unsigned>(parsed);
+            else if (action == "overlay-opacity")
+                state.overlayOpacity = static_cast<unsigned>(parsed);
+            else
+                state.overlaySize = static_cast<unsigned>(parsed);
+        } else if (action == "overlay-font") {
+            if (rest.size() != 2 ||
+                (rest[1] != "pixel" && rest[1] != "compact")) {
+                std::fprintf(stderr,
+                    "error: overlay-font must be pixel or compact\n");
+                return 2;
+            }
+            state.overlayFont = rest[1];
+        } else if (action == "overlay-detail") {
+            if (rest.size() != 2 ||
+                (rest[1] != "compact" && rest[1] != "normal" &&
+                 rest[1] != "detailed")) {
+                std::fprintf(stderr,
+                    "error: overlay-detail must be compact, normal or "
+                    "detailed\n");
+                return 2;
+            }
+            state.overlayDetail = rest[1];
+        } else if (action == "overlay-theme") {
+            if (rest.size() != 2 || rest[1].empty() ||
+                rest[1].size() > 256 ||
+                rest[1].find_first_of("\r\n") != std::string::npos) {
+                std::fprintf(stderr,
+                    "error: overlay-theme needs a single-line name or path\n");
+                return 2;
+            }
+            state.overlayTheme = rest[1];
+        } else if (action == "overlay-single-line") {
+            bool value{};
+            if (!parseValue(value, "overlay-single-line"))
+                return 2;
+            state.overlaySingleLine = value;
+        } else if (action == "overlay-items") {
+            if (rest.size() != 2) {
+                usage();
+                return 2;
+            }
+            static const std::vector<std::string> allowed{
+                "fps", "real_fps", "gen_fps", "frametime", "p99", "low1",
+                "low01", "mode", "state", "fill", "gate", "overhead", "graph"
+            };
+            std::vector<std::string> items;
+            std::stringstream stream(rest[1]);
+            std::string item;
+            while (std::getline(stream, item, ',')) {
+                const size_t first = item.find_first_not_of(" \t");
+                const size_t last = item.find_last_not_of(" \t");
+                if (first == std::string::npos) {
+                    std::fprintf(stderr,
+                        "error: overlay-items contains an empty item\n");
+                    return 2;
+                }
+                item = item.substr(first, last - first + 1);
+                if (std::find(allowed.begin(), allowed.end(), item) ==
+                    allowed.end()) {
+                    std::fprintf(stderr,
+                        "error: unknown overlay item '%s'\n", item.c_str());
+                    return 2;
+                }
+                items.push_back(item);
+            }
+            if (items.empty()) {
+                std::fprintf(stderr,
+                    "error: overlay-items needs at least one item\n");
+                return 2;
+            }
+            state.overlayItems = std::move(items);
+        } else if (action == "overlay-reset") {
+            if (rest.size() != 1) {
+                usage();
+                return 2;
+            }
+            state.overlayPosition.reset();
+            state.overlayMargin.reset();
+            state.overlayOpacity.reset();
+            state.overlaySize.reset();
+            state.overlayFont.reset();
+            state.overlayDetail.reset();
+            state.overlayTheme.reset();
+            state.overlaySingleLine.reset();
+            state.overlayItems.reset();
         } else if (action == "multiplier") {
             unsigned value{};
             if (rest.size() != 2 || !parseUnsigned(rest[1], value) ||
