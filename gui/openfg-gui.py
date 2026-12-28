@@ -1285,8 +1285,8 @@ class MainWindow(QtWidgets.QMainWindow):
         titles = QtWidgets.QVBoxLayout()
         titles.setSpacing(0)
         title = QtWidgets.QLabel(
-            'Open<span style="background-color:#58d6c7; '
-            'color:#0c1016;">&nbsp;FG&nbsp;</span>')
+            'Open<span style="background-color:#ffffff; '
+            'color:#000000;">&nbsp;FG&nbsp;</span>')
         title.setTextFormat(QtCore.Qt.RichText)
         title.setStyleSheet(
             "font-size:24px; font-weight:700; color:#f2f4f7;")

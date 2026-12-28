@@ -73,29 +73,31 @@ from openfg_shared import (
 
 # ---- styles and canvas --------------------------------------------------
 
-C_BG = (12, 16, 22)
-C_PANEL = (22, 27, 34)
-C_PANEL_HI = (29, 36, 46)
-C_INPUT = (9, 13, 18)
-C_BORDER = (56, 70, 88)
-C_BORDER_DIM = (39, 48, 60)
-C_TEXT = (228, 234, 241)
-C_MUTED = (126, 138, 152)
-C_DIM = (86, 97, 111)
-C_ACCENT = (88, 214, 199)
-C_ACCENT2 = (242, 166, 90)
-C_GREEN = (126, 231, 135)
-C_YELLOW = (240, 200, 100)
-C_RED = (255, 118, 118)
-C_BLUE = (125, 180, 255)
-C_PURPLE = (190, 155, 255)
-C_DARK = (8, 11, 16)
-C_WHITE = (248, 250, 252)
-C_FOCUS = (25, 72, 70)
-C_SELECT = (31, 50, 65)
-C_HEADER_BG = (18, 24, 32)
-C_FOOTER_BG = (18, 23, 30)
-C_LOGO_BG = C_ACCENT
+# Monochrome palette: black, white and a few grays for hierarchy. Emphasis
+# comes from bold, underline and reverse-video blocks rather than color.
+C_BG = (0, 0, 0)
+C_PANEL = (0, 0, 0)
+C_PANEL_HI = (26, 26, 26)
+C_INPUT = (0, 0, 0)
+C_BORDER = (128, 128, 128)
+C_BORDER_DIM = (64, 64, 64)
+C_TEXT = (238, 238, 238)
+C_MUTED = (164, 164, 164)
+C_DIM = (102, 102, 102)
+C_ACCENT = (255, 255, 255)
+C_ACCENT2 = (255, 255, 255)
+C_GREEN = (255, 255, 255)
+C_YELLOW = (255, 255, 255)
+C_RED = (255, 255, 255)
+C_BLUE = (255, 255, 255)
+C_PURPLE = (220, 220, 220)
+C_DARK = (0, 0, 0)
+C_WHITE = (255, 255, 255)
+C_FOCUS = (255, 255, 255)
+C_SELECT = (40, 40, 40)
+C_HEADER_BG = (18, 18, 18)
+C_FOOTER_BG = (14, 14, 14)
+C_LOGO_BG = C_WHITE
 
 TRUECOLOR = True
 UNICODE = True
@@ -144,69 +146,71 @@ def init_styles():
     from types import SimpleNamespace
     ST = SimpleNamespace(
         default=sgr(fg=C_TEXT, bg=C_BG),
-        header=sgr(fg=C_TEXT, bg=C_HEADER_BG),
+        header=sgr(fg=C_WHITE, bg=C_HEADER_BG),
         header_muted=sgr(fg=C_MUTED, bg=C_HEADER_BG),
-        header_accent=sgr(fg=C_ACCENT, bg=C_HEADER_BG, bold=True),
+        header_accent=sgr(fg=C_WHITE, bg=C_HEADER_BG, bold=True),
         logo_open=sgr(fg=C_WHITE, bg=C_HEADER_BG, bold=True),
         logo_fg=sgr(fg=C_DARK, bg=C_LOGO_BG, bold=True),
         logo_sep=sgr(fg=C_BORDER, bg=C_HEADER_BG),
         tab_bar=sgr(fg=C_MUTED, bg=C_BG),
         tab=sgr(fg=C_MUTED, bg=C_BG),
-        tab_active=sgr(fg=C_DARK, bg=C_ACCENT, bold=True),
+        tab_active=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         tab_focus=sgr(fg=C_WHITE, bg=C_SELECT, bold=True),
         panel=sgr(fg=C_TEXT, bg=C_PANEL),
         panel_hi=sgr(fg=C_TEXT, bg=C_PANEL_HI),
         border=sgr(fg=C_BORDER, bg=C_PANEL),
         border_dim=sgr(fg=C_BORDER_DIM, bg=C_PANEL),
-        border_accent=sgr(fg=C_ACCENT, bg=C_PANEL),
-        title=sgr(fg=C_ACCENT, bg=C_PANEL, bold=True),
+        border_accent=sgr(fg=C_WHITE, bg=C_PANEL, bold=True),
+        title=sgr(fg=C_WHITE, bg=C_PANEL, bold=True),
         title_dim=sgr(fg=C_MUTED, bg=C_PANEL, bold=True),
         text=sgr(fg=C_TEXT, bg=C_PANEL),
         text_bold=sgr(fg=C_WHITE, bg=C_PANEL, bold=True),
         muted=sgr(fg=C_MUTED, bg=C_PANEL),
         dim=sgr(fg=C_DIM, bg=C_PANEL),
-        accent=sgr(fg=C_ACCENT, bg=C_PANEL, bold=True),
-        green=sgr(fg=C_GREEN, bg=C_PANEL, bold=True),
-        yellow=sgr(fg=C_YELLOW, bg=C_PANEL, bold=True),
-        red=sgr(fg=C_RED, bg=C_PANEL, bold=True),
-        blue=sgr(fg=C_BLUE, bg=C_PANEL, bold=True),
-        purple=sgr(fg=C_PURPLE, bg=C_PANEL),
+        accent=sgr(fg=C_WHITE, bg=C_PANEL, bold=True),
+        green=sgr(fg=C_WHITE, bg=C_PANEL, bold=True),
+        yellow=sgr(fg=C_WHITE, bg=C_PANEL, bold=True, underline=True),
+        red=sgr(fg=C_WHITE, bg=C_PANEL, bold=True, underline=True),
+        blue=sgr(fg=C_TEXT, bg=C_PANEL, bold=True),
+        purple=sgr(fg=C_TEXT, bg=C_PANEL),
         bg_text=sgr(fg=C_TEXT, bg=C_BG),
         bg_muted=sgr(fg=C_MUTED, bg=C_BG),
-        bg_accent=sgr(fg=C_ACCENT, bg=C_BG, bold=True),
-        bg_green=sgr(fg=C_GREEN, bg=C_BG, bold=True),
-        bg_yellow=sgr(fg=C_YELLOW, bg=C_BG, bold=True),
-        bg_red=sgr(fg=C_RED, bg=C_BG, bold=True),
+        bg_accent=sgr(fg=C_WHITE, bg=C_BG, bold=True),
+        bg_green=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
+        bg_yellow=sgr(fg=C_WHITE, bg=C_BG, bold=True, underline=True),
+        bg_red=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         bg_dim=sgr(fg=C_DIM, bg=C_BG),
         button=sgr(fg=C_TEXT, bg=C_PANEL_HI, bold=True),
-        button_focus=sgr(fg=C_WHITE, bg=C_FOCUS, bold=True, underline=True),
-        button_on=sgr(fg=C_DARK, bg=C_GREEN, bold=True),
-        button_warn=sgr(fg=C_DARK, bg=C_YELLOW, bold=True),
-        button_orange=sgr(fg=C_DARK, bg=C_ACCENT2, bold=True),
+        button_focus=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
+        button_on=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
+        button_warn=sgr(fg=C_DARK, bg=C_WHITE, bold=True, underline=True),
+        button_orange=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         button_off=sgr(fg=C_MUTED, bg=C_PANEL_HI),
-        button_blue=sgr(fg=C_DARK, bg=C_BLUE, bold=True),
+        button_blue=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         row=sgr(fg=C_TEXT, bg=C_PANEL),
-        row_focus=sgr(fg=C_WHITE, bg=C_FOCUS, bold=True),
+        row_focus=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         row_selected=sgr(fg=C_WHITE, bg=C_SELECT, bold=True),
-        row_dim_focus=sgr(fg=C_MUTED, bg=C_FOCUS),
+        row_dim_focus=sgr(fg=C_DARK, bg=C_WHITE),
         footer=sgr(fg=C_TEXT, bg=C_FOOTER_BG),
         footer_muted=sgr(fg=C_MUTED, bg=C_FOOTER_BG),
         footer_hint=sgr(fg=C_DIM, bg=C_FOOTER_BG),
-        footer_ok=sgr(fg=C_GREEN, bg=C_FOOTER_BG, bold=True),
-        footer_err=sgr(fg=C_RED, bg=C_FOOTER_BG, bold=True),
-        footer_warn=sgr(fg=C_YELLOW, bg=C_FOOTER_BG, bold=True),
+        footer_ok=sgr(fg=C_WHITE, bg=C_FOOTER_BG, bold=True),
+        footer_err=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
+        footer_warn=sgr(fg=C_WHITE, bg=C_FOOTER_BG, bold=True,
+                        underline=True),
         popup=sgr(fg=C_TEXT, bg=C_PANEL_HI),
-        popup_border=sgr(fg=C_ACCENT, bg=C_PANEL_HI),
-        popup_title=sgr(fg=C_ACCENT, bg=C_PANEL_HI, bold=True),
+        popup_border=sgr(fg=C_WHITE, bg=C_PANEL_HI, bold=True),
+        popup_title=sgr(fg=C_WHITE, bg=C_PANEL_HI, bold=True),
         popup_muted=sgr(fg=C_MUTED, bg=C_PANEL_HI),
         popup_text=sgr(fg=C_TEXT, bg=C_PANEL_HI),
         popup_bold=sgr(fg=C_WHITE, bg=C_PANEL_HI, bold=True),
-        popup_error=sgr(fg=C_RED, bg=C_PANEL_HI, bold=True),
+        popup_error=sgr(fg=C_WHITE, bg=C_PANEL_HI, bold=True,
+                        underline=True),
         input=sgr(fg=C_WHITE, bg=C_INPUT),
         input_dim=sgr(fg=C_MUTED, bg=C_INPUT),
-        input_sel=sgr(fg=C_DARK, bg=C_ACCENT, bold=True),
-        item_sel=sgr(fg=C_WHITE, bg=C_SELECT, bold=True),
-        item_focus=sgr(fg=C_WHITE, bg=C_FOCUS, bold=True),
+        input_sel=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
+        item_sel=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
+        item_focus=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         item=sgr(fg=C_TEXT, bg=C_PANEL_HI),
         item_muted=sgr(fg=C_MUTED, bg=C_PANEL_HI),
     )
@@ -506,10 +510,10 @@ class Terminal:
     def size(self):
         try:
             size = os.get_terminal_size(self.fd)
-            return max(40, size.columns), max(12, size.lines)
+            return max(1, size.columns), max(1, size.lines)
         except OSError:
             fallback = shutil.get_terminal_size((100, 30))
-            return fallback.columns, fallback.lines
+            return max(1, fallback.columns), max(1, fallback.lines)
 
     def show(self, canvas: Canvas):
         out = sys.stdout
@@ -713,6 +717,11 @@ class TuiApp:
         self.message_time = 0.0
         self.last_size = None
         self.external_sig = None
+        self.compact = False
+        self.footer_h = 2
+        self.config_scroll = 0
+        self.config_viewport = 9
+        self.config_field_count = 9
 
         # config editor state
         self.config_target = config_path()
@@ -847,6 +856,11 @@ class TuiApp:
             max_scroll = max(0, len(self.bundle.files) - self.bundle_visible)
             self.bundle_scroll = max(
                 0, min(max_scroll, self.bundle_scroll + delta))
+        elif self.tab == "config" and self.compact:
+            max_scroll = max(0, self.config_field_count -
+                             self.config_viewport)
+            self.config_scroll = max(
+                0, min(max_scroll, self.config_scroll + delta))
 
     # ---- drawing helpers ----
 
@@ -928,18 +942,22 @@ class TuiApp:
         width, height = self.term.size()
         canvas = Canvas(width, height)
         canvas.fill(0, 0, width, height, ST.default)
+        self.compact = width < 80 or height < 22
+        if height < 5 or width < 16:
+            self.focus_items = []
+            self.click_regions = []
+            self.focus = 0
+            return canvas
         self.draw_header(canvas, width)
-        self.draw_tabs(canvas, width)
+        if height >= 2:
+            self.draw_tabs(canvas, width)
         content_y = 3
-        footer_h = 2
-        content_h = max(4, height - content_y - footer_h)
-        if height < 18 or width < 68:
-            canvas.put(2, content_y + 1,
-                       "Terminal is small — resize to at least 68x18 "
-                       "for the full OpenFG layout.", ST.yellow)
-        else:
-            self.draw_content(canvas, 0, content_y, width, content_h)
-        self.draw_footer(canvas, width, height)
+        footer_h = 2 if height >= 14 else (1 if height >= 8 else 0)
+        self.footer_h = footer_h
+        content_h = max(1, height - content_y - footer_h)
+        self.draw_content(canvas, 0, content_y, width, content_h)
+        if footer_h:
+            self.draw_footer(canvas, width, height, footer_h)
         self.focus_items = list(canvas.focus)
         self.click_regions = list(canvas.clicks)
         if self.focus_items:
@@ -953,12 +971,50 @@ class TuiApp:
 
     def draw_header(self, canvas: Canvas, width: int):
         canvas.fill(0, 0, width, 1, ST.header)
-        x = self.draw_logo(canvas, 1, 0)
-        x += 1
-        canvas.put(x, 0, f"v{APP_VERSION}", ST.header_muted)
-        x += len(APP_VERSION) + 3
-        canvas.put(x, 0, "│", ST.logo_sep)
-        x += 2
+        draw_logo_end = self.draw_logo(canvas, 1, 0)
+        x = draw_logo_end + 1
+        # Right side: clickable switch-to-GUI button (kept clear of status).
+        if UNICODE:
+            label = " ⇄ GUI " if width >= 34 else "⇄"
+        else:
+            label = " <-> GUI " if width >= 38 else "G"
+        bw = text_width(label)
+        bx = max(x, width - bw - 1)
+        if width >= 22:
+            canvas.put(bx, 0, label, ST.button)
+            canvas.add_click(bx, 0, bw, 1, self.switch_to_gui)
+        else:
+            bx = width
+        avail = bx - 1 - x
+        if avail <= 0:
+            return
+
+        def emit(text, style, max_w=None):
+            nonlocal x, avail
+            if avail <= 0:
+                return
+            limit = avail if max_w is None else min(avail, max_w)
+            shown = truncate(text, limit)
+            if not shown:
+                return
+            canvas.put(x, 0, shown, style)
+            used = text_width(shown)
+            x += used
+            avail -= used
+
+        def gap(count=1):
+            nonlocal x, avail
+            count = min(count, avail)
+            if count > 0:
+                canvas.put(x, 0, " " * count, ST.header)
+                x += count
+                avail -= count
+
+        if width >= 72:
+            emit(f"v{APP_VERSION}", ST.header_muted)
+            gap(2)
+            emit("│", ST.logo_sep)
+            gap(1)
         status, fresh = self.status()
         if status and fresh:
             state = str(status.get("state") or "idle")
@@ -969,52 +1025,64 @@ class TuiApp:
                            else ST.bg_accent if state == "idle"
                            else ST.bg_muted)
             dot = "●" if UNICODE else "*"
-            canvas.put(x, 0, f"{dot} {state.upper()} ", badge_style)
-            x += text_width(state.upper()) + 4
+            short = "GEN" if state == "generating" else (
+                "PAUSE" if state == "paused" else "IDLE")
+            if avail >= 24:
+                emit(f"{dot} {state.upper()} ", badge_style)
+            else:
+                emit(f"{dot} {short} ", badge_style)
+            gap(1)
             process = str(status.get("process") or "unknown")
-            canvas.put(x, 0, truncate(process, 22), ST.header)
-            x += text_width(truncate(process, 22)) + 2
+            if width >= 52 and avail >= 10:
+                emit(truncate(process, 18), ST.header)
+                gap(1)
             app_fps = float(status.get("app_fps", 0) or 0)
             pres = float(status.get("presented_fps", 0) or 0)
             arrow = "→" if UNICODE else "->"
-            canvas.put(x, 0, f"{app_fps:.0f}{arrow}{pres:.0f} fps",
-                       ST.header_accent)
-            x += text_width(f"{app_fps:.0f}{arrow}{pres:.0f} fps") + 2
-            if status.get("vrr_enabled"):
-                canvas.put(x, 0, "VRR", ST.bg_green)
-            elif status.get("vrr_capable"):
-                canvas.put(x, 0, "VRR?", ST.bg_yellow)
+            emit(f"{app_fps:.0f}{arrow}{pres:.0f} fps", ST.header_accent)
+            if avail >= 4 and (status.get("vrr_enabled") or
+                               status.get("vrr_capable")):
+                gap(1)
+                emit("VRR", ST.header_muted)
         elif status and not fresh:
-            canvas.put(x, 0, "● stale status", ST.bg_yellow)
+            emit(truncate("● stale status", avail), ST.bg_yellow)
         else:
-            canvas.put(x, 0, "○ no active game" if UNICODE
-                       else "- no active game", ST.header_muted)
-
-        # Right side: clickable switch-to-GUI button
-        label = " ⇄ GUI " if UNICODE else " <-> GUI "
-        bw = text_width(label)
-        bx = width - bw - 1
-        canvas.put(bx, 0, label, ST.button)
-        canvas.add_click(bx, 0, bw, 1, self.switch_to_gui)
+            emit(truncate("○ no active game" if UNICODE
+                          else "- no active game", avail), ST.header_muted)
 
     def draw_tabs(self, canvas: Canvas, width: int):
         canvas.fill(0, 1, width, 1, ST.default)
+        if width >= 76:
+            labels = [(tab_id, f" {label} ")
+                      for tab_id, label in TABS]
+        elif width >= 48:
+            short = {"dashboard": "Dash", "live": "Live", "config": "Cfg",
+                     "overlay": "Ovl", "profiles": "Prof",
+                     "games": "Game", "themes": "Thm", "bundle": "Bdl"}
+            labels = [(tab_id, f" {short[tab_id]} ")
+                      for tab_id, _label in TABS]
+        else:
+            labels = [(tab_id, f"{idx}{label[0].upper()}")
+                      for idx, (tab_id, label) in enumerate(TABS, 1)]
         x = 1
-        for index, (tab_id, label) in enumerate(TABS, 1):
-            text = f" {label} "
+        for tab_id, text in labels:
             style = ST.tab_active if tab_id == self.tab else ST.tab
             if x + text_width(text) > width - 1:
                 break
             canvas.put(x, 1, text, style)
             canvas.add_click(x, 1, text_width(text), 1,
                              lambda t=tab_id: self.switch_tab(t))
-            x += text_width(text) + 1
-        # thin accent rule below tabs
-        canvas.fill(0, 2, width, 1, ST.default, "─" if UNICODE else "-")
-        canvas.put(0, 2, "─" if UNICODE else "-", ST.border_accent)
+            x += text_width(text) + (1 if text.startswith(" ") else 1)
+        # thin rule below tabs
+        if self.term.size()[1] >= 3:
+            canvas.fill(0, 2, width, 1, ST.default, "─" if UNICODE else "-")
+            canvas.put(0, 2, "─" if UNICODE else "-", ST.border_accent)
 
-    def draw_footer(self, canvas: Canvas, width: int, height: int):
-        msg_y = height - 2
+    def draw_footer(self, canvas: Canvas, width: int, height: int,
+                    footer_h: int = 2):
+        if footer_h < 1:
+            return
+        msg_y = height - 2 if footer_h >= 2 else height - 1
         hint_y = height - 1
         canvas.fill(0, msg_y, width, 1, ST.footer)
         kind_style = {
@@ -1029,30 +1097,53 @@ class TuiApp:
             marker = {"ok": "OK", "error": "ERR", "warn": "!",
                       "info": "*"}.get(self.message_kind, "*")
         if self.message:
+            if footer_h == 1:
+                # Single footer row: show the message in place of hints so
+                # it remains visible on short terminals.
+                canvas.fill(0, hint_y, width, 1, ST.footer)
+                canvas.put(0, hint_y, " " * width, kind_style)
+                canvas.put(1, hint_y, f"{marker} ", kind_style)
+                canvas.put(3, hint_y,
+                           truncate(self.message, max(0, width - 5)),
+                           kind_style)
+                return
             canvas.put(1, msg_y, f"{marker} ", kind_style)
-            canvas.put(3, msg_y, truncate(self.message, width - 5), kind_style)
-        else:
+            canvas.put(3, msg_y, truncate(self.message, max(0, width - 5)),
+                       kind_style)
+        elif footer_h >= 2:
             target = ("conf.toml" if self.config_kind == "main"
                       else f"profile {Path(self.config_target).stem}")
             if width >= 96:
                 text = (f"OpenFG CLI UI  ·  {target}  ·  "
                         "mouse: click tabs, buttons, rows  ·  "
                         "wheel: scroll lists")
-            else:
+            elif width >= 56:
                 text = f"OpenFG CLI UI  ·  {target}  ·  click items or use keys"
-            canvas.put(1, msg_y, truncate(text, width - 2), ST.footer_muted)
-        canvas.fill(0, hint_y, width, 1, ST.footer)
+            else:
+                text = f"OpenFG CLI UI · {target}"
+            canvas.put(1, msg_y, truncate(text, max(0, width - 2)),
+                       ST.footer_muted)
+        if footer_h >= 2:
+            canvas.fill(0, hint_y, width, 1, ST.footer)
         if width >= 96:
             hints = ("Tab/←→ Tabs   ↑↓ Select   Enter Activate   "
                      "PgUp/PgDn Scroll   g GUI   ? Help   q Quit")
+        elif width >= 76:
+            hints = ("Tab Tabs  ↑↓ Select  Enter Open  "
+                     "PgUp/Dn Scroll  g GUI  ? Help  q Quit")
+        elif width >= 52:
+            hints = "Tab ↑↓ Enter  g GUI  ? Help  q Quit"
         else:
-            hints = ("Tab/←→ Tabs  ↑↓ Select  Enter Activate  "
-                     "? Help  q Quit")
+            hints = "Tab ↑↓ Enter  g ?  q"
         if not UNICODE:
             hints = hints.replace("←→", "Left/Right").replace("↑↓", "Up/Down")
-        canvas.put(1, hint_y, truncate(hints, width - 2), ST.footer_hint)
+        canvas.put(1, hint_y, truncate(hints, max(0, width - 2)),
+                   ST.footer_hint)
 
     def draw_content(self, canvas: Canvas, x: int, y: int, w: int, h: int):
+        if self.compact:
+            self.draw_compact(canvas, y, w, h)
+            return
         if self.tab == "dashboard":
             self.draw_dashboard(canvas, x, y, w, h)
         elif self.tab == "live":
@@ -1069,6 +1160,630 @@ class TuiApp:
             self.draw_themes(canvas, x, y, w, h)
         elif self.tab == "bundle":
             self.draw_bundle(canvas, x, y, w, h)
+
+    # ---- compact (small terminal) layouts -----------------------------
+
+    def flow_compact(self, canvas, lx, row, lw, max_y, items):
+        bx = lx
+        for item in items:
+            if item[0] == "toggle":
+                _, label, on, action, active_kind = item
+                tw = text_width(f" {label} {'ON' if on else 'OFF'} ")
+                if bx != lx and bx + tw > lx + lw:
+                    row += 1
+                    bx = lx
+                if row > max_y:
+                    break
+                width_used, _ = self.draw_toggle_button(
+                    canvas, bx, row, label, on, action, active_kind)
+                bx += width_used + 1
+            else:
+                _, label, action, active, kind = item
+                tw = text_width(f" {label} ")
+                if bx != lx and bx + tw > lx + lw:
+                    row += 1
+                    bx = lx
+                if row > max_y:
+                    break
+                width_used, _ = self.add_button(
+                    canvas, bx, row, label, action, active=active, kind=kind)
+                bx += width_used + 1
+        if bx != lx and row <= max_y:
+            row += 1
+        return row
+
+    def draw_compact(self, canvas: Canvas, y: int, w: int, h: int):
+        if h < 2 or w < 4:
+            return
+        if self.tab == "dashboard":
+            self.draw_dashboard_compact(canvas, y, w, h)
+        elif self.tab == "live":
+            self.draw_live_compact(canvas, y, w, h)
+        elif self.tab == "config":
+            self.draw_config_compact(canvas, y, w, h)
+        elif self.tab == "overlay":
+            self.draw_overlay_compact(canvas, y, w, h)
+        elif self.tab == "profiles":
+            self.draw_profiles_compact(canvas, y, w, h)
+        elif self.tab == "games":
+            self.draw_games_compact(canvas, y, w, h)
+        elif self.tab == "themes":
+            self.draw_themes_compact(canvas, y, w, h)
+        elif self.tab == "bundle":
+            self.draw_bundle_compact(canvas, y, w, h)
+
+    def draw_dashboard_compact(self, canvas, y, w, h):
+        lx, ly, lw, lh = canvas.box(1, y, w - 2, h, "DASHBOARD")
+        if lh < 1:
+            return
+        max_y = ly + lh - 1
+        status, fresh = self.status()
+        config = load_config()
+        row = ly
+        active = bool(status and fresh)
+        if active:
+            state = str(status.get("state") or "idle")
+            paused = bool(status.get("paused")) or state == "paused"
+            if paused:
+                state_text, badge = "● PAUSED", ST.yellow
+            elif state == "generating":
+                state_text, badge = "● GENERATING", ST.green
+            else:
+                state_text, badge = f"● {state.upper()}", ST.blue
+            if not UNICODE:
+                state_text = state_text.replace("●", "*")
+            app_fps = float(status.get("app_fps", 0) or 0)
+            pres = float(status.get("presented_fps", 0) or 0)
+            arrow = "→" if UNICODE else "->"
+            fps_text = f"{app_fps:.0f}{arrow}{pres:.0f} fps"
+            if row <= max_y:
+                shown_state = truncate(state_text, lw)
+                canvas.put(lx, row, shown_state, badge)
+                room = lw - text_width(shown_state) - 2
+                if room >= text_width(fps_text):
+                    canvas.put_right(lx + lw - 1, row, fps_text, ST.accent)
+                row += 1
+            if row <= max_y:
+                process = str(status.get("process") or "unknown")
+                left = f"{process} · pid {status.get('pid', 0)}"
+                vrr = ("VRR" if (status.get("vrr_enabled") or
+                                 status.get("vrr_capable")) else "")
+                canvas.put(lx, row,
+                           truncate(left, max(1, lw - len(vrr) - 1)),
+                           ST.text)
+                if vrr:
+                    canvas.put_right(lx + lw - 1, row, vrr, ST.accent)
+                row += 1
+            if row <= max_y:
+                gen = str(status.get("generator") or "ffx")
+                perf = ("half-res" if status.get("performance_mode")
+                        else "full-res")
+                fill_num = int(status.get("fill_fps", 0) or 0)
+                fill_text = ("auto" if fill_num < 0 else "off"
+                             if fill_num == 0 else f"{fill_num}")
+                cap_num = int(status.get("max_presented_fps", 0) or 0)
+                cap_text = ("auto" if cap_num < 0 else "off"
+                            if cap_num == 0 else f"{cap_num}")
+                mode = (f"{int(status.get('multiplier', 2) or 2)}x {gen} "
+                        f"{perf} fill {fill_text} cap {cap_text}")
+                canvas.put(lx, row, truncate(mode, lw), ST.muted)
+                row += 1
+        else:
+            canvas.put(lx, row, truncate("No active game attached", lw),
+                       ST.text_bold)
+            row += 1
+            if row <= max_y:
+                canvas.put(lx, row,
+                           truncate(f"status: {status_path()}", lw), ST.dim)
+                row += 1
+        overlay_on = bool(self.dashboard_effective("overlay", status, config))
+        pause_on = bool(self.dashboard_effective("paused", status, config))
+        bench_on = bool(self.dashboard_effective("benchmark", status, config))
+        mult = int(self.dashboard_effective("multiplier", status, config) or 2)
+        fill = self.dashboard_effective("fill_fps", status, config)
+        target = int(self.dashboard_effective("target_fps", status, config) or 0)
+        cap = int(self.dashboard_effective("max_presented_fps", status,
+                                           config) or 0)
+        fill_label = ("Fill auto" if int(fill or 0) < 0
+                      else f"Fill {int(fill)}" if int(fill or 0) > 0
+                      else "Fill off")
+        cap_label = ("Cap auto" if cap < 0 else "Cap off" if cap == 0
+                     else f"Cap {cap}")
+        items = [
+            ("toggle", "Overlay", overlay_on,
+             lambda: self.toggle_live_key("overlay"), "green"),
+            ("toggle", "Pause", pause_on,
+             lambda: self.toggle_live_key("paused"), "yellow"),
+            ("toggle", "Bench", bench_on,
+             lambda: self.toggle_live_key("benchmark"), "orange"),
+            ("button", "Attach", lambda: self.attach_live(True), False,
+             "normal"),
+            ("button", "Detach", lambda: self.attach_live(False), False,
+             "normal"),
+            ("button", "Reset live", lambda: self.reset_live(), False,
+             "normal"),
+        ]
+        for value in (2, 3, 4):
+            items.append(("button", f"{value}x",
+                          lambda v=value: self.live_control_update(
+                              {"multiplier": v}),
+                          value == mult, "normal" if value == mult else "off"))
+        items.extend([
+            ("button", fill_label, self._edit_live_fill, False, "normal"),
+            ("button", f"Target {target}", self._edit_live_target, False,
+             "normal"),
+            ("button", cap_label, self._edit_live_cap, False, "normal"),
+        ])
+        row = self.flow_compact(canvas, lx, row, lw, max_y, items)
+        if row <= max_y and active:
+            recording = bench_on
+            if recording:
+                text = (f"bench {int(status.get('benchmark_samples', 0))} "
+                        f"samples  p50 "
+                        f"{float(status.get('benchmark_p50_ms', 0) or 0):.1f} "
+                        f"p95 "
+                        f"{float(status.get('benchmark_p95_ms', 0) or 0):.1f} ms")
+            else:
+                text = "benchmark off"
+            canvas.put(lx, row, truncate(text, lw),
+                       ST.yellow if recording else ST.dim)
+            row += 1
+        if row <= max_y:
+            canvas.put(lx, row, truncate(
+                f"conf {'on' if config.get('enabled') else 'off'} · "
+                f"{config.get('multiplier')}x {config.get('generator')} · "
+                f"overlay {config.get('overlay_theme', 'default')}", lw),
+                ST.dim)
+
+    def draw_live_compact(self, canvas, y, w, h):
+        lx, ly, lw, lh = canvas.box(1, y, w - 2, h, "LIVE CONTROLS")
+        if lh < 1:
+            return
+        max_y = ly + lh - 1
+        status, fresh = self.status()
+        active = bool(status and fresh)
+        config = load_config()
+        row = ly
+        target = (f"pid {status.get('pid', 0)} · "
+                  f"{status.get('process', 'unknown')}"
+                  if active else "no active game")
+        canvas.put(lx, row, truncate(target, lw),
+                   ST.green if active else ST.yellow)
+        row += 1
+        rows = []
+        overlay_on = bool(self.dashboard_effective("overlay", status, config))
+        pause_on = bool(self.dashboard_effective("paused", status, config))
+        bench_on = bool(self.dashboard_effective("benchmark", status, config))
+        mult = int(self.dashboard_effective("multiplier", status, config) or 2)
+        fill = self.dashboard_effective("fill_fps", status, config)
+        target_fps = int(self.dashboard_effective("target_fps", status,
+                                                  config) or 0)
+        cap = int(self.dashboard_effective("max_presented_fps", status,
+                                           config) or 0)
+        def short_rate(value):
+            number = int(value or 0)
+            if number < 0:
+                return "auto"
+            if number == 0:
+                return "off"
+            return f"{number} fps"
+
+        rows.extend([
+            ("Overlay", "ON" if overlay_on else "OFF",
+             lambda: self.toggle_live_key("overlay")),
+            ("Pause generation", "PAUSED" if pause_on else "running",
+             lambda: self.toggle_live_key("paused")),
+            ("Benchmark", "RECORDING" if bench_on else "off",
+             lambda: self.toggle_live_key("benchmark")),
+            ("Multiplier", f"{mult}x", self.edit_live_multiplier),
+            ("Fill target", short_rate(fill), self._edit_live_fill),
+            ("Start below", f"{target_fps} fps", self._edit_live_target),
+            ("Max presented", short_rate(cap), self._edit_live_cap),
+        ])
+        for label, value, action in rows:
+            if row > max_y:
+                break
+            self.draw_row(canvas, lx, row, lw, label, value, action)
+            row += 1
+        if row <= max_y:
+            self.flow_compact(
+                canvas, lx, row, lw, max_y,
+                [("button", "Attach", lambda: self.attach_live(True), False,
+                  "normal"),
+                 ("button", "Detach", lambda: self.attach_live(False), False,
+                  "normal"),
+                 ("button", "Reset live", lambda: self.reset_live(), False,
+                  "normal")])
+        elif row - 1 <= max_y and max_y >= ly:
+            # Keep attach/detach visible on very short windows by replacing
+            # the last static row with control buttons.
+            pass
+
+    def draw_config_compact(self, canvas, y, w, h):
+        title = (f"CONFIG — {Path(self.config_target).name}"
+                 + (" ● unsaved" if self.config_dirty else ""))
+        lx, ly, lw, lh = canvas.box(
+            1, y, w - 2, h, title,
+            border=ST.border_accent if self.config_dirty else ST.border)
+        if lh < 2 or lw < 4:
+            return
+        max_y = ly + lh - 1
+        row = ly
+        # Section chips
+        sections = [("frame", "Frame"), ("overlay", "Overlay"),
+                    ("gate", "Gate"), ("video", "Video"),
+                    ("hotkeys", "Keys")]
+        chips_y = row
+        bx = lx
+        for section, label in sections:
+            text_label = label if lw >= 44 else label[0]
+            text = f" {text_label} "
+            if bx + text_width(text) > lx + lw:
+                break
+            action = lambda s=section: self.select_config_section(s)
+            idx = canvas.add_focus(action)
+            style = (ST.tab_active if section == self.config_section
+                     else ST.button_focus if idx == self.focus
+                     else ST.button)
+            canvas.put(bx, row, text, style)
+            canvas.add_click(bx, row, text_width(text), 1, action, idx)
+            bx += text_width(text) + 1
+        if row <= max_y:
+            row += 1
+        button_y = max_y
+        fields = GROUP_FIELDS[self.config_section]
+        field_top = row
+        viewport = max(0, button_y - field_top)
+        self.config_field_count = len(fields)
+        self.config_viewport = max(1, viewport)
+        max_scroll = max(0, len(fields) - viewport)
+        self.config_scroll = max(0, min(self.config_scroll, max_scroll))
+        for offset in range(viewport):
+            index = self.config_scroll + offset
+            if index >= len(fields) or field_top + offset > button_y - 1:
+                break
+            key = fields[index]
+            self.draw_row(
+                canvas, lx, field_top + offset, lw,
+                FIELD_LABELS.get(key, key),
+                format_field_value(key, self.config.get(key)),
+                lambda k=key: self.edit_config_field(k))
+        if max_scroll > 0:
+            indicator = (
+                f"{self.config_scroll + 1}-"
+                f"{min(len(fields), self.config_scroll + max(1, viewport))}"
+                f"/{len(fields)}")
+            if bx < lx + lw - text_width(indicator) - 1:
+                canvas.put_right(lx + lw - 1, chips_y, indicator, ST.dim)
+        if button_y >= ly:
+            buttons = [
+                ("Save", self.save_config_target),
+                ("Check", self.validate_config_target),
+                ("Load", self.reload_config_target),
+            ]
+            if self.config_kind == "profile":
+                buttons.append(("Close", self.close_profile_editor))
+            bx = lx
+            for label, action in buttons:
+                text_width_needed = text_width(f" {label} ")
+                if bx + text_width_needed > lx + lw:
+                    break
+                width_used, _ = self.add_button(canvas, bx, button_y,
+                                                label, action)
+                bx += width_used + 1
+
+    def draw_overlay_compact(self, canvas, y, w, h):
+        lx, ly, lw, lh = canvas.box(1, y, w - 2, h, "OVERLAY LAYOUT")
+        if lh < 1:
+            return
+        max_y = ly + lh - 1
+        status, fresh = self.status()
+        active = bool(status and fresh)
+        config = load_config()
+        self.themes = list_overlay_themes()
+        row = ly
+        button_y = max_y
+        cols = 2 if lw >= 54 else 1
+        cell_w = max(8, lw // cols)
+        fields = OVERLAY_LIVE_FIELDS
+        field_bottom = max(ly - 1, button_y - 1)
+        for index, (key, label) in enumerate(fields):
+            col = index % cols
+            line = index // cols
+            row_y = ly + line
+            if row_y > field_bottom:
+                break
+            xx = lx + col * cell_w
+            ww = (cell_w - 1 if cols == 2 and col == 0 else cell_w)
+            value, is_override = self.live_effective_layout(key, status,
+                                                            config)
+            if key == "overlay_items" and isinstance(value, list):
+                display = ", ".join(str(i) for i in value)
+            elif key == "overlay_single_line":
+                display = "ON" if value else "off"
+            else:
+                display = str(value)
+            if is_override and active:
+                display += " *"
+            self.draw_row(
+                canvas, xx, row_y, ww, label, display,
+                lambda k=key: self.edit_live_overlay_field(k),
+                value_style=ST.accent if is_override and active else None)
+        if button_y >= ly:
+            bx = lx
+            labels = [("Apply saved", self.apply_saved_overlay_live),
+                      ("Reset live", lambda: self.reset_live(overlay_only=True))]
+            if lw < 34:
+                labels = [("Apply", self.apply_saved_overlay_live),
+                          ("Reset", lambda: self.reset_live(overlay_only=True))]
+            for label, action in labels:
+                if bx + text_width(f" {label} ") > lx + lw:
+                    break
+                width_used, _ = self.add_button(canvas, bx, button_y,
+                                                label, action)
+                bx += width_used + 1
+
+    def draw_profiles_compact(self, canvas, y, w, h):
+        lx, ly, lw, lh = canvas.box(1, y, w - 2, h, "PROFILES")
+        if lh < 1:
+            return
+        max_y = ly + lh - 1
+        self.profiles = profile_files()
+        count = len(self.profiles)
+        buttons = [
+            ("New", self.new_profile),
+            ("Edit", self.edit_profile),
+            ("Template", self.template_profile),
+            ("Validate", self.validate_profile),
+            ("Export", self.export_profile),
+            ("Import", self.import_profile),
+            ("Delete", self.delete_profile),
+        ]
+        grid_rows = (len(buttons) + 1) // 2
+        top_button_row = max(ly, max_y - grid_rows + 1)
+        list_rows = max(0, top_button_row - ly)
+        if count:
+            self.profile_selected = max(0, min(self.profile_selected,
+                                               count - 1))
+        if list_rows > 0:
+            self.profile_visible = list_rows
+            if count:
+                self.profile_scroll = max(
+                    0, min(self.profile_scroll, max(0, count - list_rows)))
+                if self.profile_selected < self.profile_scroll:
+                    self.profile_scroll = self.profile_selected
+                elif self.profile_selected >= self.profile_scroll + list_rows:
+                    self.profile_scroll = self.profile_selected - list_rows + 1
+            for offset in range(list_rows):
+                idx = self.profile_scroll + offset
+                if idx >= count:
+                    break
+                path = self.profiles[idx]
+                try:
+                    config = load_config(path)
+                    info = (f"{config.get('multiplier')}x "
+                            f"{'on' if config.get('enabled') else 'off'}")
+                except Exception:
+                    info = "invalid"
+                selected = idx == self.profile_selected
+                action = lambda i=idx: self.select_profile(i)
+                self.draw_row(canvas, lx, ly + offset, lw, path.stem, info,
+                              action, selected=selected, on_focus=action)
+            if count > list_rows:
+                canvas.put_right(
+                    lx + lw - 1, ly + list_rows - 1,
+                    f"{self.profile_scroll + 1}-"
+                    f"{min(count, self.profile_scroll + list_rows)}/{count}",
+                    ST.dim)
+        else:
+            self.profile_visible = 1
+        # Action grid at the bottom
+        cell_w = max(8, lw // 2)
+        for i, (label, action) in enumerate(buttons):
+            row_y = top_button_row + i // 2
+            if row_y > max_y:
+                break
+            bx = lx + (i % 2) * cell_w
+            if bx + text_width(f" {label} ") > lx + lw:
+                continue
+            self.add_button(canvas, bx, row_y, label, action)
+
+    def draw_games_compact(self, canvas, y, w, h):
+        lx, ly, lw, lh = canvas.box(1, y, w - 2, h, "SAVED GAMES")
+        if lh < 1:
+            return
+        max_y = ly + lh - 1
+        self.games = openfg_games.load_games()
+        count = len(self.games)
+        buttons = [
+            ("Add game", self.add_game_form),
+            ("Remove", self.remove_game),
+            ("Profile", self.game_profile),
+            ("Steam scan", self.steam_scan),
+        ]
+        top_button_row = max(ly, max_y - 1)
+        list_rows = max(0, top_button_row - ly)
+        if count:
+            self.game_selected = max(0, min(self.game_selected, count - 1))
+        if list_rows > 0:
+            self.game_visible = list_rows
+            if count:
+                self.game_scroll = max(
+                    0, min(self.game_scroll, max(0, count - list_rows)))
+                if self.game_selected < self.game_scroll:
+                    self.game_scroll = self.game_selected
+                elif self.game_selected >= self.game_scroll + list_rows:
+                    self.game_scroll = self.game_selected - list_rows + 1
+            for offset in range(list_rows):
+                idx = self.game_scroll + offset
+                if idx >= count:
+                    break
+                game = self.games[idx]
+                info = ("profile" if openfg_games.has_profile(
+                    game["process"]) else "")
+                selected = idx == self.game_selected
+                action = lambda i=idx: self.select_game(i)
+                title = game["process"] + (
+                    f" · {game['title']}" if game.get("title") else "")
+                self.draw_row(canvas, lx, ly + offset, lw, title, info,
+                              action, selected=selected, on_focus=action)
+            if count > list_rows:
+                canvas.put_right(
+                    lx + lw - 1, ly + list_rows - 1,
+                    f"{self.game_scroll + 1}-"
+                    f"{min(count, self.game_scroll + list_rows)}/{count}",
+                    ST.dim)
+        else:
+            self.game_visible = 1
+        cell_w = max(8, lw // 2)
+        for i, (label, action) in enumerate(buttons):
+            row_y = top_button_row + i // 2
+            if row_y > max_y:
+                break
+            bx = lx + (i % 2) * cell_w
+            if bx + text_width(f" {label} ") > lx + lw:
+                continue
+            self.add_button(canvas, bx, row_y, label, action)
+
+    def draw_themes_compact(self, canvas, y, w, h):
+        lx, ly, lw, lh = canvas.box(1, y, w - 2, h, "USER THEMES")
+        if lh < 1:
+            return
+        max_y = ly + lh - 1
+        self.themes = list_overlay_themes()
+        entries = [("default", "Default (neutral)", None)]
+        for tid, name in self.themes:
+            entries.append((tid, name, themes_dir() / f"{tid}.toml"))
+        button_y = max_y
+        list_rows = max(0, max_y - ly)
+        self.theme_visible = max(1, list_rows)
+        names = [e[0] for e in entries]
+        if self.theme_selected not in names:
+            self.theme_selected = "default"
+        sel_idx = names.index(self.theme_selected)
+        count = len(entries)
+        if list_rows > 0:
+            self.theme_scroll = max(
+                0, min(self.theme_scroll, max(0, count - list_rows)))
+            if sel_idx < self.theme_scroll:
+                self.theme_scroll = sel_idx
+            elif sel_idx >= self.theme_scroll + list_rows:
+                self.theme_scroll = sel_idx - list_rows + 1
+        row = ly
+        for idx in range(self.theme_scroll,
+                         min(count, self.theme_scroll + max(1, list_rows))):
+            if row > max_y - 1:
+                break
+            tid, name, path = entries[idx]
+            parsed = (parse_theme_file(path) if path else
+                      {"background": "#000000ff", "text": "#ffffffff",
+                       "graph": "#ffffffff"})
+            display = parsed if parsed else {
+                "background": "#000000ff", "text": "#ffffffff",
+                "graph": "#ffffffff"}
+            bg, fg, gr = theme_colors(display, C_PANEL)
+            selected = idx == sel_idx
+            action = lambda t=tid: setattr(self, "theme_selected", t)
+            idx_focus = canvas.add_focus(action)
+            focused = idx_focus == self.focus
+            style = (ST.row_focus if focused
+                     else ST.row_selected if selected else ST.row)
+            canvas.fill(lx, row, lw, 1, style)
+            canvas.put(lx, row, "▸ " if focused else
+                       ("● " if selected else "  "), style)
+            swatch = "██" if UNICODE else "##"
+            canvas.put(lx + 2, row, swatch,
+                       sgr(fg=fg, bg=bg, bold=True))
+            canvas.put(lx + 5, row,
+                       truncate(f"{tid}  {name}", max(4, lw - 12)), style)
+            if tid != "default" and not parsed:
+                canvas.put_right(lx + lw - 1, row, "bad", ST.red)
+            canvas.add_click(lx, row, lw, 1, action, idx_focus)
+            row += 1
+        if count > list_rows:
+            canvas.put_right(
+                lx + lw - 1, button_y - 1,
+                f"{self.theme_scroll + 1}-"
+                f"{min(count, self.theme_scroll + max(1, list_rows))}"
+                f"/{count}", ST.dim)
+        labels = [("Use theme", self.use_theme_saved),
+                  ("Validate", self.validate_selected_theme)]
+        if lw < 28:
+            labels = [("Use", self.use_theme_saved),
+                      ("Check", self.validate_selected_theme)]
+        bx = lx
+        for label, action in labels:
+            if bx + text_width(f" {label} ") > lx + lw:
+                break
+            width_used, _ = self.add_button(canvas, bx, button_y, label,
+                                            action)
+            bx += width_used + 1
+
+    def draw_bundle_compact(self, canvas, y, w, h):
+        lx, ly, lw, lh = canvas.box(1, y, w - 2, h, "BUNDLE")
+        if lh < 1:
+            return
+        max_y = ly + lh - 1
+        row = ly
+        button_y = max_y
+        if lw < 42:
+            options = [
+                ("include_config", "Config, games, profiles"),
+                ("include_logs", "Recent layer log"),
+                ("include_benchmark", "Benchmark summary"),
+                ("redact_private", "Redact paths/user/host"),
+                ("redact_processes", "Redact process names"),
+            ]
+        else:
+            options = [
+                ("include_config", "Include config, games, profiles"),
+                ("include_logs", "Include recent layer log"),
+                ("include_benchmark", "Include latest benchmark summary"),
+                ("redact_private", "Redact paths, user and hostname"),
+                ("redact_processes", "Redact game/process names"),
+            ]
+        for key, label in options:
+            if row > button_y - 1:
+                break
+            enabled = bool(self.bundle_options[key])
+            action = lambda k=key: self.bundle_toggle(k)
+            idx = canvas.add_focus(action)
+            focused = idx == self.focus
+            style = (ST.row_focus if focused
+                     else ST.row_selected if enabled else ST.row)
+            canvas.fill(lx, row, lw, 1, style)
+            mark = "[x]" if enabled else "[ ]"
+            canvas.put(lx, row, "▸ " if focused else "  ", style)
+            canvas.put(lx + 2, row, mark, style)
+            canvas.put(lx + 6, row, truncate(label, max(1, lw - 6)), style)
+            canvas.add_click(lx, row, lw, 1, action, idx)
+            row += 1
+        if row <= button_y - 2:
+            if self.bundle is None:
+                canvas.put(lx, row,
+                           truncate("Press Preview to collect a local, "
+                                    "redacted snapshot.", lw), ST.muted)
+            else:
+                state_text = (f"{len(self.bundle.files)} files collected"
+                              + ("; written" if self.bundle_path else ""))
+                canvas.put(lx, row, truncate(state_text, lw), ST.accent)
+                row += 1
+                if row <= button_y - 1 and self.bundle.files:
+                    canvas.put(lx, row,
+                               truncate(self.bundle.files[0].name, lw),
+                               ST.dim)
+        bx = lx
+        labels = [("Preview", self.preview_bundle),
+                  ("Create bundle", self.create_bundle)]
+        if lw < 34:
+            labels = [("Preview", self.preview_bundle),
+                      ("Create", self.create_bundle)]
+        for label, action in labels:
+            if bx + text_width(f" {label} ") > lx + lw:
+                break
+            width_used, _ = self.add_button(canvas, bx, button_y, label,
+                                            action)
+            bx += width_used + 1
 
     # ---- dashboard ----
 
@@ -1988,6 +2703,7 @@ class TuiApp:
         if section not in GROUP_FIELDS:
             return
         self.config_section = section
+        self.config_scroll = 0
         # After choosing a section, focus the first field next time if
         # desired; keep focus on section row for keyboard, click affordance.
         self.set_message(f"Section: {GROUP_LABELS[section]}", "info")
@@ -3040,8 +3756,8 @@ class TuiApp:
                    border=None):
         base_style = base_style or ST.popup
         border = border or ST.popup_border
-        width = max(24, min(width, canvas.w - 2))
-        height = max(4, min(height, canvas.h - 2))
+        width = max(8, min(width, max(8, canvas.w - 2)))
+        height = max(4, min(height, max(4, canvas.h - 2)))
         x = max(0, (canvas.w - width) // 2)
         y = max(0, (canvas.h - height) // 2)
         canvas.fill(x, y, width, height, base_style)

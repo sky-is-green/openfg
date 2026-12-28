@@ -96,10 +96,15 @@ the repo copies; edits appear on the next launch without reinstalling.
 ### Terminal UI (CLI)
 
 `openfg-cli ui` (or the installed `openfg-cli-ui`) opens a btop-inspired
-full-screen terminal UI with the OpenFG wordmark logo (inverted `FG`), border
-panels, colored live gauges, and mouse-clickable tabs, toggle chips, buttons,
-rows and popup editors (wheel scrolls lists; keyboard `Tab`/arrows/`Enter`/
-`?`/`q` also work). It controls the same files and live channel as the GUI:
+full-screen terminal UI in a clean black-and-white palette (white/gray on
+black, with reverse-video emphasis for selection, focus and state; user theme
+swatches/previews keep their actual colors). It has the OpenFG wordmark logo
+(inverted `FG`), border panels, live gauges, and mouse-clickable tabs, toggle
+chips, buttons, rows and popup editors (wheel scrolls lists; keyboard `Tab`/
+arrows/`Enter`/`?`/`q` also work). The layout is responsive: below 80 columns
+or 22 rows it switches to compact single-panel views (down to tiny ~40×12
+terminals) instead of requiring a minimum window size. It controls the same
+files and live channel as the GUI:
 
 - **Dashboard**: active-game panel with state/FPS/VRR/gate/benchmark readouts,
   clickable quick controls (overlay, pause, benchmark, attach/detach, reset,

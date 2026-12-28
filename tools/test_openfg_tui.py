@@ -168,8 +168,17 @@ class TuiTest(unittest.TestCase):
             raw = term.read(1.2)
             text = clean_output(raw)
             self.assertIn("OpenFG", text)
-            self.assertIn("FG", raw.decode("utf-8", "replace"))
-            self.assertIn("48;2;88;214;199", raw.decode("utf-8", "replace"))
+            raw_text = raw.decode("utf-8", "replace")
+            self.assertIn("FG", raw_text)
+            # Inverted monochrome logo: black FG text on white block.
+            self.assertIn("38;2;0;0;0;48;2;255;255;255", raw_text)
+            # UI chrome is black/white/gray: every truecolor code emitted on
+            # the dashboard must have equal RGB channels.
+            for params in re.findall(r"\x1b\[([0-9;]*)m", raw_text):
+                for r, g, b in re.findall(
+                        r"(?:38|48);2;(\d+);(\d+);(\d+)", ";" + params):
+                    self.assertTrue(r == g == b,
+                                    f"non-monochrome color ({r},{g},{b})")
             self.assertIn("ACTIVE GAME", text)
             self.assertIn("QUICK CONTROLS", text)
             self.assertIn("BENCHMARK", text)
@@ -337,6 +346,38 @@ class TuiTest(unittest.TestCase):
         finally:
             code = term.close()
         self.assertEqual(code, 0)
+
+    def test_small_window_compact_layouts(self):
+        self.write_status()
+        for cols, rows in ((60, 18), (40, 12)):
+            with self.subTest(cols=cols, rows=rows):
+                term = TuiPty(self.env, cols=cols, rows=rows)
+                try:
+                    term.read(0.9)
+                    text = term.clean()
+                    self.assertIn("DASHBOARD", text)
+                    self.assertIn("Overlay", text)
+                    # Every tab renders in compact mode without a warning or
+                    # traceback and keeps its main panel visible.
+                    for key, needle in (
+                            ("2", "LIVE CONTROLS"),
+                            ("3", "CONFIG —"),
+                            ("4", "OVERLAY LAYOUT"),
+                            ("5", "PROFILES"),
+                            ("6", "SAVED GAMES"),
+                            ("7", "USER THEMES"),
+                            ("8", "BUNDLE"),
+                    ):
+                        term.buffer.clear()
+                        term.write(key)
+                        term.read(0.4)
+                        screen = term.clean()
+                        self.assertIn(needle, screen)
+                        self.assertNotIn("Traceback", screen)
+                        self.assertNotIn("Terminal is small", screen)
+                finally:
+                    code = term.close()
+                self.assertEqual(code, 0)
 
     def test_switch_to_gui(self):
         bindir = self.root / "bin"

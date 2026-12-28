@@ -284,9 +284,15 @@ between them:
     colors.
 21. **CLI UI and GUI switch** — run `openfg-cli ui` (or `openfg-cli-ui`) in a
     terminal. Verify the full-screen UI uses the alternate screen, shows the
-    `OpenFG` wordmark with inverted `FG`, border panels, colored live gauges
-    and the bottom key-hint/status bars; resize the terminal (including 80×24)
-    and confirm tabs/panels still fit and the layout redraws. Click every tab
+    `OpenFG` wordmark with inverted `FG`, border panels, live gauges and the
+    bottom key-hint/status bars in a monochrome black/white/gray palette
+    (reverse video for active tabs/focus/state; only user theme swatches and
+    the theme preview panel show their actual colors). Resize the terminal:
+    confirm the full two-column layout at ≥80×22, compact single-panel views
+    below that (including 60×18 and 40×12) with tabs/panels still visible, no
+    "terminal too small" blocking screen, and no overflow or traceback; check
+    compact config scrolls with the wheel/PgUp/PgDn when fields do not fit.
+    Click every tab
     and confirm it switches; click Dashboard quick-control chips (Overlay,
     Pause, Bench, Attach/Detach, Reset, multiplier, Fill/Target/Cap) and
     verify `control` updates without restarting a game. Click live-control rows
