@@ -25,6 +25,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 import openfg_diagnostics
 import openfg_games
 import openfg_profiles
+import openfg_steam
 from openfg_shared import (
     control_path as shared_control_path,
     gui_socket_path,
@@ -1309,6 +1310,121 @@ class SupportBundleDialog(QtWidgets.QDialog):
         self.accept()
 
 
+class SteamScanDialog(QtWidgets.QDialog):
+    """Read-only Steam library results; user picks games to add."""
+
+    def __init__(self, parent, entries: list[dict]):
+        super().__init__(parent)
+        self.entries = entries
+        self.selected = []
+        self.setWindowTitle("Scan Steam library")
+        self.resize(820, 560)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
+        layout.addWidget(hint(
+            "Read-only scan of Steam library folders and appmanifest files. "
+            "Nothing is added until you select games and press Add selected; "
+            "OpenFG does not launch games or modify Steam/game files. Some "
+            "online games with anti-cheat reject third-party Vulkan layers — "
+            "use DISABLE_OPENFG=1 or leave those games unselected."))
+        self.listing = QtWidgets.QListWidget()
+        layout.addWidget(self.listing, 1)
+        for entry in entries:
+            label = f"{entry['title']}  ·  {entry['process']}  ·  app {entry['appid']}"
+            if entry["anti_cheat"]:
+                label += "  ·  anti-cheat: " + ", ".join(entry["anti_cheat"])
+            if entry["already_saved"]:
+                label += "  ·  already saved"
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, entry)
+            flags = item.flags() | QtCore.Qt.ItemIsUserCheckable
+            if entry["already_saved"]:
+                flags &= ~QtCore.Qt.ItemIsUserCheckable
+            else:
+                item.setCheckState(QtCore.Qt.Unchecked)
+            item.setFlags(flags)
+            lines = [
+                f"Executable: {entry['exe_path']}",
+                f"Install folder: {entry['install_dir']}",
+                f"Steam library: {entry['library']}",
+            ]
+            if len(entry["candidates"]) > 1:
+                lines.append("Other executables: " +
+                             ", ".join(entry["candidates"][1:]))
+            if entry["anti_cheat"]:
+                lines.append("Anti-cheat files detected: " +
+                             ", ".join(entry["anti_cheat"]) +
+                             " — online use may be blocked by anti-cheat.")
+            item.setToolTip("\n".join(lines))
+            self.listing.addItem(item)
+        self.detail = hint("Select one or more games to add to the saved list.")
+        layout.addWidget(self.detail)
+        self.listing.currentItemChanged.connect(self._selection_changed)
+        buttons = QtWidgets.QHBoxLayout()
+        select_all = QtWidgets.QPushButton("Select all new")
+        select_all.clicked.connect(self._select_all)
+        clear = QtWidgets.QPushButton("Clear")
+        clear.clicked.connect(self._clear)
+        buttons.addWidget(select_all)
+        buttons.addWidget(clear)
+        buttons.addStretch(1)
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        add = QtWidgets.QPushButton("Add selected")
+        add.setDefault(True)
+        add.clicked.connect(self._accept)
+        buttons.addWidget(cancel)
+        buttons.addWidget(add)
+        layout.addLayout(buttons)
+
+    def _selection_changed(self, current, _previous=None):
+        if current is None:
+            self.detail.setText(
+                "Select one or more games to add to the saved list.")
+            return
+        entry = current.data(QtCore.Qt.UserRole)
+        if not isinstance(entry, dict):
+            return
+        text = (f"{entry['title']}: {entry['process']}\n"
+                f"{entry['exe_path']}")
+        if entry["anti_cheat"]:
+            text += ("\nAnti-cheat detected (" +
+                     ", ".join(entry["anti_cheat"]) +
+                     "): online/anti-cheat games should be left disabled "
+                     "or run with DISABLE_OPENFG=1.")
+        self.detail.setText(text)
+
+    def _select_all(self):
+        for index in range(self.listing.count()):
+            item = self.listing.item(index)
+            if item.flags() & QtCore.Qt.ItemIsUserCheckable:
+                item.setCheckState(QtCore.Qt.Checked)
+
+    def _clear(self):
+        for index in range(self.listing.count()):
+            item = self.listing.item(index)
+            if item.flags() & QtCore.Qt.ItemIsUserCheckable:
+                item.setCheckState(QtCore.Qt.Unchecked)
+
+    def _accept(self):
+        selected = []
+        for index in range(self.listing.count()):
+            item = self.listing.item(index)
+            if (item.flags() & QtCore.Qt.ItemIsUserCheckable) and \
+                    item.checkState() == QtCore.Qt.Checked:
+                entry = item.data(QtCore.Qt.UserRole)
+                if isinstance(entry, dict):
+                    selected.append(entry)
+        if not selected:
+            QtWidgets.QMessageBox.information(
+                self, "Scan Steam library",
+                "Select at least one game to add to the saved list.")
+            return
+        self.selected = selected
+        self.accept()
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1422,6 +1538,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.detach_button.clicked.connect(self.stop_attached_game)
         self.detach_button.setEnabled(False)
         pick_row.addWidget(self.pick_game_button)
+        self.scan_steam_button = QtWidgets.QPushButton("Scan Steam library…")
+        self.scan_steam_button.setToolTip(
+            "Read-only scan of installed Steam/Proton library manifests to "
+            "suggest game process names for the saved list. Nothing is added "
+            "without confirmation; online anti-cheat games should stay "
+            "disabled or use DISABLE_OPENFG=1.")
+        self.scan_steam_button.clicked.connect(self.scan_steam_library)
+        pick_row.addWidget(self.scan_steam_button)
         pick_row.addWidget(self.detach_button)
         pick_row.addStretch(1)
         games_layout.addLayout(pick_row)
@@ -2258,6 +2382,53 @@ class MainWindow(QtWidgets.QMainWindow):
                         short_path(openfg_games.profile_path_for(process)))
             item.setToolTip(tip)
             self.games_list.addItem(item)
+
+    def scan_steam_library(self) -> None:
+        existing = [game.get("process", "")
+                    for game in openfg_games.load_games()]
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            entries = openfg_steam.discover_games(existing)
+        except Exception as error:
+            QtWidgets.QApplication.restoreOverrideCursor()
+            self._set_status(f"Steam scan failed: {error}", True)
+            return
+        QtWidgets.QApplication.restoreOverrideCursor()
+        if not entries:
+            QtWidgets.QMessageBox.information(
+                self, "Scan Steam library",
+                "No installed Steam games with a likely .exe executable were "
+                "found. The scan is read-only and uses standard Steam library "
+                "folders (or OPENFG_STEAM_DIRS).")
+            return
+        dialog = SteamScanDialog(self, entries)
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return
+        selected = dialog.selected
+        anti_cheat = [entry for entry in selected if entry["anti_cheat"]]
+        if anti_cheat:
+            names = "\n".join(
+                f"- {entry['title']} ({', '.join(entry['anti_cheat'])})"
+                for entry in anti_cheat)
+            answer = QtWidgets.QMessageBox.question(
+                self, "Anti-cheat warning",
+                "The selected games contain anti-cheat components:\n"
+                f"{names}\n\nOpenFG is a Vulkan layer and should not be used "
+                "in online/anti-cheat games. Leave those games disabled or "
+                "launch them with DISABLE_OPENFG=1.\n\nAdd them to the saved "
+                "list anyway?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                QtWidgets.QMessageBox.No)
+            if answer != QtWidgets.QMessageBox.Yes:
+                return
+        for entry in selected:
+            openfg_games.remember_game(
+                entry["process"], entry["title"], entry["exe_path"])
+        self.refresh_games_list()
+        self._set_status(
+            f"Added {len(selected)} Steam game(s) to the saved list. "
+            "Right-click an entry to set up a profile; online/anti-cheat "
+            "games should stay disabled or use DISABLE_OPENFG=1.")
 
     def _game_double_clicked(self, item) -> None:
         game = item.data(QtCore.Qt.UserRole)

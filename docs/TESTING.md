@@ -247,6 +247,17 @@ between them:
     username/hostname and (when enabled) game/process names and profile
     filenames are redacted. Confirm missing optional files are listed in the
     manifest instead of failing; keep bundles local unless sharing an issue.
+19. **Steam/Proton library discovery (read-only)** — press **Scan Steam
+    library…** in the Games section (or set `OPENFG_STEAM_DIRS` to a test
+    library root). Confirm it lists installed Steam manifests with likely
+    main `.exe` candidates, skips crash handlers/uninstallers/helper exes and
+    uninstalled apps, flags known anti-cheat folders, and adds nothing until
+    you select entries and press **Add selected**. Confirm already-saved games
+    are marked/disabled, the anti-cheat confirmation appears for flagged
+    selections, added games land in `games.json` with title/path, and the
+    scan never launches a game, writes into the Steam library or edits game
+    files. Check the saved entries can then get profiles/overlay settings as
+    usual.
 
 ## Synthetic present benchmark
 

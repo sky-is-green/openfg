@@ -37,7 +37,7 @@ design.
 | **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device; read-only DRM VRR-capable/enabled state in status, benchmark metadata and UI |
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
-| **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import and local redacted support bundles |
+| **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import, read-only Steam/Proton library discovery and local redacted support bundles |
 | **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
 | **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model, SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
@@ -115,6 +115,16 @@ control panel's **Games** section:
    Vulkan output, etc.) are detected automatically and use the **Video**
    profile defaults (4x, scene-cut guard). Picking/attaching one works the same
    way as a game; use **Set up video profile…** to customize it.
+
+**Scan Steam library…** in the Games section offers optional read-only
+Steam/Proton discovery: it reads Steam's `libraryfolders.vdf` and
+`appmanifest_*.acf` files (default Steam folders, or `OPENFG_STEAM_DIRS`),
+finds likely main `.exe` files in installed folders, and shows a checklist of
+games to add to the saved list. Nothing is added until you select entries and
+confirm; the scan never launches a game, sends input or edits Steam/game
+files. Games with common anti-cheat files are flagged and need an explicit
+anti-cheat warning confirmation — online/anti-cheat games should stay disabled
+or always use `DISABLE_OPENFG=1`.
 
 The saved list lives in `$XDG_CONFIG_HOME/openfg/games.json` (default
 `~/.config/openfg/games.json`) and stores only the process name, window title,
@@ -745,6 +755,8 @@ Near term (layer and control panel):
       and shareable profile export/import (`.openfg-profile.json`).
 - [x] Local diagnostics/support bundle with file preview, optional
       config/log/benchmark inclusion, redaction options and SHA-256 manifest.
+- [x] Optional read-only Steam/Proton library scan for saved-game process
+      discovery with confirmation-only adds and anti-cheat warnings.
 - [ ] Saved-game/profile polish: migrate legacy include-list entries (or
       offer automatic profile creation).
 - [x] Overlay extras: single-line compact bar/preset, user-made theme files,
