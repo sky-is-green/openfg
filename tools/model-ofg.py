@@ -10,6 +10,10 @@ the float32 weights and biases of the v0 architecture:
     tail conv channels -> 3 * scale * scale
     PixelShuffle(scale)
 
+Version 2 marks a low-only residual model: PixelShuffle produces a signed
+high-resolution residual that the runtime adds to the full-resolution EASU
+baseline before clamping. Version 1 packages are full-image models.
+
 Layer order in the file:
 
     head
@@ -51,16 +55,19 @@ def load_config(package):
         except (OSError, ValueError) as error:
             fail(f"cannot read {path}: {error}")
         architecture = config.get("architecture", {})
+        kind = architecture.get("kind", config.get("kind", "spatial"))
         scale = architecture.get("scale", config.get("scale"))
         channels = architecture.get("channels", config.get("channels"))
         blocks = architecture.get("blocks", config.get("blocks"))
+        if kind not in ("spatial", "residual", "easu_residual"):
+            fail(f"unsupported model kind {kind!r} for .ofg v2")
         if not isinstance(scale, int) or scale != 2:
-            fail("the Vulkan v0 runtime only supports scale = 2")
+            fail("the Vulkan runtime only supports scale = 2")
         if not isinstance(channels, int) or not 1 <= channels <= 20:
             fail("channels must be an integer from 1 to 20")
         if not isinstance(blocks, int) or not 0 <= blocks <= 64:
             fail("blocks must be an integer from 0 to 64")
-        return scale, channels, blocks, name
+        return scale, channels, blocks, name, kind
     fail(f"{package} has no config.json or model-config.json")
 
 
@@ -137,12 +144,13 @@ def main():
     args = parser.parse_args()
 
     package = args.package.resolve()
-    scale, channels, blocks, config_name = load_config(package)
+    scale, channels, blocks, config_name, kind = load_config(package)
     model, initializers = load_initializers(package)
     check_conv(model)
 
+    input_channels = 6 if kind == "easu_residual" else 3
     layers = []
-    layers.append(layer(initializers, "model.head", 3, channels))
+    layers.append(layer(initializers, "model.head", input_channels, channels))
     for block in range(blocks):
         layers.append(layer(
             initializers, f"model.body.{block}.body.0", channels, channels))
@@ -155,8 +163,10 @@ def main():
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     with output_path.open("wb") as output:
+        version = 2 if kind in ("residual", "easu_residual") else VERSION
         output.write(HEADER.pack(
-            MAGIC, VERSION, scale, channels, blocks, 3, 3 * scale * scale))
+            MAGIC, version, scale, channels, blocks, input_channels,
+            3 * scale * scale))
         total = 0
         for weights, bias in layers:
             output.write(weights.tobytes())
@@ -164,7 +174,7 @@ def main():
             total += weights.size + bias.size
 
     print(f"model: {config_name} ({channels} channels, {blocks} blocks, "
-          f"{scale}x)")
+          f"{scale}x, {kind}, {input_channels} input channels)")
     print(f"layers: {len(layers)}, parameters: {total}")
     print(f"output: {output_path} ({output_path.stat().st_size} bytes)")
     return 0

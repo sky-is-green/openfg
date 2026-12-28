@@ -35,6 +35,7 @@ public:
         vk::ImageView input,
         vk::Extent2D inputExtent,
         const std::vector<uint32_t>& selectedTiles,
+        vk::ImageView baseline,
         bool swapRedBlue,
         std::string& error
     );

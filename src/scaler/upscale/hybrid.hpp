@@ -19,6 +19,7 @@ struct HybridOptions {
     std::string gatePath;
     std::string frameGatePath;
     std::optional<float> frameGateThreshold;
+    std::optional<float> gateMinScoreOverride;
     GateSelectorConfig selector;
     uint32_t tileSize{128};
 };

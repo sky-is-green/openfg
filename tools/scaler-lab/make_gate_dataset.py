@@ -93,7 +93,7 @@ def main():
             raise SystemExit(
                 f"{item['name']}: EASU {easu.shape[:2]} != "
                 f"high {high.shape[:2]}")
-        neural = scaler_lab.neural_upscale(model, low, scale)
+        neural = scaler_lab.neural_upscale(model, low, scale, easu=easu)
         mask = None
         if item.get("ui_mask"):
             mask = gate_common.load_mask(

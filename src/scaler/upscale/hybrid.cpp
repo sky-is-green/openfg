@@ -543,13 +543,18 @@ struct HybridUpscaler::Impl {
         : runtime{runtime_},
           options{std::move(options_)},
           easu(runtime_, input, output, options.sharpening, options.sharpness),
-          selector(options.selector),
           mask(runtime_, options.tileSize)
     {
         std::string error;
         gateModel = loadGateModel(options.gatePath, error);
         if (!gateModel.valid)
             throw std::runtime_error(error);
+        GateSelectorConfig selectorConfig = options.selector;
+        if (gateModel.hasMinScore)
+            selectorConfig.minScore = gateModel.minScore;
+        if (options.gateMinScoreOverride)
+            selectorConfig.minScore = *options.gateMinScoreOverride;
+        selector = GateSelector(selectorConfig);
         if (!options.frameGatePath.empty()) {
             frameGate = loadFrameGateModel(options.frameGatePath, error);
             if (!frameGate.valid)
@@ -732,7 +737,7 @@ struct HybridUpscaler::Impl {
         if (useHybrid) {
             std::string error;
             if (neural->record(command, input, inputExtent_, selected,
-                    false, error)) {
+                    easu.view(), false, error)) {
                 mask.record(command, selected, easu.view(), neural->view());
                 return;
             }

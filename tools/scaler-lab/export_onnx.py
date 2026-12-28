@@ -17,7 +17,29 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from model import ClampedScaler, build_model
+from model import RESIDUAL_MIN, ClampedScaler, build_configured_model
+
+
+class ResidualExport(torch.nn.Module):
+    """Wrap a low-only residual model so ONNX leaves use model.* names."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, low):
+        return self.model(low).clamp(min=RESIDUAL_MIN)
+
+
+class EasuResidualExport(torch.nn.Module):
+    """Wrap a 6-channel EASU-anchored residual model for ONNX export."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, low, easu_low):
+        return self.model(low, easu_low).clamp(min=RESIDUAL_MIN)
 
 
 def main():
@@ -36,21 +58,37 @@ def main():
     config = payload.get("config", {}).get("model")
     if not config:
         raise SystemExit("checkpoint has no config.model")
-    model = build_model(**config)
+    kind = config.get("kind", "spatial")
+    model = build_configured_model(config)
     model.load_state_dict(payload["model"])
     model.eval()
-    export_model = ClampedScaler(model).eval()
+    residual = kind in ("residual", "easu_residual")
+    if kind == "easu_residual":
+        export_model = EasuResidualExport(model).eval()
+        input_names = ["low", "easu_low"]
+    elif kind == "residual":
+        export_model = ResidualExport(model).eval()
+        input_names = ["low"]
+    else:
+        export_model = ClampedScaler(model).eval()
+        input_names = ["low"]
+    output_name = "residual" if residual else "high"
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    dummy = torch.zeros(1, 3, args.height, args.width)
+    dummy_low = torch.zeros(1, 3, args.height, args.width)
+    dummy = ((dummy_low, torch.zeros_like(dummy_low))
+             if kind == "easu_residual" else dummy_low)
+    dynamic_axes = {
+        "low": {0: "batch", 2: "height", 3: "width"},
+        output_name: {0: "batch", 2: "height", 3: "width"},
+    }
+    if kind == "easu_residual":
+        dynamic_axes["easu_low"] = {0: "batch", 2: "height", 3: "width"}
     torch.onnx.export(
         export_model, dummy, args.out,
-        input_names=["low"], output_names=["high"],
+        input_names=input_names, output_names=[output_name],
         opset_version=args.opset,
-        dynamic_axes={
-            "low": {0: "batch", 2: "height", 3: "width"},
-            "high": {0: "batch", 2: "height", 3: "width"},
-        },
+        dynamic_axes=dynamic_axes,
         dynamo=False)
 
     import onnx
@@ -68,9 +106,16 @@ def main():
 
     evaluator = onnx.reference.ReferenceEvaluator(str(args.out))
     sample = torch.rand(1, 3, args.height, args.width)
-    with torch.inference_mode():
-        expected = export_model(sample).numpy()
-    actual = evaluator.run(None, {"low": sample.numpy()})[0]
+    if kind == "easu_residual":
+        sample2 = torch.rand(1, 3, args.height, args.width)
+        feeds = {"low": sample.numpy(), "easu_low": sample2.numpy()}
+        with torch.inference_mode():
+            expected = export_model(sample, sample2).numpy()
+    else:
+        feeds = {"low": sample.numpy()}
+        with torch.inference_mode():
+            expected = export_model(sample).numpy()
+    actual = evaluator.run(None, feeds)[0]
     max_diff = float(np.abs(expected - actual).max())
     if max_diff > 1e-4:
         raise SystemExit(f"ONNX check failed: max diff {max_diff}")
@@ -79,7 +124,9 @@ def main():
     result = {
         "checkpoint": str(args.checkpoint),
         "model": config,
-        "output_clamp": True,
+        "kind": kind,
+        "output_clamp": not residual,
+        "residual_output": residual,
         "opset": [(opset.domain, opset.version)
                   for opset in exported.opset_import],
         "inputs": [value.name for value in exported.graph.input],

@@ -14,6 +14,7 @@ model-package/
   testvector/              or test-vector/
     low.png  high.png  expected.png
     or input.npy  output.npy  expected.json
+    (residual packages may also include easu.npy, easu_low.npy, residual.npy)
 ```
 
 The v0 training packages use `model-config.json` and `test-vector/`.
@@ -44,12 +45,24 @@ Optional fields:
 | `tile` | `{ "supported": true, "min_size": N, "halo": N }` |
 | `notes` | Free-form implementation notes |
 | `training_data` | Short data statement, no game assets |
-| `architecture` | Optional nested `{ scale, channels, blocks }` for v0 packages |
+| `architecture` | Optional nested `{ kind, scale, channels, blocks }`; `kind` is `spatial` (default), `residual` (low-only residual) or `easu_residual` (6-channel low + EASU-low residual) |
 
 ## I/O contract
 
 - Input: NCHW RGB, float, sRGB, range `[0, 1]`.
-- Output: NCHW RGB, float, sRGB, range `[0, 1]`.
+- Output: NCHW RGB, float, sRGB, range `[0, 1]` for spatial models.
+- **Residual models (`architecture.kind = residual | easu_residual`):**
+  ONNX input `low` is the same NCHW RGB low frame; `easu_residual` adds a
+  second input `easu_low` (2x2 box downsample of the EASU+RCAS baseline).
+  ONNX output `residual` is a signed high-resolution NCHW RGB residual, and the
+  package contract is `final = clamp(EASU_baseline + max(residual, -0.01),
+  0, 1)`. The residual lower clamp (`residual_min = -0.01`) is part of the
+  deployment contract: the ONNX export wrapper and the runtime shuffle pass
+  both apply it, and `config.json` records `output.residual_min`. Residual
+  outputs are otherwise not clamped to `[0, 1]`; the runtime hybrid applies
+  EASU and clamps the composite. Test vectors pin `easu.npy`, `easu_low.npy`
+  (6-channel models), `residual.npy` (post-clamp ONNX output) and the
+  composite `output.npy`.
 - Output dimensions are exactly `input * scale`.
 - The model must be fully convolutional; if tiling is not supported, 4K input
   may be split by the runtime with a suitable halo.
@@ -77,11 +90,11 @@ The zero-copy Vulkan backend reads a single `model.ofg` file produced by
 
 ```text
 offset 0   char[8]  "OFGNEUR1"
-offset 8   u32      version = 1
+offset 8   u32      version = 1 (full image) or 2 (EASU-anchored residual)
 offset 12  u32      scale = 2
 offset 16  u32      channels
 offset 20  u32      blocks
-offset 24  u32      input_channels = 3
+offset 24  u32      input_channels = 3 (v1 or low-only v2) or 6 (v2 EASU)
 offset 28  u32      output_channels = 12   (3 * scale * scale)
 offset 32  float32[]  layer weights and biases
 ```
@@ -92,21 +105,29 @@ block, then tail. Each layer is `out * in * 3 * 3` weights in ONNX order
 `scale = 2`, 3x3 kernels, pad 1, stride 1, `channels <= 20`, and the
 PixelShuffle mapping `output[c, 2h+i, 2w+j] = tail[c*4 + i*2 + j, h, w]`.
 The ONNX `DepthToSpace` must use `CRD` mode (the mode PyTorch exports);
-`DCR` is rejected. The format is deliberately narrow for v0; a new
-architecture or scale needs a new version.
+`DCR` is rejected. Version 2 is consumed only by the hybrid path: input
+channels 3 carry `low`, channels 6 append the 2x2 box-downsampled quantized
+EASU+RCAS4 baseline; PixelShuffle produces a signed residual that the shuffle
+pass adds to the quantized full-resolution EASU baseline before clamping.
+Plain `--filter neural` rejects v2 files. A new architecture or scale needs a
+new version/package, not a silent reinterpretation.
 
-The runtime allocates two device-local activation planes, uploads the weight
-buffer once and records prepare, convolution, residual-add and PixelShuffle
-passes in the presenter command buffer. No activation data is read back to the
-CPU. The optional ncnn `.param` path remains available for validation.
+The runtime allocates three device-local activation planes, uploads the weight
+buffer once and records prepare, convolution, residual-add, PixelShuffle and
+residual-over-EASU passes in the presenter command buffer. No activation data
+is read back to the CPU. The optional ncnn `.param` path remains available for
+v1 full-image validation only.
 
 ## Test vector
 
 - `low.png` / `input.npy`: exact input frame at the render resolution.
 - `high.png` / `output.npy`: reference frame at the display resolution.
-- `expected.png` or `output.npy`: model output. When present, it must match
-  the high-resolution dimensions. `expected.json` may provide SHA-256 hashes
-  and the reference tolerance.
+- `expected.png` or `output.npy`: model output (composite for residual
+  models). When present, it must match the high-resolution dimensions.
+  `expected.json` may provide SHA-256 hashes and the reference tolerance.
+- Residual packages also pin `easu.npy` (EASU+RCAS baseline), optional
+  `easu_low.npy` (box-downsampled auxiliary input), and `residual.npy` (raw
+  ONNX residual).
 - `input.npy` and `output.npy` are NCHW float32. PNGs are 8-bit previews and
   are not the exact float test data.
 
@@ -118,9 +139,12 @@ own expected output (within tolerance) before the app lane wires it in.
 1. Load `config.json`/`model-config.json`; reject unsupported scale, HDR or
    colour space.
 2. Convert the ONNX package to `model.ofg` with `tools/model-ofg.py`.
-3. Run `openfg-scaler --filter neural --model <package>/model.ofg`. The
-   Vulkan backend samples the captured frame, records the convolution and
-   PixelShuffle passes, and leaves the result in a sampled image.
+3. Run `openfg-scaler --filter neural --model <package>/model.ofg` for v1
+   spatial packages, or `--filter hybrid --gate <gate.json> --model
+   <package>/model.ofg` for v2 residual packages. The Vulkan backend samples
+   the captured frame, records the convolution and PixelShuffle passes, and
+   leaves the result in a sampled image (the hybrid shuffle pass adds the live
+   EASU baseline for v2 residual models).
 4. Present on the swapchain. No CPU readback or upload is involved.
 5. On any error or unsupported format, fall back to EASU/RCAS or passthrough.
 

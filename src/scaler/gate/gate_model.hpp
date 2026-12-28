@@ -30,6 +30,9 @@ struct GateModel {
     std::vector<float> oodPrecision;
     float oodFrameThreshold{};
     bool hasOod{};
+    /// Optional recommended minimum tile score carried by the gate JSON.
+    float minScore{};
+    bool hasMinScore{};
 
     /// Probability that the tile is a neural win, from 31 canonical features.
     float score(const float* features) const;

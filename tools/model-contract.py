@@ -187,6 +187,23 @@ def check_test_vector(root, scale, errors, warnings, require_expected):
                             fail(errors,
                                  f"{path.name}: sha256 {actual} does not "
                                  f"match expected.json")
+                for key in ("easu", "residual"):
+                    entry = expected.get(key)
+                    if not isinstance(entry, dict):
+                        continue
+                    filename = entry.get("file")
+                    if not isinstance(filename, str):
+                        continue
+                    extra = test / filename
+                    if not extra.is_file():
+                        fail(errors,
+                             f"testvector/{filename}: missing {extra}")
+                        continue
+                    digest = entry.get("sha256")
+                    if digest and sha256(extra) != digest:
+                        fail(errors,
+                             f"{filename}: sha256 does not match "
+                             f"expected.json")
             except (OSError, ValueError) as error:
                 fail(errors, f"cannot parse {expected_json}: {error}")
         elif require_expected:

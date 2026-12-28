@@ -109,6 +109,19 @@ class ResidualModelTest(unittest.TestCase):
         self.assertEqual(float(residual.abs().max()), 0.0)
         self.assertEqual(model.config()["kind"], "easu_residual")
 
+    def test_low_only_residual_model_config(self):
+        import torch
+        from model import build_configured_model
+
+        model = build_configured_model({
+            "kind": "residual", "scale": 2, "channels": 8, "blocks": 1,
+        }).eval()
+        with torch.no_grad():
+            residual = model(torch.rand(1, 3, 10, 12))
+        self.assertEqual(tuple(residual.shape), (1, 3, 20, 24))
+        self.assertEqual(float(residual.abs().max()), 0.0)
+        self.assertEqual(model.config()["kind"], "residual")
+
     def test_residual_tiling_matches_full_pass(self):
         import torch
         from model import build_residual_model

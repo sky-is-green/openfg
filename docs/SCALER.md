@@ -363,8 +363,9 @@ Controls:
 
 - `--preset balanced|quality|low-cost`: 40% / 50% / 25% of tiles.
 - `--tile-budget N`: explicit fraction 0..1, overrides the preset.
-- `--gate-smoothing N`, `--gate-hysteresis F`, `--gate-min-score F` (default
-  0.8), `--gate-scene-cut F`: causal selection and fallback tuning.
+- `--gate-smoothing N`, `--gate-hysteresis F`, `--gate-min-score F` (default:
+  the gate JSON's optional `min_score`, otherwise 0.8), `--gate-scene-cut F`:
+  causal selection and fallback tuning.
 - `--frame-gate PATH.json`, `--frame-gate-threshold F`: optional frame-level
   abstention over `q0_mean/std/p10/p50/p90/max`; the JSON threshold is the
   default (0.25 in the public package), and the CLI flag overrides it.
@@ -380,12 +381,20 @@ block outside the selected tiles expanded by the remaining receptive-field
 halo), builds an inward 16-pixel feathered mask, and composites the neural
 tiles into an `RGBA32F` output. Unselected pixels copy EASU exactly.
 
+Residual models (`OFGNEUR1` v2, `architecture.kind = residual` or
+`easu_residual`) are supported only through the hybrid path. Their input is
+`low` RGB plus (for 6-channel `easu_residual`) the 2x2 box-downsampled
+quantized EASU baseline; the PixelShuffle output is a signed residual clamped
+to a lower bound of `-0.01` and added to the live EASU baseline inside the
+shuffle pass before clamping, so unselected pixels still copy EASU exactly.
+Plain `--filter neural` rejects v2 residual files; the optional ncnn validation
+backend is not wired for them.
+
 Fallbacks: unsupported output scale, unsupported frame format (SDR RGBA8/BGRA8
 only), gate/model errors, non-finite scores, OOD-gate or frame-gate abstention,
 no selected tiles or a neural record failure leave the EASU/RCAS baseline in
-place. The
-existing `passthrough`, `easu`, `easu+rcas`, `neural` and `ncnn` paths are
-unchanged.
+place. The existing `passthrough`, `easu`, `easu+rcas` and v1 `neural` paths
+are unchanged.
 
 Measured on the RX 7900 XT with the deterministic 1280x720 -> 2560x1440 test
 pattern (60 headless frames, zero confidence floor so budgets are full):
@@ -400,8 +409,15 @@ pattern (60 headless frames, zero confidence floor so budgets are full):
 | Hybrid 50% | 1.23 ms | 4.28 ms | 5.51 ms |
 
 `prepare` includes the EASU and gate submit/wait and CPU selection; `GPU
-record` is the selected neural tiles plus mask/composite. See
-[GATE.md](GATE.md) for the gate pass timings and the local runtime tests.
+record` is the selected neural tiles plus mask/composite.
+
+Measured for the v6 6-channel EASU-anchored residual candidate on the same
+deterministic pattern (60 headless frames, hybrid balanced 40%, gate JSON
+`min_score: 0.0`, `--gate-smoothing 3`): `prepare p50 1.31 ms`, `GPU record
+p50 4.60 ms`, total about `5.91 ms` p50 (repeat runs 5.6-5.9 ms); all 60 frames
+ran neural with 24/60 tiles selected. This stays under the 7 ms hybrid target despite the 6-channel
+head and baseline sampling. See [GATE.md](GATE.md) for the gate pass timings
+and the local runtime tests.
 
 ## Presentation
 

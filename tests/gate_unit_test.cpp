@@ -163,6 +163,20 @@ void testModel()
     writeFile(path, "[]");
     expect(!loadGateModel(path.string(), error).valid,
         "non-object JSON is rejected");
+
+    // Optional gate JSON min_score default floor.
+    writeFile(path, makeGateJson(names, mean, scale, coef, intercept,
+        "", "\"min_score\": 0.0"));
+    error.clear();
+    const GateModel minModel = loadGateModel(path.string(), error);
+    expect(minModel.valid && minModel.hasMinScore &&
+        std::fabs(minModel.minScore) < 1e-6F,
+        "gate min_score 0.0 loads");
+    writeFile(path, makeGateJson(names, mean, scale, coef, intercept,
+        "", "\"min_score\": 1.5"));
+    error.clear();
+    expect(!loadGateModel(path.string(), error).valid,
+        "gate rejects out-of-range min_score");
     std::filesystem::remove(path);
 }
 

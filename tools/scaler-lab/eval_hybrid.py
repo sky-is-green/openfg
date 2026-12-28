@@ -199,7 +199,7 @@ def main():
         low = scaler_lab.load_image(base / item["low"])
         high = scaler_lab.load_image(base / item["high"])
         easu = gate_common.run_easu(low, tool, args.sharpness)
-        neural = scaler_lab.neural_upscale(model, low, scale)
+        neural = scaler_lab.neural_upscale(model, low, scale, easu=easu)
         rects = gate_common.tile_rects(
             low.shape[0], low.shape[1], args.tile)
         if cnn_model is not None:

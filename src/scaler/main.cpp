@@ -53,7 +53,7 @@ struct Options {
     float tileBudget{-1.0F};
     uint32_t gateSmoothing{3};
     float gateHysteresis{0.02F};
-    float gateMinScore{0.80F};
+    std::optional<float> gateMinScore;
     float gateSceneCut{0.35F};
     float sharpness{4.0F};
     uint64_t frames{0};
@@ -99,7 +99,7 @@ void usage(const char* argv0)
         << "  --tile-budget N          hybrid tile fraction 0..1 (overrides preset)\n"
         << "  --gate-smoothing N       causal score smoothing frames (default: 3)\n"
         << "  --gate-hysteresis F      selection probability bonus (default: 0.02)\n"
-        << "  --gate-min-score F       skip tiles below this probability (default: 0.8)\n"
+        << "  --gate-min-score F       skip tiles below this probability (default: gate JSON min_score, else 0.8)\n"
         << "  --gate-scene-cut F       mean score jump that resets smoothing (default: 0.35)\n"
         << "  --sharpness N            RCAS sharpness 0..20 (default: 4; 0=max)\n"
         << "  --fullscreen             present fullscreen instead of a window\n"
@@ -302,7 +302,8 @@ Options parseOptions(int argc, char** argv)
         throw std::runtime_error("--gate-smoothing must be at least 1");
     if (options.gateHysteresis < 0.0F)
         throw std::runtime_error("--gate-hysteresis must be non-negative");
-    if (options.gateMinScore < 0.0F || options.gateMinScore > 1.0F)
+    if (options.gateMinScore &&
+        (*options.gateMinScore < 0.0F || *options.gateMinScore > 1.0F))
         throw std::runtime_error("--gate-min-score must be 0..1");
     if (options.gateSceneCut < 0.0F)
         throw std::runtime_error("--gate-scene-cut must be non-negative");
@@ -485,7 +486,7 @@ int main(int argc, char** argv)
             hybridOptions.selector.budget = options.tileBudget;
             hybridOptions.selector.smoothingWindow = options.gateSmoothing;
             hybridOptions.selector.hysteresis = options.gateHysteresis;
-            hybridOptions.selector.minScore = options.gateMinScore;
+            hybridOptions.gateMinScoreOverride = options.gateMinScore;
             hybridOptions.selector.sceneCutThreshold = options.gateSceneCut;
             upscaler = std::make_unique<HybridUpscaler>(
                 *runtime, options.input, options.output, hybridOptions);

@@ -141,7 +141,7 @@ def load_neural_model(checkpoint, device, fp16=True):
     """Load a train.py checkpoint and return (model, model_config)."""
     import torch
 
-    from model import build_model, build_residual_model
+    from model import build_configured_model
 
     try:
         payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
@@ -152,12 +152,7 @@ def load_neural_model(checkpoint, device, fp16=True):
         raise SystemExit(
             f"{checkpoint}: checkpoint has no config.model; re-export with "
             "tools/scaler-lab/train.py")
-    config = dict(config)
-    if config.get("kind") == "easu_residual":
-        config.pop("kind")
-        model = build_residual_model(**config)
-    else:
-        model = build_model(**config)
+    model = build_configured_model(config)
     model.load_state_dict(payload["model"])
     model.to(device).eval()
     if fp16 and device.type == "cuda":
@@ -166,6 +161,14 @@ def load_neural_model(checkpoint, device, fp16=True):
 
 
 def _is_residual(model):
+    try:
+        from model import EasuResidualScaler, SpatialResidualScaler
+    except ImportError:
+        return False
+    return isinstance(model, (EasuResidualScaler, SpatialResidualScaler))
+
+
+def _is_easu_residual(model):
     try:
         from model import EasuResidualScaler
     except ImportError:
@@ -188,14 +191,18 @@ def _neural_forward(model, low, easu_low=None):
     tensor = torch.from_numpy(np.ascontiguousarray(low))
     tensor = tensor.permute(2, 0, 1).unsqueeze(0).to(device=device, dtype=dtype)
     with torch.inference_mode():
-        if easu_low is not None:
+        if _is_easu_residual(model):
+            if easu_low is None:
+                raise ValueError("easu_residual model requires EASU input")
             easu_tensor = torch.from_numpy(np.ascontiguousarray(easu_low))
             easu_tensor = easu_tensor.permute(2, 0, 1).unsqueeze(0).to(
                 device=device, dtype=dtype)
             output = model(tensor, easu_tensor)
         else:
             output = model(tensor)
-    output = output.float().clamp(0.0, 1.0)[0].permute(1, 2, 0)
+    output = output.float()[0].permute(1, 2, 0)
+    if not _is_residual(model):
+        output = output.clamp(0.0, 1.0)
     return output.cpu().numpy()
 
 
@@ -210,15 +217,19 @@ def neural_upscale(model, low, scale, tile=0, halo=16, easu=None):
     the model output is added to it and clamped to [0, 1].
     """
     residual = _is_residual(model)
+    easu_low = None
     if residual:
         if easu is None:
             raise ValueError("residual model requires --easu baseline")
-        easu_low = _box_downsample(easu, scale)
+        if _is_easu_residual(model):
+            easu_low = _box_downsample(easu, scale)
     height, width = low.shape[:2]
     if tile <= 0 or (tile >= height and tile >= width):
-        result = _neural_forward(model, low, easu_low if residual else None)
+        result = _neural_forward(model, low, easu_low)
         if residual:
-            return np.clip(easu + result, 0.0, 1.0)
+            from model import RESIDUAL_MIN
+            return np.clip(easu + np.maximum(result, RESIDUAL_MIN),
+                           0.0, 1.0)
         return result
     if tile < halo * 2 + 8:
         raise SystemExit("--tile must be at least 2 * --halo + 8")
@@ -233,16 +244,19 @@ def neural_upscale(model, low, scale, tile=0, halo=16, easu=None):
             py0, py1 = max(0, y0 - halo), min(height, y1 + halo)
             px0, px1 = max(0, x0 - halo), min(width, x1 + halo)
             patch = low[py0:py1, px0:px1]
-            easu_patch = easu_low[py0:py1, px0:px1] if residual else None
+            easu_patch = (easu_low[py0:py1, px0:px1]
+                          if easu_low is not None else None)
             result = _neural_forward(model, patch, easu_patch)
             oy = (y0 - py0) * scale
             ox = (x0 - px0) * scale
             tile_region = result[oy:oy + (y1 - y0) * scale,
                                  ox:ox + (x1 - x0) * scale]
             if residual:
+                from model import RESIDUAL_MIN
                 base = easu[y0 * scale:y1 * scale, x0 * scale:x1 * scale]
                 output[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = \
-                    np.clip(base + tile_region, 0.0, 1.0)
+                    np.clip(base + np.maximum(tile_region, RESIDUAL_MIN),
+                            0.0, 1.0)
             else:
                 output[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = \
                     tile_region

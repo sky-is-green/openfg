@@ -108,6 +108,25 @@ python3 tools/scaler-lab/package_model.py \
   --name openfg-spatial-2x-v3-synthetic --version 0.3.0-synthetic-v3 \
   --data-statement "procedural synthetic scenes only"
 
+# EASU-anchored residual candidate (v6): train against precomputed EASU
+# references.  `--arch easu_residual` takes 6 channels (low + box-downsampled
+# EASU); `--arch residual` is the low-only 3-channel variant.  Package residual
+# models with --scaler-gpu so the synthetic test vector includes easu/easu_low.
+python3 tools/scaler-lab/train_residual.py \
+  --manifest ../openfg-datasets/synthetic-v3-720p/dataset.json \
+  --easu-root ../openfg-datasets/synthetic-v3-easu \
+  --out ../openfg-runs/spatial-2x-v6-residual \
+  --arch easu_residual --patch 128 --batch-size 8 --epochs 60 --lr 2e-4 \
+  --channels 20 --blocks 3 --samples-per-image 4 --hud-weight 16 \
+  --lpips-weight 0.1 --grad-weight 0.5 --seed 1234 --device cuda
+
+# Gate export can embed the runtime default min-score (e.g. 0.0 for the
+# residual candidate whose gate ranks gain among nearly all-winning tiles):
+python3 tools/scaler-lab/export_gate_json.py \
+  --checkpoint ../openfg-runs/spatial-2x-v6-residual/gate-synthetic-v6.joblib \
+  --out ../openfg-runs/spatial-2x-v6-residual/gate-synthetic-v6-q0.json \
+  --min-score 0.0
+
 # Tile labels for the EASU-vs-neural gate, then logistic training and export.
 # The v3 gate corpus is the 21 v3 scenes combined with the 11 gate variants
 # from gen_synthetic.py --gate-extra (32 scenes / 512 frames / 7680 tiles).

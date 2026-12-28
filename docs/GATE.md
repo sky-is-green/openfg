@@ -107,14 +107,20 @@ average, 0.964/0.829/0.927 ms wall). Setup (pipelines and buffers) is ~4-6 ms on
 `openfg-scaler --filter hybrid` wires the gate into the scaler:
 
 - Loads the portable gate JSON (31 named features, scaler mean/scale, logistic
-  coefficients, and an optional Mahalanobis OOD model) with a dependency-free
-  JSON reader; feature names are mapped onto the canonical feature order.
+  coefficients, optional `min_score` and optional Mahalanobis OOD model) with a
+  dependency-free JSON reader; feature names are mapped onto the canonical
+  feature order.
 - Runs EASU+RCAS and the gate pass in `prepare()`, reads the 31 features/tile,
   scores each tile, then selects a tile budget with `GateSelector`.
 - `GateSelector` applies a causal moving average (`--gate-smoothing`, default
   3), previous-selection hysteresis (`--gate-hysteresis`, 0.02), a high-
-  confidence score floor (`--gate-min-score`, default 0.8), and resets history
-  on a scene cut (`--gate-scene-cut`, 0.35 mean absolute score jump).
+  confidence score floor (`--gate-min-score`, default: the gate JSON's
+  optional top-level `min_score` if present, otherwise 0.8), and resets history
+  on a scene cut (`--gate-scene-cut`, 0.35 mean absolute score jump). An
+  explicit `--gate-min-score` always overrides the JSON default. The v6
+  residual candidate ships `"min_score": 0.0` because its residual refiner
+  wins nearly every tile and the gate ranks gain magnitude rather than win
+  probability.
 - Optional `--frame-gate PATH.json` loads a six-feature logistic abstention
   model over the per-tile q0 score statistics (`q0_mean`, `q0_std`, `q0_p10`,
   `q0_p50`, `q0_p90`, `q0_max`). If the frame probability is below the

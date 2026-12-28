@@ -61,7 +61,7 @@ struct PreparePush {
     uint32_t width;
     uint32_t height;
     uint32_t swapRedBlue;
-    uint32_t pad;
+    uint32_t easuInput;
 };
 
 struct ShufflePush {
@@ -70,7 +70,7 @@ struct ShufflePush {
     uint32_t outWidth;
     uint32_t outHeight;
     uint32_t scale;
-    uint32_t pad0;
+    uint32_t addBaseline;
     uint32_t pad1;
     uint32_t pad2;
 };
@@ -179,6 +179,8 @@ struct NeuralTileRenderer::Impl {
     bool initialized{};
     bool resourcesReady{};
     bool valid{};
+    bool residual{};
+    uint32_t inputChannels{3};
 
     Impl(Runtime& runtime_, const std::string& modelPath)
         : runtime{runtime_}
@@ -211,18 +213,22 @@ struct NeuralTileRenderer::Impl {
             throw std::runtime_error("truncated neural model " + path);
         if (std::memcmp(header.magic, "OFGNEUR1", 8) != 0)
             throw std::runtime_error("not an .ofg model: " + path);
-        if (header.version != 1)
+        if (header.version != 1 && header.version != 2)
             throw std::runtime_error(
                 "unsupported .ofg version " + std::to_string(header.version));
-        if (header.scale != 2 || header.inputChannels != 3 ||
+        residual = header.version == 2;
+        const bool channelsOk = header.inputChannels == 3 ||
+            (residual && header.inputChannels == 6);
+        if (header.scale != 2 || !channelsOk ||
             header.outputChannels != 12 ||
             header.channels < 1 || header.channels > kMaxChannels)
             throw std::runtime_error(
                 "unsupported .ofg architecture in " + path);
         channels = header.channels;
         blocks = header.blocks;
-        size_t expected = static_cast<size_t>(header.channels) * 3 * 9 +
-            header.channels;
+        inputChannels = header.inputChannels;
+        size_t expected = static_cast<size_t>(header.channels) *
+            inputChannels * 9 + header.channels;
         for (uint32_t block = 0; block < blocks; block++)
             expected += 2 * (
                 static_cast<size_t>(header.channels) * header.channels * 9 +
@@ -250,7 +256,7 @@ struct NeuralTileRenderer::Impl {
             layer.flags = flags;
             layers.push_back(layer);
         };
-        addLayer(3, channels, 0);
+        addLayer(inputChannels, channels, 0);
         for (uint32_t block = 0; block < blocks; block++) {
             addLayer(channels, channels, kRelu);
             addLayer(channels, channels, kResidual);
@@ -262,7 +268,7 @@ struct NeuralTileRenderer::Impl {
 
     void createLayouts()
     {
-        const std::array<vk::DescriptorSetLayoutBinding, 3> prepareBindings{{
+        const std::array<vk::DescriptorSetLayoutBinding, 5> prepareBindings{{
             { .binding = 0, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
@@ -270,6 +276,12 @@ struct NeuralTileRenderer::Impl {
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
             { .binding = 2, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
+
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 3, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
+
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 4, .descriptorType = vk::DescriptorType::eSampler, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute }
         }};
@@ -299,11 +311,17 @@ struct NeuralTileRenderer::Impl {
         convLayout = std::move(conv.first);
         convPipelineLayout = std::move(conv.second);
 
-        const std::array<vk::DescriptorSetLayoutBinding, 2> shuffleBindings{{
+        const std::array<vk::DescriptorSetLayoutBinding, 4> shuffleBindings{{
             { .binding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
             { .binding = 1, .descriptorType = vk::DescriptorType::eStorageImage, .descriptorCount = 1,
+
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 2, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
+
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 3, .descriptorType = vk::DescriptorType::eSampler, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute }
         }};
@@ -318,8 +336,8 @@ struct NeuralTileRenderer::Impl {
     {
         const std::array<vk::DescriptorPoolSize, 4> sizes{{
             { .type = vk::DescriptorType::eStorageBuffer, .descriptorCount = 24 },
-            { .type = vk::DescriptorType::eSampler, .descriptorCount = 1 },
-            { .type = vk::DescriptorType::eSampledImage, .descriptorCount = 1 },
+            { .type = vk::DescriptorType::eSampler, .descriptorCount = 3 },
+            { .type = vk::DescriptorType::eSampledImage, .descriptorCount = 3 },
             { .type = vk::DescriptorType::eStorageImage, .descriptorCount = 1 }
         }};
         descriptorPool = runtime.device->createDescriptorPoolUnique({
@@ -344,15 +362,26 @@ struct NeuralTileRenderer::Impl {
         convAB = sets[5];
         shuffleSet = sets[6];
         const vk::DescriptorImageInfo samplerInfo{ .sampler = *sampler };
-        const vk::WriteDescriptorSet samplerWrite{
-            .dstSet = prepareSet,
-            .dstBinding = 1,
-            .descriptorCount = 1,
-            .descriptorType = vk::DescriptorType::eSampler,
-            .pImageInfo = &samplerInfo
-        };
+        const std::array<vk::WriteDescriptorSet, 3> samplerWrites{{
+            { .dstSet = prepareSet,
+                .dstBinding = 1,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eSampler,
+                .pImageInfo = &samplerInfo },
+            { .dstSet = prepareSet,
+                .dstBinding = 4,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eSampler,
+                .pImageInfo = &samplerInfo },
+            { .dstSet = shuffleSet,
+                .dstBinding = 3,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eSampler,
+                .pImageInfo = &samplerInfo }
+        }};
         runtime.device->updateDescriptorSets(
-            1, &samplerWrite, 0, nullptr, runtime.dld);
+            static_cast<uint32_t>(samplerWrites.size()),
+            samplerWrites.data(), 0, nullptr, runtime.dld);
     }
 
     void createPipelines()
@@ -499,6 +528,40 @@ struct NeuralTileRenderer::Impl {
             1, &write, 0, nullptr, runtime.dld);
     }
 
+    void updatePrepareBaseline(vk::ImageView baseline)
+    {
+        const vk::DescriptorImageInfo baselineInfo{
+            .imageView = baseline,
+            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+        };
+        const vk::WriteDescriptorSet write{
+            .dstSet = prepareSet,
+            .dstBinding = 3,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eSampledImage,
+            .pImageInfo = &baselineInfo
+        };
+        runtime.device->updateDescriptorSets(
+            1, &write, 0, nullptr, runtime.dld);
+    }
+
+    void updateShuffleBaseline(vk::ImageView baseline)
+    {
+        const vk::DescriptorImageInfo baselineInfo{
+            .imageView = baseline,
+            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+        };
+        const vk::WriteDescriptorSet write{
+            .dstSet = shuffleSet,
+            .dstBinding = 2,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eSampledImage,
+            .pImageInfo = &baselineInfo
+        };
+        runtime.device->updateDescriptorSets(
+            1, &write, 0, nullptr, runtime.dld);
+    }
+
     void bufferBarrier(vk::CommandBuffer command)
     {
         const vk::MemoryBarrier barrier{
@@ -564,12 +627,17 @@ struct NeuralTileRenderer::Impl {
         vk::ImageView input,
         vk::Extent2D extent,
         const std::vector<uint32_t>& selected,
+        vk::ImageView baseline,
         bool swap,
         std::string& error
     )
     {
         if (!valid || !resourcesReady) {
             error = "neural tile renderer is not ready for this extent";
+            return false;
+        }
+        if (!baseline) {
+            error = "neural baseline image is required";
             return false;
         }
         if (extent != inputExtent) {
@@ -593,6 +661,8 @@ struct NeuralTileRenderer::Impl {
         }
         swapRedBlue = swap;
         updatePrepareImage(input);
+        updatePrepareBaseline(baseline);
+        updateShuffleBaseline(baseline);
 
         const vk::ImageMemoryBarrier begin{
             .srcAccessMask = initialized
@@ -622,7 +692,7 @@ struct NeuralTileRenderer::Impl {
             .width = inputExtent.width,
             .height = inputExtent.height,
             .swapRedBlue = swapRedBlue ? 1U : 0U,
-            .pad = 0
+            .easuInput = (residual && inputChannels == 6) ? 1U : 0U
         };
         command.bindPipeline(vk::PipelineBindPoint::eCompute,
             *preparePipeline, runtime.dld);
@@ -681,7 +751,7 @@ struct NeuralTileRenderer::Impl {
             .outWidth = outputExtent.width,
             .outHeight = outputExtent.height,
             .scale = 2,
-            .pad0 = 0,
+            .addBaseline = residual ? 1U : 0U,
             .pad1 = 0,
             .pad2 = 0
         };
@@ -743,12 +813,13 @@ bool NeuralTileRenderer::record(
     vk::ImageView input,
     vk::Extent2D extent,
     const std::vector<uint32_t>& selected,
+    vk::ImageView baseline,
     bool swapRedBlue,
     std::string& error
 )
 {
     return impl_->record(
-        command, input, extent, selected, swapRedBlue, error);
+        command, input, extent, selected, baseline, swapRedBlue, error);
 }
 
 vk::ImageView NeuralTileRenderer::view() const

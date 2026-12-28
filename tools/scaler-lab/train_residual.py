@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Train an EASU-anchored residual refiner on synthetic low/high pairs.
 
-Prototype experiment: the model takes the low-resolution frame plus a
-box-downsampled EASU image and predicts a high-resolution residual added to
-the full EASU baseline. EASU high-resolution references must be precomputed
-under a mirrored directory (e.g. `synthetic-v3-easu/high/...`).
+The default `residual` architecture takes only the low-resolution frame and
+predicts a high-resolution residual added to the EASU baseline; the legacy
+`easu_residual` architecture also takes a box-downsampled EASU image (6
+channels). EASU high-resolution references must be precomputed under a
+mirrored directory (e.g. `synthetic-v3-easu/high/...`).
 """
 
 import argparse
@@ -22,7 +23,7 @@ import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 
-from model import build_residual_model
+from model import build_configured_model
 
 
 def charbonnier(prediction, target, epsilon=1e-3):
@@ -141,8 +142,13 @@ class ResidualPairs(Dataset):
         return t(low_patch), t(easu_low), t(easu_patch), t(high_patch), t(mask)
 
 
+def predict(model, low, easu_low, easu_high, arch):
+    residual = model(low) if arch == "residual" else model(low, easu_low)
+    return easu_high + residual
+
+
 def evaluate(model, loader, device, amp, lpips_model, lpips_weight,
-             hud_weight, grad_weight):
+             hud_weight, grad_weight, arch):
     model.eval()
     total_loss = 0.0
     total_psnr = 0.0
@@ -154,7 +160,7 @@ def evaluate(model, loader, device, amp, lpips_model, lpips_weight,
             easu_high, high = easu_high.to(device), high.to(device)
             mask = mask.to(device)
             with torch.amp.autocast("cuda", enabled=amp):
-                prediction = easu_high + model(low, easu_low)
+                prediction = predict(model, low, easu_low, easu_high, arch)
                 base = weighted_charbonnier(prediction, high, mask, hud_weight)
             loss = base.float()
             lp = perceptual_loss(lpips_model, prediction, high)
@@ -184,6 +190,8 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--samples-per-image", type=int, default=4)
     parser.add_argument("--hud-weight", type=float, default=16.0)
+    parser.add_argument("--arch", choices=("residual", "easu_residual"),
+                        default="residual")
     parser.add_argument("--lpips-weight", type=float, default=0.10)
     parser.add_argument("--grad-weight", type=float, default=0.5)
     parser.add_argument("--seed", type=int, default=1234)
@@ -210,8 +218,9 @@ def main():
     val_loader = DataLoader(val_set, batch_size=args.batch_size,
                             shuffle=False, num_workers=args.workers,
                             pin_memory=True, worker_init_fn=seed_worker)
-    model = build_residual_model(scale=2, channels=args.channels,
-                                 blocks=args.blocks).to(device)
+    model_config = {"kind": args.arch, "scale": 2, "channels": args.channels,
+                    "blocks": args.blocks}
+    model = build_configured_model(model_config).to(device)
     import lpips
     lpips_model = lpips.LPIPS(net="alex").to(device).eval()
     for parameter in lpips_model.parameters():
@@ -248,7 +257,8 @@ def main():
             mask = mask.to(device)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=amp):
-                prediction = easu_high + model(low, easu_low)
+                prediction = predict(model, low, easu_low, easu_high,
+                                     args.arch)
                 base = weighted_charbonnier(prediction, high, mask,
                                             args.hud_weight)
             loss = base.float()
@@ -264,7 +274,7 @@ def main():
         train_loss = total / max(1, count)
         val_loss, val_psnr, val_lpips = evaluate(
             model, val_loader, device, amp, lpips_model, args.lpips_weight,
-            args.hud_weight, args.grad_weight)
+            args.hud_weight, args.grad_weight, args.arch)
         elapsed = time.perf_counter() - started
         writer.writerow([epoch + 1, f"{train_loss:.6f}", f"{val_loss:.6f}",
                          f"{val_psnr:.4f}", f"{val_lpips:.5f}",

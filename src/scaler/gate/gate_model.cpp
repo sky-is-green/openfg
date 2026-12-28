@@ -88,6 +88,14 @@ public:
                     return false;
                 }
                 haveIntercept = true;
+            } else if (key == "min_score") {
+                if (!parseFloat(model.minScore) ||
+                    !std::isfinite(model.minScore) ||
+                    model.minScore < 0.0F || model.minScore > 1.0F) {
+                    error = "invalid gate min_score (expected 0..1)";
+                    return false;
+                }
+                model.hasMinScore = true;
             } else if (key == "ood") {
                 if (!parseOod(model, error))
                     return false;

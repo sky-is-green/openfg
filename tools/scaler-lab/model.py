@@ -4,6 +4,12 @@
 import torch
 from torch import nn
 
+# Residual refiner outputs are clamped to at least this value at deployment.
+# Allowing small negative corrections keeps the residual contrast/sharpening
+# gains while preventing black-crush artifacts on dark OOD scenes; see the
+# v6 residual model card and runtime neural_shuffle.comp.
+RESIDUAL_MIN = -0.01
+
 
 class ResidualBlock(nn.Module):
     def __init__(self, channels):
@@ -102,5 +108,54 @@ class EasuResidualScaler(nn.Module):
         }
 
 
+class SpatialResidualScaler(nn.Module):
+    """Low-only residual 2x refiner anchored on an EASU baseline.
+
+    Takes the low-resolution RGB frame and predicts a high-resolution residual
+    that the caller adds to the full-resolution EASU image and clamps to
+    [0, 1]. The tail is zero-initialized so the untrained model is an exact
+    EASU baseline and the network only learns corrections over EASU.
+    """
+
+    def __init__(self, scale=2, channels=20, blocks=3):
+        super().__init__()
+        if scale not in (2, 3, 4):
+            raise ValueError("scale must be 2, 3 or 4")
+        self.scale = scale
+        self.head = nn.Conv2d(3, channels, 3, padding=1)
+        self.body = nn.Sequential(
+            *[ResidualBlock(channels) for _ in range(blocks)])
+        self.tail = nn.Conv2d(channels, 3 * scale * scale, 3, padding=1)
+        self.shuffle = nn.PixelShuffle(scale)
+        nn.init.zeros_(self.tail.weight)
+        nn.init.zeros_(self.tail.bias)
+
+    def forward(self, low):
+        x = self.head(low)
+        x = self.body(x)
+        x = self.tail(x)
+        return self.shuffle(x)
+
+    def config(self):
+        return {
+            "kind": "residual",
+            "scale": self.scale,
+            "channels": self.head.out_channels,
+            "blocks": len(self.body),
+        }
+
+
 def build_residual_model(scale=2, channels=20, blocks=3):
     return EasuResidualScaler(scale=scale, channels=channels, blocks=blocks)
+
+
+def build_configured_model(config):
+    """Build a model from a checkpoint config, dispatching on an optional kind."""
+    settings = dict(config)
+    kind = settings.pop("kind", None)
+    if kind == "residual":
+        return SpatialResidualScaler(**settings)
+    if kind == "easu_residual":
+        return EasuResidualScaler(**settings)
+    settings.pop("kind", None)
+    return SpatialScaler(**settings)

@@ -61,6 +61,90 @@ def load_items(path):
     return items
 
 
+def check_targets(summary, targets, method="hybrid"):
+    """Evaluate a summary dict against a board targets.json; return check rows."""
+    rows = []
+    rules = targets.get("targets", {})
+    boost = [c for c in targets.get("boost_categories",
+                                   targets.get("gameplay_categories", []))
+             if c in summary and method in summary[c]]
+    guard = [c for c in targets.get("guard_categories", [])
+             if c in summary and method in summary[c]]
+    ui = [c for c in targets.get("ui_categories", [])
+          if c in summary and method in summary[c]]
+    all_cats = [c for c in summary if method in summary[c]]
+
+    def add(name, status, detail):
+        rows.append({"target": name, "status": status, "detail": detail})
+
+    if "no_category_mean_lpips_regression" in rules and all_cats:
+        limit = rules["no_category_mean_lpips_regression"]["max_relative_change"]
+        worst = max(all_cats, key=lambda c: summary[c][method]["lpips_rel_vs_easu"])
+        value = summary[worst][method]["lpips_rel_vs_easu"]
+        add("no_category_mean_lpips_regression",
+            "PASS" if value <= limit else "FAIL",
+            f"worst {worst} {value*100:+.2f}% (limit {limit*100:+.2f}%)")
+    if "boost_macro_lpips_improvement" in rules and boost:
+        need = rules["boost_macro_lpips_improvement"]["min_relative_improvement"]
+        value = sum(summary[c][method]["lpips_rel_vs_easu"]
+                    for c in boost) / len(boost)
+        add("boost_macro_lpips_improvement",
+            "PASS" if value <= -need else "FAIL",
+            f"macro {value*100:+.2f}% (need <= {-need*100:+.2f}%)")
+    if "category_dists_change" in rules and all_cats:
+        limit = rules["category_dists_change"]["max_relative_change"]
+        worst = max(all_cats, key=lambda c: summary[c][method]["dists_rel_vs_easu"])
+        value = summary[worst][method]["dists_rel_vs_easu"]
+        add("category_dists_change", "PASS" if value <= limit else "FAIL",
+            f"worst {worst} {value*100:+.2f}% (limit {limit*100:+.2f}%)")
+    if "category_ssim_drop" in rules and all_cats:
+        limit = rules["category_ssim_drop"]["max_absolute"]
+        worst = min(all_cats, key=lambda c: (
+            summary[c][method]["ssim"] - summary[c]["easu"]["ssim"]))
+        delta = (summary[worst][method]["ssim"] - summary[worst]["easu"]["ssim"])
+        add("category_ssim_drop", "PASS" if delta >= -limit else "FAIL",
+            f"worst {worst} delta {delta:+.4f} (limit drop {limit:.4f})")
+    if "category_psnr_drop_db" in rules and all_cats:
+        limit = rules["category_psnr_drop_db"]["max_drop_db"]
+        worst = min(all_cats, key=lambda c: (
+            summary[c][method]["psnr"] - summary[c]["easu"]["psnr"]))
+        delta = summary[worst][method]["psnr"] - summary[worst]["easu"]["psnr"]
+        add("category_psnr_drop_db", "PASS" if delta >= -limit else "FAIL",
+            f"worst {worst} delta {delta:+.3f} dB (limit drop {limit} dB)")
+    if "boost_category_frame_reject_rate" in rules and boost:
+        limit = rules["boost_category_frame_reject_rate"]["max"]
+        worst = max(boost, key=lambda c: summary[c][method]["reject_rate"])
+        value = summary[worst][method]["reject_rate"]
+        add("boost_category_frame_reject_rate",
+            "PASS" if value <= limit else "FAIL",
+            f"worst {worst} {value*100:.1f}% (limit {limit*100:.1f}%)")
+    if "guard_category_mean_lpips_regression" in rules and guard:
+        limit = rules["guard_category_mean_lpips_regression"]["max_relative_change"]
+        worst = max(guard, key=lambda c: summary[c][method]["lpips_rel_vs_easu"])
+        value = summary[worst][method]["lpips_rel_vs_easu"]
+        add("guard_category_mean_lpips_regression",
+            "PASS" if value <= limit else "FAIL",
+            f"worst {worst} {value*100:+.2f}% (limit {limit*100:+.2f}%)")
+    if "ui_menu_mean_lpips_regression" in rules and ui:
+        limit = rules["ui_menu_mean_lpips_regression"]["max_relative_change"]
+        worst = max(ui, key=lambda c: summary[c][method]["lpips_rel_vs_easu"])
+        value = summary[worst][method]["lpips_rel_vs_easu"]
+        add("ui_menu_mean_lpips_regression",
+            "PASS" if value <= limit else "FAIL",
+            f"worst {worst} {value*100:+.2f}% (limit {limit*100:+.2f}%)")
+    if "ui_menu_frame_reject_rate" in rules and ui:
+        limit = rules["ui_menu_frame_reject_rate"]["min"]
+        worst = min(ui, key=lambda c: summary[c][method]["reject_rate"])
+        value = summary[worst][method]["reject_rate"]
+        add("ui_menu_frame_reject_rate",
+            "PASS" if value >= limit else "FAIL",
+            f"worst {worst} {value*100:.1f}% (min {limit*100:.1f}%)")
+    if "latency_p50_ms_720p_to_1440p_40pct" in rules:
+        add("latency_p50_ms_720p_to_1440p_40pct", "SKIP",
+            "measured separately on the runtime test pattern")
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -77,6 +161,10 @@ def main():
     parser.add_argument("--scaler-gpu", type=Path)
     parser.add_argument("--out-prefix", type=Path, required=True)
     parser.add_argument("--limit-per-category", type=int, default=0)
+    parser.add_argument("--targets", type=Path,
+                        help="Targets JSON; report PASS/FAIL for --target-method")
+    parser.add_argument("--target-method", default="hybrid",
+                        help="Method key in summary JSON to check (default hybrid)")
     args = parser.parse_args()
 
     items = load_items(args.manifest)
@@ -238,6 +326,14 @@ def main():
                   f"{values['frames_lpips_gt_1pct_easu']*100:5.1f}% "
                   f"{values['reject_rate']*100:6.1f}%")
     print(f"\nwrote {csv_path}\nwrote {summary_path}")
+    if args.targets:
+        targets = json.loads(args.targets.read_text(encoding="utf-8"))
+        checks = check_targets(summary, targets, args.target_method)
+        print(f"\n=== targets ({args.targets.name}, method {args.target_method}) ===")
+        for check in checks:
+            print(f"{check['status']:4s} {check['target']}: {check['detail']}")
+        if any(check["status"] == "FAIL" for check in checks):
+            return 1
     return 0
 
 

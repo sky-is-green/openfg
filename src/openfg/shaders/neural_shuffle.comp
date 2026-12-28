@@ -12,6 +12,8 @@ layout(set = 0, binding = 0) readonly buffer Planes {
     float values[];
 } planes;
 layout(set = 0, binding = 1, rgba8) uniform writeonly image2D outputImage;
+layout(set = 0, binding = 2) uniform texture2D baseline;
+layout(set = 0, binding = 3) uniform sampler baselineSampler;
 
 layout(push_constant) uniform Push {
     uint width;
@@ -19,7 +21,7 @@ layout(push_constant) uniform Push {
     uint outWidth;
     uint outHeight;
     uint scale;
-    uint pad0;
+    uint addBaseline;
     uint pad1;
     uint pad2;
 } pc;
@@ -36,10 +38,18 @@ void main()
     const uint sub = uint(pixel.y % int(pc.scale)) * pc.scale +
         uint(pixel.x % int(pc.scale));
 
-    const vec3 rgb = vec3(
+    vec3 rgb = vec3(
         planes.values[(0u * pc.scale * pc.scale + sub) * spatial + index],
         planes.values[(1u * pc.scale * pc.scale + sub) * spatial + index],
         planes.values[(2u * pc.scale * pc.scale + sub) * spatial + index]);
+
+    if (pc.addBaseline != 0u) {
+        rgb = max(rgb, vec3(-0.01));
+        vec3 base = clamp(texelFetch(
+            sampler2D(baseline, baselineSampler), pixel, 0).rgb, 0.0, 1.0);
+        base = floor(base * 255.0 + 0.5) / 255.0;
+        rgb += base;
+    }
 
     imageStore(outputImage, pixel, vec4(clamp(rgb, 0.0, 1.0), 1.0));
 }

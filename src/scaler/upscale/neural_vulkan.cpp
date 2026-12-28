@@ -358,6 +358,9 @@ private:
         if (std::memcmp(header.magic, "OFGNEUR1", 8) != 0)
             throw std::runtime_error(
                 "not an .ofg model: " + path);
+        if (header.version == 2)
+            throw std::runtime_error(
+                "residual .ofg models require --filter hybrid");
         if (header.version != 1)
             throw std::runtime_error(
                 "unsupported .ofg version " +

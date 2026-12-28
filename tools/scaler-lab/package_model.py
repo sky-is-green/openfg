@@ -39,9 +39,10 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import gate_common  # noqa: E402
 import scaler_lab  # noqa: E402
 from export_onnx import main as export_onnx_main  # noqa: E402
-from model import ClampedScaler, build_model  # noqa: E402
+from model import RESIDUAL_MIN, ClampedScaler, build_configured_model  # noqa: E402
 
 
 def sha256(path):
@@ -70,6 +71,9 @@ def main():
     parser.add_argument("--license", default="MIT")
     parser.add_argument("--data-statement", required=True)
     parser.add_argument("--training-note", default="")
+    parser.add_argument("--scaler-gpu", type=Path,
+                        help="scaler-gpu binary used to build EASU test vectors "
+                             "for residual models")
     args = parser.parse_args()
 
     base, manifest = scaler_lab.load_manifest(args.manifest)
@@ -84,10 +88,14 @@ def main():
     model_config = config.get("model")
     if not model_config or int(model_config.get("scale", 0)) != 2:
         raise SystemExit("checkpoint must contain a 2x model config")
-    model = build_model(**model_config)
+    kind = model_config.get("kind", "spatial")
+    if kind not in ("spatial", "residual", "easu_residual"):
+        raise SystemExit(f"unsupported model kind {kind!r}")
+    residual = kind in ("residual", "easu_residual")
+    model = build_configured_model(model_config)
     model.load_state_dict(payload["model"])
     model.eval()
-    clamped = ClampedScaler(model).eval()
+    clamped = None if residual else ClampedScaler(model).eval()
 
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -109,9 +117,35 @@ def main():
         raise SystemExit("test item does not match 2x")
     tensor = torch.from_numpy(np.ascontiguousarray(low)).permute(
         2, 0, 1).unsqueeze(0).float()
-    with torch.inference_mode():
-        output = clamped(tensor).clamp(0.0, 1.0)[0].permute(
-            1, 2, 0).numpy().astype(np.float32)
+    easu = None
+    residual_out = None
+    if residual:
+        tool = gate_common.find_scaler_gpu(args.scaler_gpu)
+        if tool is None:
+            raise SystemExit(
+                "residual model packaging needs scaler-gpu; pass "
+                "--scaler-gpu build/scaler-gpu")
+        easu = gate_common.run_easu(low, tool, 4.0)
+        easu_low_tensor = None
+        if kind == "easu_residual":
+            eh, ew = easu.shape[:2]
+            easu_low = easu[:eh - eh % 2, :ew - ew % 2].reshape(
+                eh // 2, 2, ew // 2, 2, 3).mean(axis=(1, 3))
+            easu_low_tensor = torch.from_numpy(np.ascontiguousarray(
+                easu_low)).permute(2, 0, 1).unsqueeze(0).float()
+        with torch.inference_mode():
+            if kind == "easu_residual":
+                residual_out = model(tensor, easu_low_tensor)[0].permute(
+                    1, 2, 0).numpy().astype(np.float32)
+            else:
+                residual_out = model(tensor)[0].permute(
+                    1, 2, 0).numpy().astype(np.float32)
+        residual_out = np.maximum(residual_out, RESIDUAL_MIN)
+        output = np.clip(easu + residual_out, 0.0, 1.0).astype(np.float32)
+    else:
+        with torch.inference_mode():
+            output = clamped(tensor).clamp(0.0, 1.0)[0].permute(
+                1, 2, 0).numpy().astype(np.float32)
 
     vector = out / "test-vector"
     vector.mkdir(parents=True, exist_ok=True)
@@ -140,26 +174,73 @@ def main():
         "tolerance": {"atol": 2e-3},
         "data_statement": args.data_statement,
     }
+    vector_files = ["input.npy", "output.npy", "expected.json"]
+    if residual:
+        easu_npy = vector / "easu.npy"
+        residual_npy = vector / "residual.npy"
+        np.save(easu_npy, easu.transpose(2, 0, 1)[None].astype(np.float32))
+        np.save(residual_npy,
+                residual_out.transpose(2, 0, 1)[None].astype(np.float32))
+        expected["kind"] = "residual"
+        expected["composite"] = "clamp(easu + residual, 0, 1)"
+        expected["easu"] = {"file": "easu.npy", "layout": "NCHW",
+                           "shape": [1, 3, high.shape[0], high.shape[1]],
+                           "note": "EASU+RCAS4 baseline for the low input",
+                           "sha256": sha256(easu_npy)}
+        expected["residual"] = {"file": "residual.npy", "layout": "NCHW",
+                               "shape": [1, 3, high.shape[0], high.shape[1]],
+                               "note": "raw model residual (ONNX output)",
+                               "sha256": sha256(residual_npy)}
+        if kind == "easu_residual":
+            easu_low_npy = vector / "easu_low.npy"
+            np.save(easu_low_npy, easu_low_tensor.numpy().astype(np.float32))
+            expected["easu_low"] = {
+                "file": "easu_low.npy", "layout": "NCHW",
+                "shape": [1, 3, low.shape[0], low.shape[1]],
+                "note": "2x box-downsampled EASU baseline matching ONNX input",
+                "sha256": sha256(easu_low_npy)}
+            vector_files.append("easu_low.npy")
+        expected["expected"]["note"] = (
+            "clamp(easu + residual) preview, 8-bit")
+        vector_files += ["easu.npy", "residual.npy"]
     (vector / "expected.json").write_text(
         json.dumps(expected, indent=2) + "\n", encoding="utf-8")
-    (vector / "README.md").write_text(
-        "# Fixed test vector\n\n"
-        "- `input.npy`: NCHW float32 low input for the model.\n"
-        "- `output.npy`: expected NCHW float32 clamped model output.\n"
-        "- `low.png`, `high.png`, `expected.png`: 8-bit previews.\n"
-        "- `expected.json`: hashes, shapes and the data statement.\n\n"
-        "The vector is synthetic and public-clean; verify a runtime against "
-        "`output.npy` within atol 2e-3.\n",
-        encoding="utf-8")
+    if residual:
+        vector_readme = (
+            "# Fixed test vector\n\n"
+            "- `input.npy`: NCHW float32 low input for the model.\n"
+            "- `easu.npy`: NCHW float32 EASU+RCAS baseline for `input.npy`.\n"
+            "- `easu_low.npy`: NCHW float32 2x box-downsampled EASU baseline "
+            "for 6-channel models (when present).\n"
+            "- `residual.npy`: NCHW float32 raw model output (ONNX).\n"
+            "- `output.npy`: expected NCHW float32 final output "
+            "`clamp(easu + residual)`.\n"
+            "- `low.png`, `high.png`, `expected.png`: 8-bit previews.\n"
+            "- `expected.json`: hashes, shapes and the data statement.\n\n"
+            "The vector is synthetic and public-clean; verify the runtime "
+            "against `output.npy` within atol 2e-3 and ONNX against "
+            "`residual.npy`.\n")
+    else:
+        vector_readme = (
+            "# Fixed test vector\n\n"
+            "- `input.npy`: NCHW float32 low input for the model.\n"
+            "- `output.npy`: expected NCHW float32 clamped model output.\n"
+            "- `low.png`, `high.png`, `expected.png`: 8-bit previews.\n"
+            "- `expected.json`: hashes, shapes and the data statement.\n\n"
+            "The vector is synthetic and public-clean; verify a runtime against "
+            "`output.npy` within atol 2e-3.\n")
+    (vector / "README.md").write_text(vector_readme, encoding="utf-8")
 
     data = config.get("model", {})
     training_config = dict(config)
-    if training_config.get("manifest"):
-        training_config["manifest"] = Path(training_config["manifest"]).name
+    for key in ("manifest", "easu_root"):
+        if training_config.get(key):
+            training_config[key] = Path(training_config[key]).name
     for key in ("init", "resume"):
         if training_config.get(key):
             training_config[key] = Path(training_config[key]).name
     architecture = {
+        "kind": kind,
         "scale": int(data.get("scale", 2)),
         "channels": int(data.get("channels", 0)),
         "blocks": int(data.get("blocks", 0)),
@@ -180,24 +261,33 @@ def main():
             "dynamic_batch": True, "dynamic_height": True,
             "dynamic_width": True,
         },
-        "output": {
+        "output": ({
+            "name": "residual", "layout": "NCHW", "dtype": "float32",
+            "color_space": "sRGB", "range": [-1.0, 1.0], "channels": 3,
+            "scale": 2, "dynamic_batch": True, "dynamic_height": True,
+            "dynamic_width": True, "clamp": False, "anchor": "easu",
+            "residual_min": RESIDUAL_MIN,
+        } if residual else {
             "name": "high", "layout": "NCHW", "dtype": "float32",
             "color_space": "sRGB", "range": [0.0, 1.0], "channels": 3,
             "scale": 2, "dynamic_batch": True, "dynamic_height": True,
             "dynamic_width": True, "clamp": True,
-        },
+        }),
         "onnx": {
             "opset": 17, "file": "model.onnx",
             "external_data": data_path.name if data_path.is_file() else None,
             "sha256": sha256(onnx_path),
             "external_data_sha256": (sha256(data_path)
                                      if data_path.is_file() else None),
-            "output_clamp": True,
+            "output_clamp": not residual,
+            "residual_output": residual,
         },
         "ofg": {
             "file": "model.ofg",
             "sha256": "",
-            "format": "OFGNEUR1 v1",
+            "format": ("OFGNEUR1 v2 residual over EASU "
+                       f"({6 if kind == 'easu_residual' else 3} input channels)"
+                       if residual else "OFGNEUR1 v1"),
         },
         "tiling": {
             "safe": True, "halo_lowres": 16, "halo_highres": 32,
@@ -244,7 +334,7 @@ def main():
         "files": {name: sha256(out / name) for name in files},
         "test_vector": {
             name: sha256(vector / name)
-            for name in ("input.npy", "output.npy", "expected.json")
+            for name in vector_files
         },
     }
     (out / "provenance.json").write_text(
