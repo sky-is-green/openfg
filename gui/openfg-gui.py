@@ -1284,7 +1284,10 @@ class MainWindow(QtWidgets.QMainWindow):
         header = QtWidgets.QHBoxLayout()
         titles = QtWidgets.QVBoxLayout()
         titles.setSpacing(0)
-        title = QtWidgets.QLabel("OpenFG")
+        title = QtWidgets.QLabel(
+            'Open<span style="background-color:#58d6c7; '
+            'color:#0c1016;">&nbsp;FG&nbsp;</span>')
+        title.setTextFormat(QtCore.Qt.RichText)
         title.setStyleSheet(
             "font-size:24px; font-weight:700; color:#f2f4f7;")
         subtitle = QtWidgets.QLabel("Frame generation for Vulkan")

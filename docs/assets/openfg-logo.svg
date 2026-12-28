@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 196 52" width="196" height="52" role="img" aria-label="OpenFG">
+  <rect x="0.5" y="0.5" width="195" height="51" rx="11" fill="#0c1016" stroke="#27313d"/>
+  <text x="15" y="35" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif" font-size="32" font-weight="700" fill="#f4f7fa">Open</text>
+  <rect x="110" y="9" width="66" height="34" rx="6" fill="#58d6c7"/>
+  <text x="143" y="35" text-anchor="middle" font-family="DejaVu Sans, Liberation Sans, Arial, sans-serif" font-size="32" font-weight="700" fill="#0c1016">FG</text>
+</svg>

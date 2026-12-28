@@ -53,3 +53,4 @@ jobs:
           python3 tools/test_openfg_steam.py
           python3 tools/test_openfg_shared.py
           python3 tools/test_openfg_cli_ui.py
+          python3 tools/test_openfg_tui.py

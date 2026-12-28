@@ -1,5 +1,7 @@
 # OpenFG
 
+<img src="docs/assets/openfg-logo.svg" alt="OpenFG" width="196" height="52">
+
 [![build](https://github.com/sky-is-green/openfg/actions/workflows/build.yml/badge.svg)](https://github.com/sky-is-green/openfg/actions/workflows/build.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -93,27 +95,37 @@ the repo copies; edits appear on the next launch without reinstalling.
 
 ### Terminal UI (CLI)
 
-`openfg-cli ui` (or the installed `openfg-cli-ui`) opens an interactive
-terminal control panel for the same files and live control channel as the GUI:
+`openfg-cli ui` (or the installed `openfg-cli-ui`) opens a btop-inspired
+full-screen terminal UI with the OpenFG wordmark logo (inverted `FG`), border
+panels, colored live gauges, and mouse-clickable tabs, toggle chips, buttons,
+rows and popup editors (wheel scrolls lists; keyboard `Tab`/arrows/`Enter`/
+`?`/`q` also work). It controls the same files and live channel as the GUI:
 
-- dashboard with live layer status/benchmark stats, VRR, overlay and config
+- **Dashboard**: active-game panel with state/FPS/VRR/gate/benchmark readouts,
+  clickable quick controls (overlay, pause, benchmark, attach/detach, reset,
+  multiplier, fill/target/cap), benchmark percentile bars, and config/library
   summary,
-- live controls for attach/detach, overlay/pause/benchmark toggles, multiplier,
-  fill target, start-below gate, max-presented cap, overlay layout/theme and
-  live resets,
-- full configuration editor grouped by frame generation, overlay, gate/pacing/
-  telemetry, video profile and hotkeys (validated through `openfg-cli validate`
-  before saving),
-- per-game profiles with create/template/validate/delete and
-  `.openfg-profile.json` export/import,
-- saved games/Steam read-only scan, user theme validation, and local
-  diagnostics support bundle creation.
+- **Live**: clickable runtime rows and live overlay layout, apply/reset layout,
+- **Config**: sectioned editor (frame generation, overlay, gate/pacing/
+  telemetry, video, hotkeys) with popup inputs/choice/multi-select editors,
+  validation through `openfg-cli validate`, Save/Validate/Reload,
+- **Overlay**: live layout plus saved overlay and clickable theme swatches with
+  **Use theme** / **Validate**,
+- **Profiles**: create/edit (opens profile in Config), templates, validate,
+  export/import (`.openfg-profile.json` or raw TOML), delete,
+- **Games**: saved-game list, add form, remove, per-game profile setup, and
+  read-only Steam scan checklist with anti-cheat confirmation,
+- **Themes**: color-swatch theme list and live preview panel with sample
+  overlay/graph colors and validation,
+- **Bundle**: clickable support-bundle options plus preview/create local ZIP.
 
 The control panel footer has **Switch to CLI**: it opens the terminal UI in
 Konsole/Alacritty/Kitty/Foot/GNOME Terminal/Xterm (or `$OPENFG_TERMINAL`) and
 hides the control panel. Pick **Switch to OpenFG Control (GUI)** in the CLI
-menu to show the existing control panel again. `openfg-cli ui --plain` and
-`--no-clear` are available for simpler terminals or scripting.
+menu (or the header `⇄ GUI` button / `g` key) to show the existing control panel
+again. `openfg-cli ui --plain` gives the simpler line-oriented menu for piped
+use or terminals without mouse/full-screen support; `--no-clear` is available
+for the line menu.
 
 ### Games, click-to-attach and profiles
 

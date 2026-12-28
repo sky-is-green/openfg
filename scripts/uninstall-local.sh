@@ -73,7 +73,8 @@ remove_tree "$prefix/share/doc/openfg"
 remove_tree "$prefix/share/licenses/openfg"
 
 for name in openfg-gui.py openfg-tray.py openfg-osd.py \
-            openfg-cli-ui.py openfg_shared.py openfg_config.py \
+            openfg-cli-ui.py openfg_cli_plain.py openfg_tui.py \
+            openfg_cli_common.py openfg_shared.py openfg_config.py \
             openfg_games.py openfg_profiles.py openfg_diagnostics.py \
             openfg_steam.py openfg.svg chevron-down.svg chevron-up.svg \
             check.svg; do

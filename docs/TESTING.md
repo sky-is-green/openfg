@@ -283,18 +283,28 @@ between them:
     an unknown key or bad color is previewed with defaults rather than custom
     colors.
 21. **CLI UI and GUI switch** — run `openfg-cli ui` (or `openfg-cli-ui`) in a
-    terminal and verify the dashboard/menu renders cleanly (colors/clear when
-    interactive, plain output when piped). Exercise live controls against a
-    running game (toggles, multiplier, fill/cap, overlay layout apply/reset),
-    edit and save a config value through the grouped editor (invalid values
-    are rejected before saving), create a profile from the current config and
-    apply a template, check the profile validate/export/import flow, add a
-    game/run the read-only Steam scan, validate a theme, and create a local
-    support bundle (verify the preview list/options and ZIP). In the control
-    panel press **Switch to CLI** at the bottom: a terminal should open on the
-    CLI UI and the control panel should hide; choose **Switch to OpenFG Control
-    (GUI)** in the CLI menu and confirm the existing control panel reappears
-    (no duplicate GUI process). Confirm `OPENFG_TERMINAL` overrides the terminal
+    terminal. Verify the full-screen UI uses the alternate screen, shows the
+    `OpenFG` wordmark with inverted `FG`, border panels, colored live gauges
+    and the bottom key-hint/status bars; resize the terminal (including 80×24)
+    and confirm tabs/panels still fit and the layout redraws. Click every tab
+    and confirm it switches; click Dashboard quick-control chips (Overlay,
+    Pause, Bench, Attach/Detach, Reset, multiplier, Fill/Target/Cap) and
+    verify `control` updates without restarting a game. Click live-control rows
+    to open choice/input popups (type to replace selected text, `Esc` cancels,
+    `Enter` submits, popup buttons are clickable), toggle overlay items in the
+    multi-select popup, and verify live overlay layout apply/reset. Edit and
+    save config values through the sectioned Config editor (invalid values are
+    rejected before saving), create a profile from the current config and
+    apply a template, check profile edit/validate/export/import/delete, add a
+    game, run the read-only Steam scan, select a theme swatch, click **Use
+    theme** and confirm `conf.toml` updates, and preview/create a support
+    bundle (verify ZIP contents). Press `?` for help, `g`/the header `⇄ GUI`
+    button to switch to the GUI, and confirm `q`/Ctrl+C restores the terminal.
+    Check piped input or `--plain` uses the line menu. In the control panel
+    press **Switch to CLI** at the bottom: a terminal should open on the CLI UI
+    and the control panel should hide; choose **Switch to OpenFG Control (GUI)**
+    in the CLI menu and confirm the existing control panel reappears (no
+    duplicate GUI process). Confirm `OPENFG_TERMINAL` overrides the terminal
     command and a missing terminal shows a clear status error without hiding
     the panel.
 
