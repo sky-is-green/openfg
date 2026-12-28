@@ -124,6 +124,16 @@ games, detected video players and per-game profiles start automatically when
 enabled, while live window attach works even when it is off. Per-game profiles
 created from a saved game do not modify the base config.
 
+The per-game profile editor includes a **Template** selector (Efficiency 2×,
+Quality 4×, Performance 2×, Refresh fill 4×, Video 4×) and the full overlay
+layout/theme fields, so each game can have its own overlay items, single-line
+mode and user theme. Profiles can be exported as a small
+`.openfg-profile.json` file from the profile editor, the saved-game context
+menu or the **Profiles** dialog; **Profiles → Import…** imports a shared
+profile (or a raw profile `.toml`), validates it, adds the game to the saved
+list and asks before replacing an existing profile. Exported files contain
+only the profile settings, not captures or logs.
+
 The old manual application filter (`[processes] include/exclude`) was removed;
 legacy config files containing it still load, the keys are ignored, and the
 next control-panel save drops the section. A launch option that explicitly

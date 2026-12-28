@@ -186,7 +186,17 @@ between them:
     turn it off. Reload/reopen the panel and confirm the saved gate state
     persists. Save once with a legacy `[processes]` section in the config and
     confirm the section is dropped; confirm custom `[overlay]` settings are
-    written by the GUI and preserved when editing/creating profiles.
+    written by the GUI and preserved when editing/creating profiles. In the
+    profile editor try each **Template** (Efficiency 2×, Quality 4×,
+    Performance 2×, Refresh fill 4×, Video 4×) and verify it updates the
+    frame-generation fields while leaving overlay layout/theme values alone;
+    edit the profile's overlay position/items/theme/single-line fields and
+    confirm they are saved to that profile only. Export a profile from the
+    editor/context menu (**.openfg-profile.json**), inspect that it contains
+    only settings metadata, delete the profile, then use **Profiles → Import…**
+    to import it (and also try a raw profile `.toml`), confirm validation and
+    the overwrite prompt, that the game returns to the saved list and the
+    imported settings apply on the next launch.
 15. **Benchmark mode** — with the test game running, toggle the OSD
     **Benchmark** checkbox or run `openfg-cli control benchmark on` (also
     test the control panel's **Start live benchmark** button and

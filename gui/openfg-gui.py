@@ -23,6 +23,7 @@ from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 
 import openfg_games
+import openfg_profiles
 from openfg_shared import (
     gui_socket_path,
     list_overlay_themes,
@@ -365,8 +366,8 @@ def gpu_label(gpu: dict) -> str:
     return f'[{gpu["vendor"]}] {gpu["name"]}  ·  {pci}  ({role})'
 
 
-def load_config(path: Path | None = None) -> dict:
-    config = {
+def default_config() -> dict:
+    return {
         "enabled": False,
         "gpu": "auto",
         "cross_gpu": False,
@@ -401,6 +402,10 @@ def load_config(path: Path | None = None) -> dict:
         "hotkey_pause_generation": "Meta+Shift+G",
         "hotkey_toggle_osd": "Meta+Shift+F",
     }
+
+
+def load_config(path: Path | None = None) -> dict:
+    config = default_config()
     path = Path(path) if path is not None else config_path()
     if not path.is_file():
         return config
@@ -659,6 +664,119 @@ class FillTargetRow(QtWidgets.QWidget):
             self.changed.emit()
 
 
+class ProfileOverlayFields(QtWidgets.QWidget):
+    """Compact overlay layout/theme editor embedded in the profile dialog."""
+
+    def __init__(self, config: dict, parent=None):
+        super().__init__(parent)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        form = QtWidgets.QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        form.setVerticalSpacing(6)
+
+        self.position = QtWidgets.QComboBox()
+        for value, label in OVERLAY_POSITIONS:
+            self.position.addItem(label, value)
+        form.addRow("Position:", self.position)
+
+        self.size = QtWidgets.QComboBox()
+        self.size.addItem("Auto (frame height)", 0)
+        for value in (1, 2, 3, 4):
+            self.size.addItem(f"{value}x", value)
+        form.addRow("Size:", self.size)
+
+        self.margin = QtWidgets.QSpinBox()
+        self.margin.setRange(0, 512)
+        self.margin.setSpecialValueText("Auto")
+        self.margin.setSuffix(" px")
+        form.addRow("Margin:", self.margin)
+
+        self.opacity = QtWidgets.QSpinBox()
+        self.opacity.setRange(0, 100)
+        self.opacity.setSingleStep(5)
+        self.opacity.setSuffix(" %")
+        form.addRow("Opacity:", self.opacity)
+
+        self.font = QtWidgets.QComboBox()
+        self.font.addItem("Pixel 5x7", "pixel")
+        self.font.addItem("Compact 3x5 (uppercase)", "compact")
+        form.addRow("Font:", self.font)
+
+        self.detail = QtWidgets.QComboBox()
+        self.detail.addItem("Compact", "compact")
+        self.detail.addItem("Normal", "normal")
+        self.detail.addItem("Detailed", "detailed")
+        form.addRow("Detail:", self.detail)
+
+        self.theme = QtWidgets.QComboBox()
+        self.theme.addItem("Default (neutral)", "default")
+        seen = {"default"}
+        for theme_id, label in list_overlay_themes():
+            self.theme.addItem(
+                label if label == theme_id else f"{label} ({theme_id})",
+                theme_id)
+            seen.add(theme_id)
+        form.addRow("Theme:", self.theme)
+
+        self.single_line = QtWidgets.QCheckBox("Single-line compact bar")
+        form.addRow("", self.single_line)
+        layout.addLayout(form)
+
+        layout.addWidget(QtWidgets.QLabel("Items:"))
+        items_grid = QtWidgets.QGridLayout()
+        items_grid.setHorizontalSpacing(14)
+        items_grid.setVerticalSpacing(4)
+        self.item_checks = {}
+        for index, (item_id, label, tooltip) in enumerate(OVERLAY_ITEMS):
+            check = QtWidgets.QCheckBox(label)
+            check.setToolTip(tooltip)
+            items_grid.addWidget(check, index // 3, index % 3)
+            self.item_checks[item_id] = check
+        layout.addLayout(items_grid)
+        self.set_values(config)
+
+    def set_values(self, config: dict):
+        self.position.setCurrentIndex(max(0, self.position.findData(
+            config.get("overlay_position", "bottom-left"))))
+        self.size.setCurrentIndex(max(0, self.size.findData(
+            config.get("overlay_size", 0))))
+        self.margin.setValue(int(config.get("overlay_margin", 0) or 0))
+        self.opacity.setValue(int(config.get("overlay_opacity", 90)))
+        self.font.setCurrentIndex(max(0, self.font.findData(
+            config.get("overlay_font", "pixel"))))
+        self.detail.setCurrentIndex(max(0, self.detail.findData(
+            config.get("overlay_detail", "normal"))))
+        theme_id = str(config.get("overlay_theme", "default") or "default")
+        if self.theme.findData(theme_id) < 0:
+            self.theme.addItem(f"{theme_id} (not found)", theme_id)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(theme_id)))
+        self.single_line.setChecked(
+            bool(config.get("overlay_single_line", False)))
+        selected = set(config.get("overlay_items", ["fps", "mode", "state"]))
+        for item_id, check in self.item_checks.items():
+            check.setChecked(item_id in selected)
+
+    def values(self) -> dict:
+        items = [
+            item_id for item_id, _label, _tip in OVERLAY_ITEMS
+            if self.item_checks[item_id].isChecked()
+        ]
+        return {
+            "overlay_position": self.position.currentData(),
+            "overlay_margin": int(self.margin.value()),
+            "overlay_opacity": int(self.opacity.value()),
+            "overlay_size": int(self.size.currentData()),
+            "overlay_font": self.font.currentData(),
+            "overlay_detail": self.detail.currentData(),
+            "overlay_theme": self.theme.currentData() or "default",
+            "overlay_single_line": self.single_line.isChecked(),
+            "overlay_items": items,
+        }
+
+
 class ProfileDialog(QtWidgets.QDialog):
     """Per-game profile editor opened from the stored games list."""
 
@@ -674,20 +792,23 @@ class ProfileDialog(QtWidgets.QDialog):
         else:
             config = dict(base_config)
         self.base_config = dict(base_config)
-        self.overlay_values = {
-            key: config.get(key, base_config.get(key))
-            for key in (
-                "overlay_position", "overlay_margin", "overlay_opacity",
-                "overlay_size", "overlay_font", "overlay_detail",
-                "overlay_theme", "overlay_single_line", "overlay_items")
-        }
         self.deleted = False
 
         self.setWindowTitle(f"Profile — {self.process}")
-        self.resize(560, 840)
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
+        self.resize(620, 900)
+        outer_layout = QtWidgets.QVBoxLayout(self)
+        outer_layout.setContentsMargins(12, 10, 12, 12)
+        outer_layout.setSpacing(8)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        content = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(content)
+        layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(10)
+        scroll.setWidget(content)
+        outer_layout.addWidget(scroll, 1)
         title = QtWidgets.QLabel(self.process)
         title.setStyleSheet("font-size:16px; font-weight:700; color:#f2f4f7;")
         layout.addWidget(title)
@@ -700,6 +821,22 @@ class ProfileDialog(QtWidgets.QDialog):
             "profiles start automatically when the game launches; saving "
             "changes applies on the next game start. Use video mode for a "
             "Vulkan video player."))
+
+        template_row = QtWidgets.QHBoxLayout()
+        template_row.addWidget(QtWidgets.QLabel("Template:"))
+        self.template = QtWidgets.QComboBox()
+        self.template.addItem("Custom / current settings", "")
+        for item in openfg_profiles.PROFILE_TEMPLATES:
+            self.template.addItem(item["label"], item["id"])
+            index = self.template.count() - 1
+            self.template.setItemData(
+                index, item["description"], QtCore.Qt.ToolTipRole)
+        self.template.setToolTip(
+            "Apply a starting template. It only adjusts frame-generation "
+            "settings and leaves the overlay layout/theme fields below alone.")
+        self.template.currentIndexChanged.connect(self._template_changed)
+        template_row.addWidget(self.template, 1)
+        layout.addLayout(template_row)
 
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
@@ -864,6 +1001,15 @@ class ProfileDialog(QtWidgets.QDialog):
         self.video_panel.setVisible(video_on)
         self.video_mode.toggled.connect(self.video_panel.setVisible)
 
+        overlay_group = QtWidgets.QGroupBox("Overlay layout and theme")
+        overlay_group_layout = QtWidgets.QVBoxLayout(overlay_group)
+        overlay_group_layout.addWidget(hint(
+            "Per-game overlay layout, items and user-made theme. Theme files "
+            "live in ~/.config/openfg/themes (see docs/THEMING.md)."))
+        self.overlay_fields = ProfileOverlayFields(config)
+        overlay_group_layout.addWidget(self.overlay_fields)
+        layout.addWidget(overlay_group)
+
         self.debug = QtWidgets.QCheckBox("Debug logging")
         self.debug.setChecked(bool(config.get("debug", False)))
         layout.addWidget(self.debug)
@@ -875,6 +1021,12 @@ class ProfileDialog(QtWidgets.QDialog):
             delete.setToolTip("Remove this game's profile file")
             delete.clicked.connect(self._delete)
             buttons.addWidget(delete)
+        export = QtWidgets.QPushButton("Export…")
+        export.setToolTip(
+            "Export this profile as a small shareable .openfg-profile.json "
+            "file. The exported file contains the profile settings only.")
+        export.clicked.connect(self._export)
+        buttons.addWidget(export)
         buttons.addStretch(1)
         cancel = QtWidgets.QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
@@ -883,7 +1035,7 @@ class ProfileDialog(QtWidgets.QDialog):
         save.clicked.connect(self._save)
         buttons.addWidget(cancel)
         buttons.addWidget(save)
-        layout.addLayout(buttons)
+        outer_layout.addLayout(buttons)
 
     def _gate_toggled(self, checked):
         if self._loading_gate:
@@ -911,7 +1063,7 @@ class ProfileDialog(QtWidgets.QDialog):
 
     def _collect(self) -> dict:
         config = dict(self.base_config)
-        config.update(self.overlay_values)
+        config.update(self.overlay_fields.values())
         config["enabled"] = self.auto_enabled.isChecked()
         config["multiplier"] = int(self.multiplier.currentData())
         config["fill_fps"] = int(self.fill_fps.value())
@@ -937,28 +1089,121 @@ class ProfileDialog(QtWidgets.QDialog):
         config["debug"] = self.debug.isChecked()
         return config
 
-    def _save(self):
+    def _template_changed(self, index):
+        template_id = self.template.currentData()
+        if not template_id:
+            return
+        template = openfg_profiles.get_template(template_id)
+        if not template:
+            return
         config = self._collect()
+        config.update(template["overrides"])
+        if template_id == "video_4x":
+            self.video_mode.setChecked(True)
+            self.video_panel.setVisible(True)
+        else:
+            self.video_mode.setChecked(False)
+            self.video_panel.setVisible(False)
+        self.auto_enabled.setChecked(bool(config.get("enabled", True)))
+        _set_combo_data(self.multiplier, config.get("multiplier", 2))
+        self.fill_fps.setValue(int(config.get("fill_fps", 0)))
+        _set_combo_data(self.generator, config.get("generator", "ffx"))
+        self.performance.setChecked(
+            bool(config.get("performance_mode", False)))
+        _set_combo_data(self.extra_images,
+                        config.get("extra_swapchain_images", "auto"))
+        if "video_multiplier" in template["overrides"]:
+            _set_combo_data(self.video_multiplier,
+                            config.get("video_multiplier", 4))
+            self.video_target_fps.setValue(
+                int(config.get("video_target_fps", 0)))
+            self.video_performance.setChecked(
+                bool(config.get("video_performance_mode", False)))
+            self.video_safe.setChecked(bool(config.get("video_safe", True)))
+        _set_combo_data(self.pacing, config.get("pacing", "adaptive"))
+        target = int(config.get("target_fps", 0))
+        cap = int(config.get("max_presented_fps", 0))
+        self._loading_gate = True
+        self.gate_enabled.setChecked(target != 0 or cap != 0)
+        self._loading_gate = False
+        self.target_fps.setValue(target)
+        if cap == -1:
+            self.max_presented.setCurrentIndex(
+                max(0, self.max_presented.findData(-1)))
+        elif cap >= 20:
+            self.max_presented.setCurrentIndex(
+                max(0, self.max_presented.findData(1)))
+            self.max_presented_spin.setValue(cap)
+        else:
+            self.max_presented.setCurrentIndex(
+                max(0, self.max_presented.findData(0)))
+        self.max_presented_spin.setVisible(
+            self.max_presented.currentData() == 1)
+        self.gate_panel.setVisible(target != 0 or cap != 0)
+        self._gate_restore = (
+            target, self.max_presented.currentData(),
+            self.max_presented_spin.value()) if (target != 0 or cap != 0) else None
+
+    def _validate_config(self, config: dict) -> bool:
+        if not config.get("overlay_items"):
+            QtWidgets.QMessageBox.warning(
+                self, "Profile", "Select at least one overlay item.")
+            return False
         if config["target_fps"] != 0 and config["target_fps"] < 20:
             QtWidgets.QMessageBox.warning(
                 self, "Profile", "Start below must be 0 (auto) or at least 20 fps.")
-            return
+            return False
         if config["video_target_fps"] != 0 and config["video_target_fps"] < 20:
             QtWidgets.QMessageBox.warning(
                 self, "Profile", "Video target FPS must be 0 or at least 20 fps.")
-            return
+            return False
         try:
-            directory = self.profile_path.parent
             with tempfile.TemporaryDirectory(prefix="openfg-profile-") as temp:
                 probe = Path(temp) / "profile.toml"
                 save_config_to(probe, config)
                 ok, message = run_cli_validate(probe)
             if not ok:
                 QtWidgets.QMessageBox.warning(self, "Profile", message)
-                return
+                return False
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            QtWidgets.QMessageBox.warning(
+                self, "Profile", f"Cannot validate profile: {error}")
+            return False
+        return True
+
+    def _export(self):
+        config = self._collect()
+        if not self._validate_config(config):
+            return
+        suggested = str(Path.home() /
+                         openfg_profiles.profile_export_name(self.process))
+        path_text, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, "Export profile", suggested,
+            "OpenFG profile (*.json);;All files (*)")
+        if not path_text:
+            return
+        path = Path(path_text)
+        if path.suffix.lower() != ".json":
+            path = Path(str(path) + ".json")
+        try:
+            openfg_profiles.write_profile_export(
+                path, self.process, self.game.get("title", ""), config)
+        except (OSError, ValueError) as error:
+            QtWidgets.QMessageBox.warning(
+                self, "Export profile", f"Cannot export profile: {error}")
+            return
+        QtWidgets.QMessageBox.information(
+            self, "Export profile", f"Exported profile to {short_path(path)}.")
+
+    def _save(self):
+        config = self._collect()
+        if not self._validate_config(config):
+            return
+        try:
+            directory = self.profile_path.parent
             directory.mkdir(parents=True, exist_ok=True)
             save_config_to(self.profile_path, config)
-        except OSError as error:
+        except (OSError, TypeError, ValueError) as error:
             QtWidgets.QMessageBox.warning(
                 self, "Profile", f"Cannot write {self.profile_path}: {error}")
             return
@@ -1905,6 +2150,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not profile and not openfg_games.is_video_process(game["process"]):
             video_edit = menu.addAction("Set up video profile…")
         attach = menu.addAction("Attach running game")
+        export = menu.addAction("Export profile…") if profile else None
         menu.addSeparator()
         remove = menu.addAction("Remove from list")
         delete = menu.addAction("Delete profile") if profile else None
@@ -1913,6 +2159,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.open_profile_editor(game)
         elif video_edit is not None and chosen == video_edit:
             self.open_profile_editor(game, video_hint=True)
+        elif export is not None and chosen == export:
+            self.export_profile_dialog(
+                game["process"], game.get("title", ""))
         elif chosen == attach:
             self.attach_stored_game(game)
         elif chosen == remove:
@@ -1946,6 +2195,108 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_status(
                 f"Saved profile for {game['process']}; it applies at the "
                 "next game launch.")
+
+    def _validate_profile_config(self, config: dict) -> tuple[bool, str]:
+        if not config.get("overlay_items"):
+            return False, "Select at least one overlay item."
+        if int(config.get("target_fps", 0)) != 0 and \
+                int(config.get("target_fps", 0)) < 20:
+            return False, "Start below must be 0 (auto) or at least 20 fps."
+        if int(config.get("video_target_fps", 0)) != 0 and \
+                int(config.get("video_target_fps", 0)) < 20:
+            return False, "Video target FPS must be 0 or at least 20 fps."
+        try:
+            with tempfile.TemporaryDirectory(prefix="openfg-profile-") as temp:
+                probe = Path(temp) / "profile.toml"
+                save_config_to(probe, config)
+                ok, message = run_cli_validate(probe)
+            return ok, message
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            return False, f"Cannot validate profile: {error}"
+
+    def export_profile_dialog(self, process: str, title: str = "",
+                              config: dict | None = None,
+                              parent=None) -> bool:
+        owner = parent or self
+        if config is None:
+            path = openfg_games.profile_path_for(process)
+            if not path.is_file():
+                self._set_status(f"No profile for {process} to export.", True)
+                return False
+            config = load_config(path)
+        ok, message = self._validate_profile_config(config)
+        if not ok:
+            self._set_status(message, True)
+            return False
+        suggested = str(Path.home() /
+                         openfg_profiles.profile_export_name(process))
+        path_text, _ = QtWidgets.QFileDialog.getSaveFileName(
+            owner, "Export profile", suggested,
+            "OpenFG profile (*.json);;All files (*)")
+        if not path_text:
+            return False
+        target = Path(path_text)
+        if target.suffix.lower() != ".json":
+            target = Path(str(target) + ".json")
+        try:
+            openfg_profiles.write_profile_export(
+                target, process, title, config)
+        except (OSError, ValueError) as error:
+            self._set_status(f"Cannot export profile: {error}", True)
+            return False
+        self._set_status(f"Exported profile to {short_path(target)}.")
+        return True
+
+    def import_profile_file(self, path: Path, parent=None) -> bool:
+        owner = parent or self
+        path = Path(path)
+        try:
+            if path.suffix.lower() == ".toml":
+                import tomllib
+                try:
+                    tomllib.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"invalid TOML: {error}") from error
+                ok, message = run_cli_validate(path)
+                if not ok:
+                    raise ValueError(message)
+                process = path.stem.strip()
+                if not process or "/" in process or "\\" in process:
+                    raise ValueError("invalid profile process name")
+                title = ""
+                config = load_config(path)
+            else:
+                process, title, imported = openfg_profiles.read_profile_export(
+                    path)
+                config = default_config()
+                config.update(imported)
+        except (OSError, ValueError, TypeError) as error:
+            self._set_status(f"Cannot import profile: {error}", True)
+            return False
+        ok, message = self._validate_profile_config(config)
+        if not ok:
+            self._set_status(message, True)
+            return False
+        target = openfg_games.profile_path_for(process)
+        if target.exists():
+            answer = QtWidgets.QMessageBox.question(
+                owner, "Import profile",
+                f"A profile for {process} already exists. Replace it?",
+                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
+            if answer != QtWidgets.QMessageBox.Yes:
+                return False
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            save_config_to(target, config)
+        except (OSError, TypeError, ValueError, KeyError) as error:
+            self._set_status(f"Cannot write profile {target}: {error}", True)
+            return False
+        openfg_games.remember_game(process, title)
+        self.refresh_games_list()
+        self._set_status(
+            f"Imported profile for {process} from {short_path(path)}; it "
+            "applies at the next game launch.")
+        return True
 
     def attach_stored_game(self, game: dict) -> None:
         if self._pick_proc is not None or self._attach_pending:
@@ -2995,15 +3346,55 @@ If display detection fails, add OPENFG_REFRESH=165.
             refresh()
             name.clear()
 
+        def export_selected():
+            item = listing.currentItem()
+            if item is None:
+                QtWidgets.QMessageBox.information(
+                    dialog, "Export profile",
+                    "Select a profile in the list first.")
+                return
+            process = item.text()
+            games = openfg_games.load_games()
+            title = next((game.get("title", "") for game in games
+                          if game["process"].lower() == process.lower()), "")
+            self.export_profile_dialog(process, title, parent=dialog)
+
+        def import_profile():
+            path_text, _ = QtWidgets.QFileDialog.getOpenFileName(
+                dialog, "Import profile", str(Path.home()),
+                "OpenFG profile (*.json *.toml);;All files (*)")
+            if not path_text:
+                return
+            if self.import_profile_file(Path(path_text), parent=dialog):
+                refresh()
+                name.clear()
+                QtWidgets.QMessageBox.information(
+                    dialog, "Import profile",
+                    "Profile imported; it applies to that game at the next "
+                    "launch and was added to the saved games list.")
+
         actions = QtWidgets.QHBoxLayout()
         save = QtWidgets.QPushButton("Save current settings")
+        save.setToolTip(
+            "Save the control panel's current settings as a new per-game "
+            "profile.")
         save.clicked.connect(save_profile)
+        import_button = QtWidgets.QPushButton("Import…")
+        import_button.setToolTip(
+            "Import a shared .openfg-profile.json file (or a profile .toml).")
+        import_button.clicked.connect(import_profile)
+        export_button = QtWidgets.QPushButton("Export selected…")
+        export_button.setToolTip(
+            "Export the selected profile as a shareable file.")
+        export_button.clicked.connect(export_selected)
         folder = QtWidgets.QPushButton("Open folder")
         folder.clicked.connect(lambda: QtGui.QDesktopServices.openUrl(
             QtCore.QUrl.fromLocalFile(str(directory))))
         close = QtWidgets.QPushButton("Close")
         close.clicked.connect(dialog.accept)
         actions.addWidget(save)
+        actions.addWidget(import_button)
+        actions.addWidget(export_button)
         actions.addWidget(folder)
         actions.addStretch(1)
         actions.addWidget(close)
