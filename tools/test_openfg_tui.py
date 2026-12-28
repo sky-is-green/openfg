@@ -217,6 +217,9 @@ class TuiTest(unittest.TestCase):
             time.sleep(0.2)
             term.read(0.4)
             self.assertIn("overlay = false", self.control_text())
+            self.assertIn("Overlay OFF", term.clean())
+            self.assertIn("overlay = false",
+                          (self.root / "config/openfg/conf.toml").read_text())
 
             # Click the Config tab, then the multiplier field row.
             term.buffer.clear()
@@ -368,6 +371,46 @@ class TuiTest(unittest.TestCase):
             term.read(0.4)
             saved = (self.root / "config/openfg/conf.toml").read_text()
             self.assertIn('theme = "mine"', saved)
+        finally:
+            code = term.close()
+        self.assertEqual(code, 0)
+
+    def test_stale_status_controls_reflect_saved_changes(self):
+        # A closed game leaves a stale status.json behind; the quick controls
+        # must not keep displaying its old overlay/multiplier values.
+        status_path = self.root / "state/openfg/status.json"
+        status_path.write_text(json.dumps({
+            "pid": 9999, "process": "OldGame.exe", "state": "generating",
+            "updated": 1, "multiplier": 2, "overlay": True,
+            "app_fps": 60.0, "presented_fps": 120.0, "overhead_ms": 1.0,
+            "paused": False, "benchmark": False, "fill_fps": 0,
+            "target_fps": 0, "max_presented_fps": 0, "generator": "ffx",
+            "performance_mode": False,
+        }), encoding="utf-8")
+        conf = self.root / "config/openfg/conf.toml"
+        term = TuiPty(self.env, cols=100, rows=30)
+        try:
+            term.read(0.8)
+            self.assertIn("stale status", term.clean())
+            self.assertIn("Overlay ON", term.clean())
+            term.buffer.clear()
+            term.click(56, 5)  # quick-control Overlay toggle
+            term.read(0.5)
+            text = term.clean()
+            self.assertIn("Overlay OFF", text)
+            self.assertNotIn("Overlay ON", text)
+            self.assertIn("overlay = false", conf.read_text())
+            self.assertFalse(
+                (self.root / "state/openfg/control").exists())
+            term.buffer.clear()
+            term.click(59, 9)  # quick-control 3x multiplier chip
+            term.read(0.5)
+            text = term.clean()
+            raw = bytes(term.buffer).decode("utf-8", "replace")
+            self.assertIn("3x ffx", text)
+            self.assertIn("48;2;255;255;255m 3x ", raw)
+            self.assertNotIn("48;2;255;255;255m 2x ", raw)
+            self.assertIn("multiplier = 3", conf.read_text())
         finally:
             code = term.close()
         self.assertEqual(code, 0)

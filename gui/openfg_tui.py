@@ -182,6 +182,8 @@ def init_styles():
         bg_dim=sgr(fg=C_DIM, bg=C_BG),
         button=sgr(fg=C_TEXT, bg=C_PANEL_HI, bold=True),
         button_focus=sgr(fg=C_DARK, bg=C_WHITE, bold=True, underline=True),
+        button_focus_dim=sgr(fg=C_WHITE, bg=C_SELECT, bold=True,
+                             underline=True),
         button_on=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         button_warn=sgr(fg=C_DARK, bg=C_WHITE, bold=True, underline=True),
         button_orange=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
@@ -879,22 +881,28 @@ class TuiApp:
         text = text[:max(3, text_width(text))]
         idx = canvas.add_focus(action)
         focused = idx == self.focus
+        is_active = False
         if kind == "green":
             style = ST.button_on
+            is_active = True
         elif kind == "yellow":
             style = ST.button_warn
+            is_active = True
         elif kind == "orange":
             style = ST.button_orange
+            is_active = True
         elif kind == "blue":
             style = ST.button_blue
+            is_active = True
         elif active:
             style = ST.button_on
+            is_active = True
         elif not active and kind == "off":
             style = ST.button_off
         else:
             style = ST.button
         if focused:
-            style = ST.button_focus
+            style = ST.button_focus if is_active else ST.button_focus_dim
         canvas.put(x, y, pad(text, text_width(text)), style)
         canvas.add_click(x, y, text_width(text), 1, action, idx)
         return text_width(text), idx
@@ -911,7 +919,7 @@ class TuiApp:
         else:
             style = ST.button_off
         if focused:
-            style = ST.button_focus
+            style = ST.button_focus if on else ST.button_focus_dim
         canvas.put(x, y, text, style)
         canvas.add_click(x, y, text_width(text), 1, action, idx)
         return text_width(text), idx
@@ -1422,7 +1430,7 @@ class TuiApp:
             action = lambda s=section: self.select_config_section(s)
             idx = canvas.add_focus(action)
             style = (ST.tab_active if section == self.config_section
-                     else ST.button_focus if idx == self.focus
+                     else ST.button_focus_dim if idx == self.focus
                      else ST.button)
             canvas.put(bx, row, text, style)
             canvas.add_click(bx, row, text_width(text), 1, action, idx)
@@ -1787,7 +1795,7 @@ class TuiApp:
     # ---- dashboard ----
 
     def dashboard_effective(self, key: str, status, config):
-        if status:
+        if status and not status_is_stale(status):
             pid = int(status.get("pid", 0) or 0)
             ctl = read_control()
             if int(ctl.get("pid", 0)) == pid and key in ctl:
@@ -2219,7 +2227,8 @@ class TuiApp:
                          else ST.button_off if not active
                          else ST.button)
                 if idx == self.focus:
-                    style = ST.button_focus
+                    style = (ST.button_focus if value == mult
+                             else ST.button_focus_dim)
                 text = f" {label} "
                 canvas.put(bx, row, text, style)
                 canvas.add_click(
@@ -2373,7 +2382,7 @@ class TuiApp:
     # ---- live tab ----
 
     def live_effective_layout(self, key: str, status, config):
-        if status:
+        if status and not status_is_stale(status):
             pid = int(status.get("pid", 0) or 0)
             ctl = read_control()
             if int(ctl.get("pid", 0)) == pid and key in ctl:

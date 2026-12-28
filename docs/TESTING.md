@@ -299,7 +299,10 @@ between them:
     `conf.toml` also saves the persistent settings. Then close the game (no
     active status) and verify Overlay/Bench/multiplier/Fill/Start-below/Cap and
     the Overlay layout/theme/items rows still edit and save `conf.toml` without
-    error, while Pause/Attach/Detach explain they are runtime-only. Confirm the
+    error, while Pause/Attach/Detach explain they are runtime-only. Repeat with
+    a stale `status.json` left by a closed game (old overlay/multiplier values)
+    and confirm every quick control immediately reflects the saved value and
+    the active white chip moves correctly (no stale ON/2x state). Confirm the
     same no-game persistence in `--plain` mode. Click live-control rows
     to open choice/input popups (type to replace selected text, `Esc` cancels,
     `Enter` submits, popup buttons are clickable), toggle overlay items in the
