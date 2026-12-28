@@ -457,9 +457,13 @@ openfg-scaler --source pipewire --capture window \
 
 Presets: `balanced` = 40% tiles, `quality` = 50%, `low-cost` = 25%;
 `--tile-budget`, `--gate-smoothing`, `--gate-hysteresis`, `--gate-min-score`
-and `--gate-scene-cut` override the defaults. Unsupported scale/format, gate
-or model errors, low confidence and no selected tiles fall back to EASU/RCAS.
-See [docs/GATE.md](docs/GATE.md) for the pass details and measurements.
+and `--gate-scene-cut` override the defaults. The optional `--frame-gate
+PATH.json` applies a frame-level abstention model over the tile-score
+statistics; below its threshold (from the JSON, or `--frame-gate-threshold F`)
+the whole frame stays on EASU. Unsupported scale/format, gate or model errors,
+frame-gate abstention, low confidence and no selected tiles fall back to
+EASU/RCAS. See [docs/GATE.md](docs/GATE.md) for the pass details and
+measurements.
 
 ## How it works
 
@@ -952,8 +956,9 @@ Flatpak packages are not published yet.
   EASU + selective-neural hybrid measured ~4.7 ms p50 total at a 40% tile
   budget on the test pattern. The proxy v1 weights are local-only, the model
   is 2x, and HUD SSIM is slightly below Lanczos. The public synthetic candidate
-  is for integration and pretraining evidence, not a real-game quality claim.
-  The ncnn `.param` path is validation-only.
+  is for integration and pretraining evidence, not a real-game quality claim;
+  its optional frame abstention gate is also synthetic-only and unvalidated on
+  real games. The ncnn `.param` path is validation-only.
 - Input-to-photon latency is not measured; only present latency and generator
   cost are.
 - Live runtime control is per active process via

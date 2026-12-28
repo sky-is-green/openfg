@@ -91,11 +91,23 @@ python3 tools/scaler-lab/export_gate_json.py \
   --checkpoint ../openfg-runs/spatial-2x-v2-synthetic/gate-synthetic.joblib \
   --out ../openfg-models/spatial-2x-v2-synthetic/gate-synthetic-q0.json
 
+# Optional expanded synthetic gate corpus (11 extra harmful/benign variants)
+# and a frame-level abstention gate. Combine the generated manifest with the
+# core dataset, then label with make_gate_dataset.py as above.
+python3 tools/scaler-lab/gen_synthetic.py \
+  --out ../openfg-datasets/synthetic-v2-gate-extra --frames 16 \
+  --high 1280x720 --gate-extra
+python3 tools/scaler-lab/train_frame_gate.py \
+  --tiles ../openfg-runs/spatial-2x-v2-synthetic/gate-tiles-v2.npz \
+  --gate-json ../openfg-models/spatial-2x-v2-synthetic/gate-synthetic-q0.json \
+  --out ../openfg-runs/spatial-2x-v2-synthetic/gate-frame-abstain.json
+
 # Held-out synthetic curves (full-frame and HUD/text crops).
 python3 tools/scaler-lab/eval_hybrid.py \
   --manifest ../openfg-datasets/synthetic-v2-720p/dataset.json \
   --checkpoint ../openfg-runs/spatial-2x-v2-synthetic/best.pt \
   --gate ../openfg-runs/spatial-2x-v2-synthetic/gate-synthetic.joblib \
+  --frame-gate-json ../openfg-runs/spatial-2x-v2-synthetic/gate-frame-abstain.json \
   --scaler-gpu build/scaler-gpu --split test --dists \
   --out ../openfg-runs/spatial-2x-v2-synthetic/synthetic-test.csv
 ```

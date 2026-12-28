@@ -19,6 +19,7 @@ Example:
 import argparse
 import csv
 import json
+import math
 from pathlib import Path
 
 import joblib
@@ -53,6 +54,34 @@ def load_gate(path, model_name):
     return payload, payload[model_name]
 
 
+FRAME_FEATURES = ("q0_mean", "q0_std", "q0_p10", "q0_p50", "q0_p90", "q0_max")
+
+
+def frame_gate_stats(scores):
+    scores = np.asarray(scores, dtype=np.float64)
+    ordered = np.sort(scores)
+    count = len(scores)
+    def pct(q):
+        if count == 0:
+            return 0.0
+        return float(ordered[min(count - 1, int(q * (count - 1)))])
+    return [float(scores.mean()), float(scores.std()), pct(0.10),
+            pct(0.50), pct(0.90), float(scores.max())]
+
+
+def frame_gate_probability(scores, frame_gate):
+    names = frame_gate["feature_names"]
+    if list(names) != list(FRAME_FEATURES):
+        raise SystemExit("unsupported frame gate feature order")
+    stats = frame_gate_stats(scores)
+    logit = frame_gate["intercept"]
+    for value, mean, scale, coef in zip(
+            stats, frame_gate["scaler_mean"],
+            frame_gate["scaler_scale"], frame_gate["coef"]):
+        logit += (value - mean) / scale * coef
+    return 1.0 / (1.0 + math.exp(-logit))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -61,6 +90,8 @@ def main():
                         help="Handcrafted-feature gate checkpoint")
     parser.add_argument("--cnn", type=Path,
                         help="Tiny CNN gate checkpoint; overrides --gate")
+    parser.add_argument("--frame-gate-json", type=Path,
+                        help="Optional frame abstention gate JSON")
     parser.add_argument("--scaler-gpu", type=Path)
     parser.add_argument("--split", default="test")
     parser.add_argument("--limit", type=int, default=0)
@@ -107,6 +138,10 @@ def main():
                          for name in gate_features]
     else:
         raise SystemExit("pass --gate or --cnn")
+    frame_gate = None
+    if args.frame_gate_json:
+        frame_gate = json.loads(args.frame_gate_json.read_text(
+            encoding="utf-8"))
     dists_model = None
     if args.dists:
         from piq import DISTS
@@ -114,6 +149,7 @@ def main():
 
     rows = []
     frames = 0
+    rejected_frames = 0
     for base, item in gate_common.iter_items(
             args.manifest, (args.split,), args.limit,
             args.limit_per_scene):
@@ -135,6 +171,12 @@ def main():
                 scores = gate_model.predict(features)
             else:
                 scores = gate_model.predict_proba(features)[:, 1]
+
+        reject_frame = False
+        if frame_gate is not None:
+            probability = frame_gate_probability(scores, frame_gate)
+            reject_frame = probability < float(frame_gate.get("threshold", 0.5))
+            rejected_frames += int(reject_frame)
 
         # Oracle needs true per-tile LPIPS.
         easu_patches, neural_patches, high_patches = [], [], []
@@ -159,13 +201,13 @@ def main():
                 methods[f"oracle@{budget:.2f}"] = easu
                 continue
             if budget >= 1.0:
-                methods[f"gate@{budget:.2f}"] = neural
+                methods[f"gate@{budget:.2f}"] = easu if reject_frame else neural
                 methods[f"oracle@{budget:.2f}"] = neural
                 continue
             count = max(1, int(round(len(rects) * budget)))
             gate_selected = np.argsort(-scores)[:count]
             oracle_selected = np.argsort(-oracle_delta)[:count]
-            methods[f"gate@{budget:.2f}"] = compose(
+            methods[f"gate@{budget:.2f}"] = easu if reject_frame else compose(
                 easu, neural, rects, gate_selected, args.feather)
             methods[f"oracle@{budget:.2f}"] = compose(
                 easu, neural, rects, oracle_selected, args.feather)
@@ -228,6 +270,9 @@ def main():
         writer = csv.DictWriter(handle, fieldnames=list(summary[0]))
         writer.writeheader()
         writer.writerows(summary)
+
+    if frame_gate is not None:
+        print(f"frame gate rejected {rejected_frames}/{frames} frame(s)")
 
     base = next(row for row in summary if row["method"] == "easu")
     full = next(row for row in summary if row["method"] == "neural")

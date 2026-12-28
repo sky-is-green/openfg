@@ -141,6 +141,123 @@ public:
         return true;
     }
 
+    bool parseFrameGate(FrameGateModel& model, std::string& error)
+    {
+        skipSpace();
+        if (!take('{')) {
+            error = "frame gate JSON must be an object";
+            return false;
+        }
+        bool haveNames = false;
+        bool haveMean = false;
+        bool haveScale = false;
+        bool haveCoef = false;
+        bool haveIntercept = false;
+        skipSpace();
+        if (take('}')) {
+            error = "empty frame gate JSON";
+            return false;
+        }
+        while (true) {
+            skipSpace();
+            std::string key;
+            if (!parseString(key)) {
+                error = "expected a frame gate JSON key";
+                return false;
+            }
+            skipSpace();
+            if (!take(':')) {
+                error = "expected ':' after frame gate key " + key;
+                return false;
+            }
+            skipSpace();
+            if (key == "name") {
+                if (!parseString(model.name)) {
+                    error = "invalid frame gate name";
+                    return false;
+                }
+            } else if (key == "feature_names") {
+                if (!parseStringArray(model.featureNames)) {
+                    error = "invalid frame gate feature_names";
+                    return false;
+                }
+                haveNames = true;
+            } else if (key == "scaler_mean") {
+                if (!parseFloatArray(model.mean)) {
+                    error = "invalid frame gate scaler_mean";
+                    return false;
+                }
+                haveMean = true;
+            } else if (key == "scaler_scale") {
+                if (!parseFloatArray(model.scale)) {
+                    error = "invalid frame gate scaler_scale";
+                    return false;
+                }
+                haveScale = true;
+            } else if (key == "coef") {
+                if (!parseFloatArray(model.coef)) {
+                    error = "invalid frame gate coef";
+                    return false;
+                }
+                haveCoef = true;
+            } else if (key == "intercept") {
+                if (!parseFloat(model.intercept)) {
+                    error = "invalid frame gate intercept";
+                    return false;
+                }
+                haveIntercept = true;
+            } else if (key == "threshold") {
+                if (!parseFloat(model.threshold)) {
+                    error = "invalid frame gate threshold";
+                    return false;
+                }
+            } else if (!skipValue()) {
+                error = "invalid frame gate value for " + key;
+                return false;
+            }
+            skipSpace();
+            if (take(',')) {
+                continue;
+            }
+            if (take('}')) {
+                break;
+            }
+            error = "expected ',' or '}' in frame gate JSON";
+            return false;
+        }
+        if (!haveNames || model.featureNames.empty() ||
+            !haveMean || !haveScale || !haveCoef || !haveIntercept) {
+            error = "frame gate needs feature_names, scaler_mean, "
+                "scaler_scale, coef and intercept";
+            return false;
+        }
+        const size_t count = model.featureNames.size();
+        if (model.mean.size() != count || model.scale.size() != count ||
+            model.coef.size() != count) {
+            error = "frame gate arrays must match feature_names";
+            return false;
+        }
+        if (!std::isfinite(model.intercept) ||
+            !std::isfinite(model.threshold)) {
+            error = "non-finite frame gate parameter";
+            return false;
+        }
+        if (model.threshold < 0.0F || model.threshold > 1.0F) {
+            error = "frame gate threshold must be 0..1";
+            return false;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (!(model.scale[i] > 0.0F) || !std::isfinite(model.scale[i]) ||
+                !std::isfinite(model.mean[i]) ||
+                !std::isfinite(model.coef[i])) {
+                error = "invalid frame gate scaling/coefficient";
+                return false;
+            }
+        }
+        model.valid = true;
+        return true;
+    }
+
 private:
     void skipSpace()
     {
@@ -254,6 +371,27 @@ private:
             if (!parseString(value))
                 return false;
             out.push_back(std::move(value));
+            skipSpace();
+            if (take(','))
+                continue;
+            return take(']');
+        }
+    }
+
+    bool parseFloatArray(std::vector<float>& out)
+    {
+        skipSpace();
+        if (!take('['))
+            return false;
+        out.clear();
+        skipSpace();
+        if (take(']'))
+            return true;
+        while (true) {
+            float value = 0.0F;
+            if (!parseFloat(value))
+                return false;
+            out.push_back(value);
             skipSpace();
             if (take(','))
                 continue;
@@ -378,6 +516,51 @@ GateModel loadGateModel(const std::string& path, std::string& error)
     const std::string text = buffer.str();
     JsonParser parser(text);
     if (!parser.parseGate(model, error)) {
+        model.valid = false;
+        return model;
+    }
+    return model;
+}
+
+float FrameGateModel::score(const std::vector<float>& values) const
+{
+    if (!valid || values.size() != coef.size())
+        return 0.0F;
+    double logit = static_cast<double>(intercept);
+    for (size_t i = 0; i < coef.size(); ++i) {
+        logit += ((static_cast<double>(values[i]) -
+            static_cast<double>(mean[i])) /
+            static_cast<double>(scale[i])) *
+            static_cast<double>(coef[i]);
+    }
+    if (logit >= 0.0) {
+        const double e = std::exp(-logit);
+        return static_cast<float>(1.0 / (1.0 + e));
+    }
+    const double e = std::exp(logit);
+    return static_cast<float>(e / (1.0 + e));
+}
+
+FrameGateModel loadFrameGateModel(
+    const std::string& path,
+    std::string& error
+)
+{
+    FrameGateModel model;
+    std::ifstream file(path);
+    if (!file) {
+        error = "cannot open frame gate model " + path;
+        return model;
+    }
+    std::ostringstream buffer;
+    buffer << file.rdbuf();
+    if (!file.good() && !file.eof()) {
+        error = "cannot read frame gate model " + path;
+        return model;
+    }
+    const std::string text = buffer.str();
+    JsonParser parser(text);
+    if (!parser.parseFrameGate(model, error)) {
         model.valid = false;
         return model;
     }

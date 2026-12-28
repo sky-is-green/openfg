@@ -465,6 +465,50 @@ private:
 
 } // namespace
 
+std::vector<float> frameGateStats(
+    const std::vector<float>& scores,
+    const std::vector<std::string>& names
+) {
+    const size_t count = scores.size();
+    double sum = 0.0;
+    double square = 0.0;
+    float maximum = 0.0F;
+    for (const float value : scores) {
+        sum += value;
+        square += static_cast<double>(value) * value;
+        maximum = std::max(maximum, value);
+    }
+    const double mean = count ? sum / static_cast<double>(count) : 0.0;
+    const double variance = count
+        ? std::max(0.0, square / static_cast<double>(count) - mean * mean)
+        : 0.0;
+    const float stddev = static_cast<float>(std::sqrt(variance));
+    std::vector<float> sorted = scores;
+    std::sort(sorted.begin(), sorted.end());
+    auto percentile = [&](double q) -> float {
+        if (sorted.empty())
+            return 0.0F;
+        const size_t index = std::min(sorted.size() - 1,
+            static_cast<size_t>(q * static_cast<double>(sorted.size() - 1)));
+        return sorted[index];
+    };
+    const float p10 = percentile(0.10);
+    const float p50 = percentile(0.50);
+    const float p90 = percentile(0.90);
+    std::vector<float> values;
+    values.reserve(names.size());
+    for (const auto& name : names) {
+        if (name == "q0_mean") values.push_back(static_cast<float>(mean));
+        else if (name == "q0_std") values.push_back(stddev);
+        else if (name == "q0_p10") values.push_back(p10);
+        else if (name == "q0_p50") values.push_back(p50);
+        else if (name == "q0_p90") values.push_back(p90);
+        else if (name == "q0_max") values.push_back(maximum);
+        else values.push_back(0.0F);
+    }
+    return values;
+}
+
 struct HybridUpscaler::Impl {
     Runtime& runtime;
     HybridOptions options;
@@ -477,6 +521,8 @@ struct HybridUpscaler::Impl {
 
     EasuUpscaler easu;
     GateModel gateModel;
+    FrameGateModel frameGate;
+    bool frameGateEnabled{};
     GateSelector selector;
     std::unique_ptr<GateFeaturePass> gatePass;
     std::unique_ptr<NeuralTileRenderer> neural;
@@ -504,6 +550,28 @@ struct HybridUpscaler::Impl {
         gateModel = loadGateModel(options.gatePath, error);
         if (!gateModel.valid)
             throw std::runtime_error(error);
+        if (!options.frameGatePath.empty()) {
+            frameGate = loadFrameGateModel(options.frameGatePath, error);
+            if (!frameGate.valid)
+                throw std::runtime_error(error);
+            const std::array<const char*, 6> supported = {
+                "q0_mean", "q0_std", "q0_p10", "q0_p50", "q0_p90", "q0_max"
+            };
+            for (const auto& name : frameGate.featureNames) {
+                if (std::find_if(supported.begin(), supported.end(),
+                        [&](const char* item) { return name == item; }) ==
+                    supported.end())
+                    throw std::runtime_error(
+                        "unsupported frame gate feature " + name);
+            }
+            if (options.frameGateThreshold &&
+                (!std::isfinite(*options.frameGateThreshold) ||
+                 *options.frameGateThreshold < 0.0F ||
+                 *options.frameGateThreshold > 1.0F))
+                throw std::runtime_error(
+                    "frame gate threshold must be 0..1");
+            frameGateEnabled = true;
+        }
         std::filesystem::path modelPath(options.modelPath);
         std::error_code ec;
         if (std::filesystem::is_directory(modelPath, ec))
@@ -612,6 +680,18 @@ struct HybridUpscaler::Impl {
             scores[i] = gateModel.score(&features[static_cast<size_t>(i) * 31]);
             if (!std::isfinite(scores[i])) {
                 fallbackReason = "non-finite gate score";
+                return true;
+            }
+        }
+        if (frameGateEnabled) {
+            const std::vector<float> stats =
+                frameGateStats(scores, frameGate.featureNames);
+            const float probability = frameGate.score(stats);
+            const float threshold = options.frameGateThreshold.value_or(
+                frameGate.threshold);
+            if (!std::isfinite(probability) || probability < threshold) {
+                fallbackReason = "frame gate abstained";
+                selector.reset();
                 return true;
             }
         }

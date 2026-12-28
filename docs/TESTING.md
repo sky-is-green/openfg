@@ -427,7 +427,8 @@ openfg-scaler --source pipewire --capture window \
   --input 1280x720 --crop 1280x720+0+28 \
   --output 2560x1440 --fullscreen \
   --filter hybrid --preset balanced \
-  --model /path/to/model.ofg --gate /path/to/gate-q0.json
+  --model /path/to/model.ofg --gate /path/to/gate-q0.json \
+  [--frame-gate /path/to/gate-frame-abstain.json]
 ```
 
 3. Check:
@@ -444,3 +445,7 @@ openfg-scaler --source pipewire --capture window \
    - If the gate selects harmful tiles on a game, lower `--gate-min-score`
      (raise the threshold) or report the scene so the gate training data can be
      extended; the fallback is always safe EASU.
+   - Try the optional `--frame-gate` too: rejected frames should show as
+     `fallback(s)` with no neural tiles, and the whole frame should match EASU.
+     The public frame gate is synthetic-trained, so treat rejection on real games
+     as a trade-off and compare with and without it.

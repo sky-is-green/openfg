@@ -27,6 +27,8 @@ Implemented in `openfg-scaler`:
   smoothing/hysteresis/scene-cut reset, 16-pixel low-res feather and EASU
   fallbacks (see [GATE.md](GATE.md)).
 - `--preset balanced|quality|low-cost` (40/50/25% tiles) and `--tile-budget`.
+- Optional `--frame-gate PATH.json` frame-abstention model over tile-score
+  statistics, with `--frame-gate-threshold F` override.
 - A reusable cached Vulkan tile-gate pass (`openfg-gate-test` for standalone
   parity/benchmarks, `GateFeaturePass` inside the scaler).
 - Portal restore-token persistence (`--forget-token` to clear it).
@@ -361,6 +363,9 @@ Controls:
 - `--tile-budget N`: explicit fraction 0..1, overrides the preset.
 - `--gate-smoothing N`, `--gate-hysteresis F`, `--gate-min-score F`,
   `--gate-scene-cut F`: causal selection and fallback tuning.
+- `--frame-gate PATH.json`, `--frame-gate-threshold F`: optional frame-level
+  abstention over `q0_mean/std/p10/p50/p90/max`; the JSON threshold is the
+  default, and the CLI flag overrides it.
 
 Each frame, `prepare()` records EASU+RCAS, runs the cached gate feature pass on
 the live low/EASU images, reads the 31 features per tile, scores them with the
@@ -371,9 +376,10 @@ halo), builds an inward 16-pixel feathered mask, and composites the neural
 tiles into an `RGBA32F` output. Unselected pixels copy EASU exactly.
 
 Fallbacks: unsupported output scale, unsupported frame format (SDR RGBA8/BGRA8
-only), gate/model errors, non-finite scores, no selected tiles or a neural
-record failure leave the EASU/RCAS baseline in place. The existing
-`passthrough`, `easu`, `easu+rcas`, `neural` and `ncnn` paths are unchanged.
+only), gate/model errors, non-finite scores, frame-gate abstention, no selected
+tiles or a neural record failure leave the EASU/RCAS baseline in place. The
+existing `passthrough`, `easu`, `easu+rcas`, `neural` and `ncnn` paths are
+unchanged.
 
 Measured on the RX 7900 XT with the deterministic 1280x720 -> 2560x1440 test
 pattern (60 headless frames, zero confidence floor so budgets are full):

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace openfg::scaler {
 
@@ -28,5 +29,28 @@ struct GateModel {
 /// Load the portable gate JSON. Returns an invalid model and sets `error` on
 /// any parse, schema, or feature-name problem.
 GateModel loadGateModel(const std::string& path, std::string& error);
+
+/// Optional frame-level abstention gate: a small logistic model over summary
+/// statistics of the per-tile gate scores. When its probability is below the
+/// threshold, the runtime keeps EASU/RCAS for the whole frame.
+struct FrameGateModel {
+    std::string name;
+    std::vector<std::string> featureNames;
+    std::vector<float> mean;
+    std::vector<float> scale;
+    std::vector<float> coef;
+    float intercept{};
+    float threshold{0.5F};
+    bool valid{};
+
+    float score(const std::vector<float>& values) const;
+};
+
+
+/// Load an optional frame-abstention gate JSON.
+FrameGateModel loadFrameGateModel(
+    const std::string& path,
+    std::string& error
+);
 
 } // namespace openfg::scaler

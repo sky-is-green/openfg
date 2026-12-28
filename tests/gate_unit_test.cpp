@@ -244,12 +244,60 @@ void testSelector()
     }
 }
 
+
+void testFrameModel()
+{
+    using namespace openfg::scaler;
+    const std::filesystem::path path = tempPath("frame-gate-unit.json");
+    const std::string text = R"({
+      "name": "unit-frame",
+      "feature_names": ["q0_mean", "q0_std", "q0_p10", "q0_p50", "q0_p90", "q0_max"],
+      "scaler_mean": [0.5, 0.1, 0.25, 0.5, 0.75, 0.9],
+      "scaler_scale": [0.25, 0.1, 0.25, 0.25, 0.25, 0.1],
+      "coef": [1.0, -0.5, 0.25, 0.0, -0.25, 0.5],
+      "intercept": 0.25,
+      "threshold": 0.6
+    })";
+    writeFile(path, text);
+    std::string error;
+    const FrameGateModel model = loadFrameGateModel(path.string(), error);
+    expect(model.valid, "frame gate JSON loads");
+    expect(model.featureNames.size() == 6, "frame gate has six features");
+    expect(std::fabs(model.threshold - 0.6F) < 1e-6F,
+        "frame gate threshold parsed");
+    const std::vector<float> values{0.6F, 0.12F, 0.3F, 0.55F, 0.8F, 0.95F};
+    double logit = 0.25;
+    const double mean[] = {0.5, 0.1, 0.25, 0.5, 0.75, 0.9};
+    const double scale[] = {0.25, 0.1, 0.25, 0.25, 0.25, 0.1};
+    const double coef[] = {1.0, -0.5, 0.25, 0.0, -0.25, 0.5};
+    for (size_t i = 0; i < 6; ++i)
+        logit += (values[i] - mean[i]) / scale[i] * coef[i];
+    const double expected = 1.0 / (1.0 + std::exp(-logit));
+    expect(std::fabs(model.score(values) - expected) < 2e-6,
+        "frame gate score matches double reference");
+    expect(!loadFrameGateModel(path.string(), error).valid == false,
+        "frame gate reloads");
+
+    // Mismatched array sizes are rejected.
+    writeFile(path, R"({"feature_names":["a","b"],"scaler_mean":[0,0],
+      "scaler_scale":[1,1],"coef":[1],"intercept":0})");
+    expect(!loadFrameGateModel(path.string(), error).valid,
+        "frame gate array mismatch is rejected");
+    // Out-of-range thresholds are rejected.
+    writeFile(path, R"({"feature_names":["q0_mean"],"scaler_mean":[0],
+      "scaler_scale":[1],"coef":[1],"intercept":0,"threshold":1.5})");
+    expect(!loadFrameGateModel(path.string(), error).valid,
+        "frame gate threshold out of range is rejected");
+    std::filesystem::remove(path);
+}
+
 } // namespace
 
 int main()
 {
     testModel();
     testSelector();
+    testFrameModel();
     if (failures != 0) {
         std::fprintf(stderr, "%d gate test(s) failed\n", failures);
         return 1;

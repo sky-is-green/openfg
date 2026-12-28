@@ -56,9 +56,36 @@ SPLITS = {
     "glyph_grid": "val",
     "ghost": "test",
     "blocks": "test",
+    # Gate-abstention training variants (optional via --gate-extra or --scenes).
+    "blocks_mild": "train",
+    "blocks_strong": "train",
+    "stripes_artifacts": "train",
+    "hard_b": "train",
+    "noise_b": "train",
+    "particles_b": "train",
+    "freq_b": "train",
+    "thin_b": "train",
+    "glyph_grid_b": "train",
+    "hud_b": "train",
+    "text_b": "train",
 }
 LEGACY = {"pan", "occlude", "zoom", "static", "ghost"}
-SCENES = tuple(SPLITS)
+EXTRA_SCENES = (
+    "blocks_mild", "blocks_strong", "stripes_artifacts", "hard_b", "noise_b",
+    "particles_b", "freq_b", "thin_b", "glyph_grid_b", "hud_b", "text_b",
+)
+SCENES = (
+    "pan", "occlude", "zoom", "text", "hud", "thin", "hard", "noise",
+    "particles", "freq", "static", "glyph_grid", "ghost", "blocks",
+)
+ARTIFACT_STRENGTH = {
+    "noise": 0.55,
+    "blocks": 1.25,
+    "blocks_mild": 0.5,
+    "blocks_strong": 1.8,
+    "stripes_artifacts": 1.0,
+    "noise_b": 0.9,
+}
 
 ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$%&@+-=/<>?!"
 
@@ -199,8 +226,7 @@ def scene_text(width, height, t, rng):
     return float_image(image), mask
 
 
-def scene_glyph_grid(width, height, t, rng):
-    cols, rows = 10, 6
+def scene_glyph_grid(width, height, t, rng, cols=10, rows=6):
     image = rgb_image(background(width, height, rng, dark=False))
     draw = ImageDraw.Draw(image)
     mask = Image.new("L", (width, height), 0)
@@ -564,6 +590,20 @@ def scene_freq(width, height, t, rng):
     return image, None
 
 
+def scene_stripes(width, height, t, rng):
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    nx = xx / width
+    ny = yy / height
+    stripes = np.where(np.sin(2 * np.pi * (nx * 22 + ny * 9 + t * 0.5)) > 0,
+                       1.0, 0.0)
+    blocks = (((np.floor(nx * 9) + np.floor(ny * 5)) % 2) * 2 - 1)
+    base = 0.55 * stripes + 0.45 * (0.5 + 0.5 * blocks)
+    noise = continuous_noise(width, height, rng, t) - 0.5
+    base = np.clip(0.5 + 0.9 * (base - 0.5) + 0.35 * noise, 0.0, 1.0)
+    image = np.dstack([base, np.roll(base, 1, axis=1), 1.0 - base])
+    return np.clip(image, 0.0, 1.0), None
+
+
 NEW_RENDERERS = {
     "text": scene_text,
     "glyph_grid": scene_glyph_grid,
@@ -574,6 +614,18 @@ NEW_RENDERERS = {
     "blocks": scene_blocks,
     "particles": scene_particles,
     "freq": scene_freq,
+    "blocks_mild": scene_blocks,
+    "blocks_strong": scene_blocks,
+    "stripes_artifacts": scene_stripes,
+    "hard_b": scene_hard,
+    "noise_b": scene_noise,
+    "particles_b": scene_particles,
+    "freq_b": scene_freq,
+    "thin_b": scene_thin,
+    "glyph_grid_b": lambda w, h, t, rng: scene_glyph_grid(
+        w, h, t, rng, cols=8, rows=5),
+    "hud_b": scene_hud,
+    "text_b": scene_text,
 }
 
 
@@ -613,11 +665,11 @@ def render_frame(scene, t, width, height, seed):
     # noise/compression scenes, deterministic block/ringing artifacts are
     # added to the low input while the high target stays clean.
     low_img = high_img.resize((low_w, low_h), RESAMPLE.LANCZOS)
-    if scene in ("noise", "blocks"):
+    if scene in ARTIFACT_STRENGTH:
         low = float_image(low_img)
-        strength = 0.55 if scene == "noise" else 1.25
-        low = compression_like(low, np.random.default_rng(seed + 7001),
-                               strength=strength, block=8)
+        low = compression_like(
+            low, np.random.default_rng(seed + 7001),
+            strength=ARTIFACT_STRENGTH[scene], block=8)
         low_img = rgb_image(low)
     return low_img, high_img, mask
 
@@ -645,6 +697,8 @@ def main():
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--scenes", default="",
                         help="Optional comma-separated subset of scenes.")
+    parser.add_argument("--gate-extra", action="store_true",
+                        help="Generate the gate-abstention training variants.")
     args = parser.parse_args()
     if args.frames < 1:
         raise SystemExit("--frames must be positive")
@@ -654,7 +708,7 @@ def main():
     high_w, high_h = args.high
     if high_w % args.scale or high_h % args.scale:
         raise SystemExit("--high dimensions must be divisible by --scale")
-    scenes = SCENES
+    scenes = EXTRA_SCENES if args.gate_extra else SCENES
     if args.scenes:
         requested = tuple(part.strip() for part in args.scenes.split(",")
                           if part.strip())

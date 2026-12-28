@@ -19,12 +19,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -45,6 +47,8 @@ struct Options {
     std::string filter{"easu+rcas"};
     std::string model;
     std::string gate;
+    std::string frameGate;
+    std::optional<float> frameGateThreshold;
     std::string preset{"balanced"};
     float tileBudget{-1.0F};
     uint32_t gateSmoothing{3};
@@ -88,6 +92,8 @@ void usage(const char* argv0)
         << "  --model PATH.ofg        2x model for --filter neural/hybrid (.param\n"
         << "                           selects the optional ncnn backend)\n"
         << "  --gate PATH.json        portable logistic gate for --filter hybrid\n"
+        << "  --frame-gate PATH.json  optional frame-level abstention gate\n"
+        << "  --frame-gate-threshold F reject frames below this probability (default: JSON threshold)\n"
         << "  --preset balanced|quality|low-cost\n"
         << "                           hybrid tile budget (40/50/25%, default balanced)\n"
         << "  --tile-budget N          hybrid tile fraction 0..1 (overrides preset)\n"
@@ -202,6 +208,12 @@ Options parseOptions(int argc, char** argv)
             options.model = std::string(nextArg(argc, argv, index, "--model"));
         } else if (argument == "--gate") {
             options.gate = std::string(nextArg(argc, argv, index, "--gate"));
+        } else if (argument == "--frame-gate") {
+            options.frameGate = std::string(
+                nextArg(argc, argv, index, "--frame-gate"));
+        } else if (argument == "--frame-gate-threshold") {
+            options.frameGateThreshold = std::stof(std::string(
+                nextArg(argc, argv, index, "--frame-gate-threshold")));
         } else if (argument == "--preset") {
             options.preset = std::string(nextArg(argc, argv, index, "--preset"));
         } else if (argument == "--tile-budget") {
@@ -313,6 +325,16 @@ Options parseOptions(int argc, char** argv)
     } else if (!options.gate.empty()) {
         throw std::runtime_error("--gate requires --filter hybrid");
     }
+    if (!options.frameGate.empty() && options.filter != "hybrid")
+        throw std::runtime_error("--frame-gate requires --filter hybrid");
+    if (options.frameGateThreshold && options.frameGate.empty())
+        throw std::runtime_error(
+            "--frame-gate-threshold requires --frame-gate");
+    if (options.frameGateThreshold &&
+        (!std::isfinite(*options.frameGateThreshold) ||
+         *options.frameGateThreshold < 0.0F ||
+         *options.frameGateThreshold > 1.0F))
+        throw std::runtime_error("--frame-gate-threshold must be 0..1");
     if (options.cropSet && options.source != "pipewire")
         throw std::runtime_error(
             "--crop requires --source pipewire");
@@ -458,6 +480,8 @@ int main(int argc, char** argv)
             hybridOptions.sharpness = options.sharpness;
             hybridOptions.modelPath = options.model;
             hybridOptions.gatePath = options.gate;
+            hybridOptions.frameGatePath = options.frameGate;
+            hybridOptions.frameGateThreshold = options.frameGateThreshold;
             hybridOptions.selector.budget = options.tileBudget;
             hybridOptions.selector.smoothingWindow = options.gateSmoothing;
             hybridOptions.selector.hysteresis = options.gateHysteresis;

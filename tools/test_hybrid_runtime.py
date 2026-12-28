@@ -12,6 +12,7 @@ Checks:
 """
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -65,6 +66,19 @@ def main():
         none_path = tmp / "none.rgba"
         all_path = tmp / "all.rgba"
         quarter_path = tmp / "quarter.rgba"
+        frame_reject_path = tmp / "frame-reject.rgba"
+        frame_accept_path = tmp / "frame-accept.rgba"
+        frame_gate = tmp / "frame-gate.json"
+        frame_gate.write_text(json.dumps({
+            "name": "unit-frame",
+            "feature_names": ["q0_mean", "q0_std", "q0_p10",
+                              "q0_p50", "q0_p90", "q0_max"],
+            "scaler_mean": [0, 0, 0, 0, 0, 0],
+            "scaler_scale": [1, 1, 1, 1, 1, 1],
+            "coef": [0, 0, 0, 0, 0, 0],
+            "intercept": 0.0,
+            "threshold": 0.6,
+        }))
 
         run(common + ["--filter", "easu+rcas", "--sharpness", "4",
                       "--dump", str(easu_path)])
@@ -92,6 +106,23 @@ def main():
         if not match or match.group(1) != "15":
             print("FAIL: 25% budget did not select 15 tiles")
             return 1
+        out = run(common + ["--filter", "hybrid", "--model", str(model),
+                            "--gate", str(gate), "--gate-min-score", "0",
+                            "--tile-budget", "1.0", "--gate-smoothing", "1",
+                            "--frame-gate", str(frame_gate),
+                            "--dump", str(frame_reject_path)])
+        if "0 neural frame(s)" not in out or "1 fallback(s)" not in out:
+            print("FAIL: frame gate rejection did not fall back")
+            return 1
+        out = run(common + ["--filter", "hybrid", "--model", str(model),
+                            "--gate", str(gate), "--gate-min-score", "0",
+                            "--tile-budget", "1.0", "--gate-smoothing", "1",
+                            "--frame-gate", str(frame_gate),
+                            "--frame-gate-threshold", "0.4",
+                            "--dump", str(frame_accept_path)])
+        if "1 neural frame(s)" not in out or "0 fallback(s)" not in out:
+            print("FAIL: frame gate acceptance did not run neural")
+            return 1
 
         def load(path):
             return np.fromfile(path, dtype=np.uint8).reshape(
@@ -102,6 +133,20 @@ def main():
         none = load(none_path)
         all_tiles = load(all_path)
         quarter = load(quarter_path)
+        frame_reject = load(frame_reject_path)
+        frame_accept = load(frame_accept_path)
+
+        frame_reject_diff = np.abs(frame_reject - easu)
+        print("frame-gate reject max diff vs EASU:", int(frame_reject_diff.max()))
+        if frame_reject_diff.max() != 0:
+            print("FAIL: frame-gate rejection is not EASU")
+            return 1
+        frame_accept_diff = np.abs(frame_accept - neural)
+        print("frame-gate accept vs neural: max",
+              int(frame_accept_diff.max()))
+        if frame_accept_diff.max() > 1:
+            print("FAIL: frame-gate acceptance is not the hybrid/neural path")
+            return 1
 
         fallback_diff = np.abs(none - easu)
         print("fallback max diff vs EASU:", int(fallback_diff.max()))

@@ -115,6 +115,11 @@ average, 0.964/0.829/0.927 ms wall). Setup (pipelines and buffers) is ~4-6 ms on
   3), previous-selection hysteresis (`--gate-hysteresis`, 0.02), a low-score
   floor (`--gate-min-score`, 0.05), and resets history on a scene cut
   (`--gate-scene-cut`, 0.35 mean absolute score jump).
+- Optional `--frame-gate PATH.json` loads a six-feature logistic abstention
+  model over the per-tile q0 score statistics (`q0_mean`, `q0_std`, `q0_p10`,
+  `q0_p50`, `q0_p90`, `q0_max`). If the frame probability is below the
+  threshold stored in the JSON (or `--frame-gate-threshold F`), the frame is
+  left entirely on EASU/RCAS and the selector history is reset.
 - `NeuralTileRenderer` runs the same `.ofg` weights as the full neural path,
   but each convolution workgroup exits early when its 8x8 block is outside the
   selected tiles expanded by the remaining receptive-field halo. The full-frame
@@ -127,10 +132,28 @@ average, 0.964/0.829/0.927 ms wall). Setup (pipelines and buffers) is ~4-6 ms on
   `--tile-budget 0..1` overrides the preset.
 
 Fallback rules: unsupported output scale (not 2x), unsupported frame format
-(SDR RGBA8/BGRA8 only), gate/model errors, a non-finite score, no selected
-tiles (low confidence), or a neural recording failure leave the EASU/RCAS
-baseline in place. The existing `passthrough`, `easu`, `easu+rcas`, `neural`
-and `ncnn` paths are unchanged.
+(SDR RGBA8/BGRA8 only), gate/model errors, a non-finite score, frame-gate
+abstention, no selected tiles (low confidence), or a neural recording failure
+leave the EASU/RCAS baseline in place. The existing `passthrough`, `easu`,
+`easu+rcas`, `neural` and `ncnn` paths are unchanged.
+
+### Optional frame abstention gate
+
+The public package ships `gate-frame-abstain.json`, a six-feature logistic
+model over the tile-gate score statistics. It was trained on the expanded
+procedural synthetic corpus (the 14 original scenes plus 11 gate-abstention
+variants generated with `gen_synthetic.py --gate-extra`: 25 scenes, 400 frames,
+6,000 tiles), using only that corpus's train split; the target is frame mean
+tile LPIPS delta > 0. On the held-out synthetic test split it accepts 16/16
+`ghost` frames and rejects 16/16 `blocks` frames (accuracy 1.0); the val split
+(`glyph_grid`, `static`) is accepted 16/16. With the frame gate and the 40%
+budget, synthetic test LPIPS is `0.23146` vs EASU `0.23517` (and `0.23978`
+without the frame gate); PSNR/SSIM/DISTS also beat EASU on that split.
+
+The frame gate is synthetic-only and optional: on a private local game-capture
+check it rejected many frames where the tile gate still found useful neural
+tiles, reducing but not eliminating the hybrid gain. Keep it opt-in and
+validate it per game before using it in a real capture path.
 
 Measured on the deterministic 1280x720 -> 2560x1440 test pattern (60 frames,
 RX 7900 XT, headless, zero selected-tile confidence floor):
@@ -149,22 +172,30 @@ is the neural tile pass plus mask/composite in the present command buffer.
 
 ## Tests
 
-- `tests/gate_unit_test.cpp`: portable JSON loader/scorer and selector
-  budget/smoothing/hysteresis/scene-cut/low-confidence checks (always built).
+- `tests/gate_unit_test.cpp`: portable JSON loader/scorer, selector
+  budget/smoothing/hysteresis/scene-cut/low-confidence checks and frame-gate
+  model parsing/scoring (always built).
 - `tools/test_gate_vector.py`: local GPU fixed-vector parity; skips when the
   game-derived vector is absent.
 - `tools/test_hybrid_runtime.py`: local GPU runtime checks: fallback is
   bit-exact EASU, all-tile hybrid matches full neural, 25% budget leaves
-  unselected tiles bit-exact EASU; skips when local model/gate is absent.
+  unselected tiles bit-exact EASU, frame-gate rejection is bit-exact EASU and
+  acceptance matches the neural/hybrid path; skips when local model/gate is
+  absent.
 
-Known gate caveat: the public synthetic gate is not yet a reliable abstention
-gate. On the held-out synthetic `blocks` artifact scene every tile is a neural
-loss, but the q0 gate still scores them 0.24-0.59 (above the default minimum),
-so the hybrid inherits that regression. Retraining the same features with a
-q50 target suppresses `blocks` (0.016-0.089) but also suppresses the
-`glyph_grid` text tiles (0.000-0.010), so it is not a drop-in fix. More mixed
-harmful/beneficial data or a frame-level reject model is needed; the runtime
-threshold (`--gate-min-score`) and fallback path already exist to support it.
+Known gate caveat: the tile gate alone is not a reliable abstention gate. On
+the held-out synthetic `blocks` artifact scene every tile is a neural loss,
+but the q0 gate still scores them 0.24-0.59 (above the default minimum), so a
+hybrid run without `--frame-gate` inherits that regression. The package's
+optional `gate-frame-abstain.json` suppresses synthetic `blocks` frames
+without dropping `glyph_grid`/`static` val frames, but it is also
+synthetic-trained and not validated on real games. Retraining the tile
+features with a q50 target is not a drop-in fix: it suppresses `blocks`
+(0.016-0.089) but also suppresses `glyph_grid` text tiles (0.000-0.010). More
+mixed game-like harmful/beneficial data or a frame-level reject model trained
+on game data is still needed for a real-game gate; the runtime threshold
+(`--gate-min-score`), optional frame gate and fallback path already exist to
+support it.
 
 The v1 gate model, local gate labels and `spatial-2x-v1` weights are
 game-derived and stay local. The code is MIT.

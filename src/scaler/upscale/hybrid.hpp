@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace openfg::scaler {
@@ -16,6 +17,8 @@ struct HybridOptions {
     float sharpness{4.0F};
     std::string modelPath;
     std::string gatePath;
+    std::string frameGatePath;
+    std::optional<float> frameGateThreshold;
     GateSelectorConfig selector;
     uint32_t tileSize{128};
 };
