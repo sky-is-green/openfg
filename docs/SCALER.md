@@ -368,6 +368,9 @@ Controls:
 - `--frame-gate PATH.json`, `--frame-gate-threshold F`: optional frame-level
   abstention over `q0_mean/std/p10/p50/p90/max`; the JSON threshold is the
   default (0.25 in the public package), and the CLI flag overrides it.
+- Gate JSON may also carry an optional Mahalanobis `ood` model; the runtime
+  rejects a frame to EASU when median tile OOD distance exceeds its
+  `frame_threshold` (12.0 in the v3 public package).
 
 Each frame, `prepare()` records EASU+RCAS, runs the cached gate feature pass on
 the live low/EASU images, reads the 31 features per tile, scores them with the
@@ -378,8 +381,9 @@ halo), builds an inward 16-pixel feathered mask, and composites the neural
 tiles into an `RGBA32F` output. Unselected pixels copy EASU exactly.
 
 Fallbacks: unsupported output scale, unsupported frame format (SDR RGBA8/BGRA8
-only), gate/model errors, non-finite scores, frame-gate abstention, no selected
-tiles or a neural record failure leave the EASU/RCAS baseline in place. The
+only), gate/model errors, non-finite scores, OOD-gate or frame-gate abstention,
+no selected tiles or a neural record failure leave the EASU/RCAS baseline in
+place. The
 existing `passthrough`, `easu`, `easu+rcas`, `neural` and `ncnn` paths are
 unchanged.
 

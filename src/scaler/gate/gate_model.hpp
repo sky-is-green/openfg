@@ -21,9 +21,21 @@ struct GateModel {
     std::array<float, 31> coef{};
     float intercept{};
     bool valid{};
+    // Optional feature-space OOD gate (Mahalanobis distance over selected
+    // canonical features). A frame whose median tile distance exceeds
+    // `oodFrameThreshold` falls back to EASU.
+    std::vector<uint32_t> oodFeatureIndex;
+    std::vector<float> oodMean;
+    std::vector<float> oodScale;
+    std::vector<float> oodPrecision;
+    float oodFrameThreshold{};
+    bool hasOod{};
 
     /// Probability that the tile is a neural win, from 31 canonical features.
     float score(const float* features) const;
+
+    /// Mahalanobis OOD distance for one tile; 0 when no OOD model is loaded.
+    float oodDistance(const float* features) const;
 };
 
 /// Load the portable gate JSON. Returns an invalid model and sets `error` on

@@ -107,8 +107,8 @@ average, 0.964/0.829/0.927 ms wall). Setup (pipelines and buffers) is ~4-6 ms on
 `openfg-scaler --filter hybrid` wires the gate into the scaler:
 
 - Loads the portable gate JSON (31 named features, scaler mean/scale, logistic
-  coefficients) with a dependency-free JSON reader; feature names are mapped
-  onto the canonical feature order.
+  coefficients, and an optional Mahalanobis OOD model) with a dependency-free
+  JSON reader; feature names are mapped onto the canonical feature order.
 - Runs EASU+RCAS and the gate pass in `prepare()`, reads the 31 features/tile,
   scores each tile, then selects a tile budget with `GateSelector`.
 - `GateSelector` applies a causal moving average (`--gate-smoothing`, default
@@ -120,6 +120,12 @@ average, 0.964/0.829/0.927 ms wall). Setup (pipelines and buffers) is ~4-6 ms on
   `q0_p50`, `q0_p90`, `q0_max`). If the frame probability is below the
   threshold stored in the JSON (or `--frame-gate-threshold F`), the frame is
   left entirely on EASU/RCAS and the selector history is reset.
+- Gate JSON may carry an optional `"ood"` object with feature-space
+  mean/scale, a Mahalanobis precision matrix and `frame_threshold`. The runtime
+  computes the distance for each tile and rejects the frame to EASU when the
+  median tile distance exceeds the threshold. The v3 public gate uses this to
+  abstain on strongly out-of-distribution dark UI content while keeping
+  synthetic/game frames that resemble its training distribution.
 - `NeuralTileRenderer` runs the same `.ofg` weights as the full neural path,
   but each convolution workgroup exits early when its 8x8 block is outside the
   selected tiles expanded by the remaining receptive-field halo. The full-frame
@@ -132,9 +138,9 @@ average, 0.964/0.829/0.927 ms wall). Setup (pipelines and buffers) is ~4-6 ms on
   `--tile-budget 0..1` overrides the preset.
 
 Fallback rules: unsupported output scale (not 2x), unsupported frame format
-(SDR RGBA8/BGRA8 only), gate/model errors, a non-finite score, frame-gate
-abstention, no selected tiles (low confidence), or a neural recording failure
-leave the EASU/RCAS baseline in place. The existing `passthrough`, `easu`,
+(SDR RGBA8/BGRA8 only), gate/model errors, a non-finite score, OOD-gate or
+frame-gate abstention, no selected tiles (low confidence), or a neural
+recording failure leave the EASU/RCAS baseline in place. The existing `passthrough`, `easu`,
 `easu+rcas`, `neural` and `ncnn` paths are unchanged.
 
 ### Optional frame abstention gate
@@ -176,8 +182,8 @@ is the neural tile pass plus mask/composite in the present command buffer.
 ## Tests
 
 - `tests/gate_unit_test.cpp`: portable JSON loader/scorer, selector
-  budget/smoothing/hysteresis/scene-cut/low-confidence checks and frame-gate
-  model parsing/scoring (always built).
+  budget/smoothing/hysteresis/scene-cut/low-confidence checks, optional OOD
+  parsing/distance and frame-gate model parsing/scoring (always built).
 - `tools/test_gate_vector.py`: local GPU fixed-vector parity; skips when the
   game-derived vector is absent.
 - `tools/test_hybrid_runtime.py`: local GPU runtime checks: fallback is

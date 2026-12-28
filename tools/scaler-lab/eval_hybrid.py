@@ -69,6 +69,35 @@ def frame_gate_stats(scores):
             pct(0.50), pct(0.90), float(scores.max())]
 
 
+def load_ood_config(gate_json_path):
+    gate = json.loads(gate_json_path.read_text(encoding="utf-8"))
+    ood = gate.get("ood")
+    if not ood:
+        return None
+    mean = np.asarray(ood["mean"], dtype=np.float64)
+    scale = np.asarray(ood["scale"], dtype=np.float64)
+    precision = np.asarray(ood["precision"], dtype=np.float64)
+    count = len(ood["feature_names"])
+    if (mean.shape != (count,) or scale.shape != (count,) or
+            precision.shape != (count, count)):
+        raise SystemExit("invalid OOD gate configuration")
+    return {
+        "feature_names": list(ood["feature_names"]),
+        "mean": mean,
+        "scale": scale,
+        "precision": precision,
+        "frame_threshold": float(ood.get("frame_threshold", 12.0)),
+    }
+
+
+def ood_distances(features, ood, feature_names):
+    indices = [feature_names.index(name) for name in ood["feature_names"]]
+    z = (np.asarray(features[:, indices], dtype=np.float64) -
+         ood["mean"]) / ood["scale"]
+    squared = np.einsum("ij,jk,ik->i", z, ood["precision"], z)
+    return np.sqrt(np.maximum(squared, 0.0))
+
+
 def frame_gate_probability(scores, frame_gate):
     names = frame_gate["feature_names"]
     if list(names) != list(FRAME_FEATURES):
@@ -92,6 +121,8 @@ def main():
                         help="Tiny CNN gate checkpoint; overrides --gate")
     parser.add_argument("--frame-gate-json", type=Path,
                         help="Optional frame abstention gate JSON")
+    parser.add_argument("--gate-json", type=Path,
+                        help="Gate JSON to read optional OOD frame rejection config")
     parser.add_argument("--scaler-gpu", type=Path)
     parser.add_argument("--split", default="test")
     parser.add_argument("--limit", type=int, default=0)
@@ -145,6 +176,15 @@ def main():
     if args.frame_gate_json:
         frame_gate = json.loads(args.frame_gate_json.read_text(
             encoding="utf-8"))
+    ood = None
+    if args.gate_json:
+        ood = load_ood_config(args.gate_json)
+        if ood is not None and feature_index is not None:
+            missing = [name for name in ood["feature_names"]
+                       if name not in gate_features]
+            if missing:
+                raise SystemExit("gate JSON lacks OOD feature " + missing[0])
+    ood_rejected = 0
     dists_model = None
     if args.dists:
         from piq import DISTS
@@ -180,6 +220,11 @@ def main():
             probability = frame_gate_probability(scores, frame_gate)
             reject_frame = probability < float(frame_gate.get("threshold", 0.5))
             rejected_frames += int(reject_frame)
+        if ood is not None:
+            distances = ood_distances(features, ood, gate_features)
+            if float(np.median(distances)) > ood["frame_threshold"]:
+                reject_frame = True
+                ood_rejected += 1
 
         # Oracle needs true per-tile LPIPS.
         easu_patches, neural_patches, high_patches = [], [], []
@@ -279,6 +324,8 @@ def main():
 
     if frame_gate is not None:
         print(f"frame gate rejected {rejected_frames}/{frames} frame(s)")
+    if ood is not None:
+        print(f"OOD gate rejected {ood_rejected}/{frames} frame(s)")
 
     base = next(row for row in summary if row["method"] == "easu")
     full = next(row for row in summary if row["method"] == "neural")

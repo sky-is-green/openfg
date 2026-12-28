@@ -88,6 +88,9 @@ public:
                     return false;
                 }
                 haveIntercept = true;
+            } else if (key == "ood") {
+                if (!parseOod(model, error))
+                    return false;
             } else if (!skipValue()) {
                 error = "invalid value for key " + key;
                 return false;
@@ -138,6 +141,140 @@ public:
             model.featureIndex[index] = canonical;
         }
         model.valid = true;
+        return true;
+    }
+
+    bool parseOod(GateModel& model, std::string& error)
+    {
+        skipSpace();
+        if (!take('{')) {
+            error = "gate ood must be an object";
+            return false;
+        }
+        std::vector<std::string> names;
+        bool haveNames = false;
+        bool haveMean = false;
+        bool haveScale = false;
+        bool havePrecision = false;
+        bool haveThreshold = false;
+        skipSpace();
+        if (take('}')) {
+            error = "empty gate ood object";
+            return false;
+        }
+        while (true) {
+            skipSpace();
+            std::string key;
+            if (!parseString(key)) {
+                error = "expected a gate ood key";
+                return false;
+            }
+            skipSpace();
+            if (!take(':')) {
+                error = "expected ':' after gate ood key " + key;
+                return false;
+            }
+            skipSpace();
+            if (key == "feature_names") {
+                if (!parseStringArray(names)) {
+                    error = "invalid gate ood feature_names";
+                    return false;
+                }
+                haveNames = true;
+            } else if (key == "mean") {
+                if (!parseFloatArray(model.oodMean)) {
+                    error = "invalid gate ood mean";
+                    return false;
+                }
+                haveMean = true;
+            } else if (key == "scale") {
+                if (!parseFloatArray(model.oodScale)) {
+                    error = "invalid gate ood scale";
+                    return false;
+                }
+                haveScale = true;
+            } else if (key == "precision") {
+                if (!haveNames ||
+                    !parseFloatMatrix(model.oodPrecision, names.size())) {
+                    error = "invalid gate ood precision";
+                    return false;
+                }
+                havePrecision = true;
+            } else if (key == "frame_threshold") {
+                if (!parseFloat(model.oodFrameThreshold)) {
+                    error = "invalid gate ood frame_threshold";
+                    return false;
+                }
+                haveThreshold = true;
+            } else if (!skipValue()) {
+                error = "invalid gate ood value for " + key;
+                return false;
+            }
+            skipSpace();
+            if (take(',')) {
+                continue;
+            }
+            if (take('}')) {
+                break;
+            }
+            error = "expected ',' or '}' in gate ood object";
+            return false;
+        }
+        if (!haveNames || names.empty() || !haveMean || !haveScale ||
+            !havePrecision || !haveThreshold) {
+            error = "gate ood needs feature_names, mean, scale, precision "
+                "and frame_threshold";
+            return false;
+        }
+        const size_t count = names.size();
+        if (count > 31 || model.oodMean.size() != count ||
+            model.oodScale.size() != count ||
+            model.oodPrecision.size() != count * count) {
+            error = "gate ood arrays must match feature_names";
+            return false;
+        }
+        if (!std::isfinite(model.oodFrameThreshold) ||
+            model.oodFrameThreshold < 0.0F) {
+            error = "invalid gate ood frame_threshold";
+            return false;
+        }
+        model.oodFeatureIndex.clear();
+        for (const auto& name : names) {
+            uint32_t canonical = 31;
+            for (size_t candidate = 0;
+                 candidate < kGateFeatureNames.size(); ++candidate) {
+                if (name == kGateFeatureNames[candidate]) {
+                    canonical = static_cast<uint32_t>(candidate);
+                    break;
+                }
+            }
+            if (canonical == 31) {
+                error = "unknown gate ood feature " + name;
+                return false;
+            }
+            for (const uint32_t existing : model.oodFeatureIndex) {
+                if (existing == canonical) {
+                    error = "duplicate gate ood feature " + name;
+                    return false;
+                }
+            }
+            model.oodFeatureIndex.push_back(canonical);
+        }
+        for (size_t i = 0; i < count; ++i) {
+            if (!(model.oodScale[i] > 0.0F) ||
+                !std::isfinite(model.oodScale[i]) ||
+                !std::isfinite(model.oodMean[i])) {
+                error = "invalid gate ood scaling/mean";
+                return false;
+            }
+        }
+        for (const float value : model.oodPrecision) {
+            if (!std::isfinite(value)) {
+                error = "non-finite gate ood precision";
+                return false;
+            }
+        }
+        model.hasOod = true;
         return true;
     }
 
@@ -399,6 +536,27 @@ private:
         }
     }
 
+    bool parseFloatMatrix(std::vector<float>& out, size_t dimension)
+    {
+        skipSpace();
+        if (!take('['))
+            return false;
+        out.clear();
+        skipSpace();
+        if (take(']'))
+            return false;
+        while (true) {
+            std::vector<float> row;
+            if (!parseFloatArray(row) || row.size() != dimension)
+                return false;
+            out.insert(out.end(), row.begin(), row.end());
+            skipSpace();
+            if (take(','))
+                continue;
+            return take(']');
+        }
+    }
+
     bool parseNumberArrayInto(
         std::array<float, 31>& out,
         size_t expected
@@ -497,6 +655,28 @@ float GateModel::score(const float* features) const
     }
     const double e = std::exp(logit);
     return static_cast<float>(e / (1.0 + e));
+}
+
+float GateModel::oodDistance(const float* features) const
+{
+    if (!valid || !hasOod || !features || oodFeatureIndex.empty())
+        return 0.0F;
+    const size_t count = oodFeatureIndex.size();
+    std::array<double, 31> z{};
+    for (size_t i = 0; i < count; ++i) {
+        z[i] = (static_cast<double>(features[oodFeatureIndex[i]]) -
+            static_cast<double>(oodMean[i])) /
+            static_cast<double>(oodScale[i]);
+    }
+    double squared = 0.0;
+    for (size_t i = 0; i < count; ++i) {
+        double row = 0.0;
+        for (size_t j = 0; j < count; ++j)
+            row += static_cast<double>(
+                oodPrecision[i * count + j]) * z[j];
+        squared += z[i] * row;
+    }
+    return static_cast<float>(std::sqrt(std::max(0.0, squared)));
 }
 
 GateModel loadGateModel(const std::string& path, std::string& error)

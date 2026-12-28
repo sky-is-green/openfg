@@ -134,6 +134,7 @@ python3 tools/scaler-lab/eval_hybrid.py \
   --manifest ../openfg-datasets/synthetic-v3-720p/dataset.json \
   --checkpoint ../openfg-runs/spatial-2x-v3-synthetic/best.pt \
   --gate ../openfg-runs/spatial-2x-v3-synthetic/gate-synthetic-v3.joblib \
+  --gate-json ../openfg-models/spatial-2x-v3-synthetic/gate-synthetic-q0.json \
   --frame-gate-json ../openfg-runs/spatial-2x-v3-synthetic/gate-frame-abstain-v3.json \
   --min-score 0.8 \
   --scaler-gpu build/scaler-gpu --split test --dists \

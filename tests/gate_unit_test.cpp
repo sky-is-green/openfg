@@ -42,7 +42,8 @@ std::string makeGateJson(
     const std::vector<float>& scale,
     const std::vector<float>& coef,
     float intercept,
-    const char* prefixExtra = ""
+    const char* prefixExtra = "",
+    const std::string& extraFields = ""
 )
 {
     std::ostringstream out;
@@ -61,7 +62,10 @@ std::string makeGateJson(
     for (size_t i = 0; i < coef.size(); ++i)
         out << (i ? "," : "") << coef[i];
     out << "],\n\"intercept\": " << intercept << ",\n";
-    out << "\"target_quantile\": 0.0,\n\"score\": \"unit\"\n}\n";
+    out << "\"target_quantile\": 0.0,\n\"score\": \"unit\"";
+    if (!extraFields.empty())
+        out << ",\n" << extraFields;
+    out << "\n}\n";
     return out.str();
 }
 
@@ -106,6 +110,29 @@ void testModel()
     const float actual = model.score(features.data());
     expect(std::fabs(actual - expected) < 2e-6,
         "gate score matches double reference");
+    expect(!model.hasOod, "no OOD model by default");
+
+    // Optional Mahalanobis OOD model over a reordered feature subset.
+    const std::string oodFields = R"("ood": {
+      "feature_names": ["low_grad_mean", "low_luma_mean"],
+      "mean": [0.0, 0.0],
+      "scale": [1.0, 1.0],
+      "precision": [[1.0, 0.0], [0.0, 1.0]],
+      "frame_threshold": 4.0
+    })";
+    writeFile(path, makeGateJson(names, mean, scale, coef, intercept, "",
+        oodFields));
+    const GateModel oodModel = loadGateModel(path.string(), error);
+    expect(oodModel.valid && oodModel.hasOod, "gate OOD JSON loads");
+    if (oodModel.valid && oodModel.hasOod) {
+        const float ood = oodModel.oodDistance(features.data());
+        const float oodExpected = std::sqrt(
+            features[0] * features[0] + features[4] * features[4]);
+        expect(std::fabs(ood - oodExpected) < 1e-5F,
+            "gate OOD distance uses named feature mapping");
+        expect(std::fabs(oodModel.score(features.data()) - expected) < 2e-6,
+            "OOD field does not change logistic score");
+    }
 
     // Reorder every array consistently and confirm name-based mapping.
     std::vector<std::string> reversedNames(names.rbegin(), names.rend());

@@ -683,6 +683,27 @@ struct HybridUpscaler::Impl {
                 return true;
             }
         }
+        if (gateModel.hasOod) {
+            std::vector<float> distances(tiles);
+            for (uint32_t i = 0; i < tiles; ++i) {
+                distances[i] = gateModel.oodDistance(
+                    &features[static_cast<size_t>(i) * 31]);
+                if (!std::isfinite(distances[i])) {
+                    fallbackReason = "non-finite gate OOD distance";
+                    return true;
+                }
+            }
+            const size_t middle = distances.size() / 2;
+            std::nth_element(distances.begin(),
+                distances.begin() + static_cast<std::ptrdiff_t>(middle),
+                distances.end());
+            const float median = distances[middle];
+            if (median > gateModel.oodFrameThreshold) {
+                fallbackReason = "gate OOD abstained";
+                selector.reset();
+                return true;
+            }
+        }
         if (frameGateEnabled) {
             const std::vector<float> stats =
                 frameGateStats(scores, frameGate.featureNames);

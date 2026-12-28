@@ -8,7 +8,8 @@ Checks:
 - low-confidence fallback (min score 1.0) is bit-exact EASU+RCAS4;
 - all tiles selected matches the full neural path (tiled seam parity);
 - 25% budget only changes pixels inside selected tiles and leaves the rest
-  bit-exact EASU.
+  bit-exact EASU;
+- an OOD gate rejection is bit-exact EASU.
 """
 
 import argparse
@@ -68,7 +69,23 @@ def main():
         quarter_path = tmp / "quarter.rgba"
         frame_reject_path = tmp / "frame-reject.rgba"
         frame_accept_path = tmp / "frame-accept.rgba"
+        ood_reject_path = tmp / "ood-reject.rgba"
+        ood_gate = tmp / "ood-gate.json"
         frame_gate = tmp / "frame-gate.json"
+        gate_payload = json.loads(gate.read_text(encoding="utf-8"))
+        ood_names = list(gate_payload["feature_names"])
+        ood_count = len(ood_names)
+        gate_payload["ood"] = {
+            "kind": "mahalanobis",
+            "feature_names": ood_names,
+            "mean": [0.0] * ood_count,
+            "scale": [1.0] * ood_count,
+            "precision": [[1.0 if i == j else 0.0
+                           for j in range(ood_count)]
+                          for i in range(ood_count)],
+            "frame_threshold": 0.0,
+        }
+        ood_gate.write_text(json.dumps(gate_payload))
         frame_gate.write_text(json.dumps({
             "name": "unit-frame",
             "feature_names": ["q0_mean", "q0_std", "q0_p10",
@@ -123,6 +140,13 @@ def main():
         if "1 neural frame(s)" not in out or "0 fallback(s)" not in out:
             print("FAIL: frame gate acceptance did not run neural")
             return 1
+        out = run(common + ["--filter", "hybrid", "--model", str(model),
+                            "--gate", str(ood_gate), "--gate-min-score", "0",
+                            "--tile-budget", "1.0", "--gate-smoothing", "1",
+                            "--dump", str(ood_reject_path)])
+        if "0 neural frame(s)" not in out or "1 fallback(s)" not in out:
+            print("FAIL: OOD gate rejection did not fall back")
+            return 1
 
         def load(path):
             return np.fromfile(path, dtype=np.uint8).reshape(
@@ -135,6 +159,13 @@ def main():
         quarter = load(quarter_path)
         frame_reject = load(frame_reject_path)
         frame_accept = load(frame_accept_path)
+        ood_reject = load(ood_reject_path)
+
+        ood_reject_diff = np.abs(ood_reject - easu)
+        print("OOD-gate reject max diff vs EASU:", int(ood_reject_diff.max()))
+        if ood_reject_diff.max() != 0:
+            print("FAIL: OOD-gate rejection is not EASU")
+            return 1
 
         frame_reject_diff = np.abs(frame_reject - easu)
         print("frame-gate reject max diff vs EASU:", int(frame_reject_diff.max()))
