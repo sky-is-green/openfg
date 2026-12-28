@@ -147,6 +147,29 @@ class SyntheticGeneratorTest(unittest.TestCase):
             self.assertIn("ui_mask", items["stylized_hud"])
             self.assertNotIn("ui_mask", items["stylized_meadow"])
 
+    def test_ui_and_thin_scenes(self):
+        scenes = ("ui_dark", "ui_light", "thin_motion")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run([
+                sys.executable,
+                str(Path(__file__).resolve().parent / "gen_synthetic.py"),
+                "--out", str(root), "--frames", "1", "--high", "320x180",
+                "--scenes", ",".join(scenes),
+            ], check=True, capture_output=True, text=True)
+            manifest = json.loads((root / "dataset.json").read_text(
+                encoding="utf-8"))
+            items = {item["scene"]: item for item in manifest["items"]}
+            self.assertEqual(set(items), set(scenes))
+            for scene in scenes:
+                high = Image.open(root / items[scene]["high"])
+                self.assertEqual(high.size, (320, 180))
+                pixels = np.asarray(high.convert("RGB"), dtype=np.float32)
+                self.assertGreater(float(pixels.std()), 5.0)
+            self.assertIn("ui_mask", items["ui_dark"])
+            self.assertIn("ui_mask", items["ui_light"])
+            self.assertNotIn("ui_mask", items["thin_motion"])
+
 
 if __name__ == "__main__":
     unittest.main()

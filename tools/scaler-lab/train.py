@@ -3,8 +3,9 @@
 """Train a small spatial upscaler on scaler-lab pairs.
 
 This is a scaffold for local experiments, not a finished training recipe.
-Optional `--lpips-weight` adds an LPIPS perceptual loss (AlexNet or VGG) and
-selects checkpoints by combined validation loss. Install the optional training
+Optional `--lpips-weight` adds an LPIPS perceptual loss (AlexNet or VGG),
+`--grad-weight` adds a thin-edge gradient difference loss, and checkpoints are
+selected by combined validation loss. Install the optional training
 requirements first:
 
     python3 -m pip install -r tools/scaler-lab/requirements-train.txt
@@ -52,6 +53,18 @@ def perceptual_loss(lpips_model, prediction, target):
     return lpips_model(pred, ref).mean()
 
 
+def gradient_loss(prediction, target, epsilon=1e-3):
+    """Charbonnier loss on horizontal/vertical differences (thin edges)."""
+    pred = prediction.float()
+    ref = target.float()
+    dx = (pred[..., :, 1:] - pred[..., :, :-1]) - \
+        (ref[..., :, 1:] - ref[..., :, :-1])
+    dy = (pred[..., :, 1:, :] - pred[..., :, :-1, :]) - \
+        (ref[..., :, 1:, :] - ref[..., :, :-1, :])
+    return (torch.sqrt(dx * dx + epsilon * epsilon).mean() +
+            torch.sqrt(dy * dy + epsilon * epsilon).mean()) * 0.5
+
+
 def seed_everything(seed, deterministic):
     random.seed(seed)
     np.random.seed(seed)
@@ -71,7 +84,8 @@ def psnr(prediction, target):
     return (10.0 * torch.log10(1.0 / mse)).item()
 
 
-def evaluate(model, loader, device, amp, lpips_model=None, lpips_weight=0.0):
+def evaluate(model, loader, device, amp, lpips_model=None, lpips_weight=0.0,
+             grad_weight=0.0):
     model.eval()
     total_loss = 0.0
     total_psnr = 0.0
@@ -84,13 +98,15 @@ def evaluate(model, loader, device, amp, lpips_model=None, lpips_weight=0.0):
             with torch.amp.autocast("cuda", enabled=amp):
                 prediction = model(low)
                 base_loss = charbonnier(prediction, high)
+            loss = base_loss.float()
             lpips_value = 0.0
             if lpips_model is not None:
                 lpips_loss = perceptual_loss(lpips_model, prediction, high)
                 lpips_value = lpips_loss.item()
-                loss = base_loss.float() + lpips_weight * lpips_loss.float()
-            else:
-                loss = base_loss.float()
+                loss = loss + lpips_weight * lpips_loss.float()
+            if grad_weight > 0.0:
+                loss = loss + grad_weight * gradient_loss(
+                    prediction, high)
             total_loss += loss.item() * low.shape[0]
             total_psnr += psnr(prediction.float(), high) * low.shape[0]
             total_lpips += lpips_value * low.shape[0]
@@ -121,6 +137,8 @@ def main():
                         help="LPIPS perceptual loss weight (0 = off)")
     parser.add_argument("--lpips-net", choices=("alex", "vgg"),
                         default="alex")
+    parser.add_argument("--grad-weight", type=float, default=0.0,
+                        help="Gradient-difference loss weight for thin edges")
     parser.add_argument("--limit-train", type=int, default=0)
     parser.add_argument("--limit-val", type=int, default=0)
     parser.add_argument("--seed", type=int, default=1234)
@@ -205,7 +223,8 @@ def main():
     best_loss = math.inf
     best_lpips = 0.0
     best_epoch = 0
-    selection_metric = "val_loss" if args.lpips_weight > 0.0 else "val_psnr"
+    selection_metric = "val_loss" if (
+        args.lpips_weight > 0.0 or args.grad_weight > 0.0) else "val_psnr"
     if args.resume:
         checkpoint = torch.load(
             args.resume, map_location="cpu", weights_only=False)
@@ -236,6 +255,7 @@ def main():
         "hud_weight": args.hud_weight,
         "lpips_weight": args.lpips_weight,
         "lpips_net": args.lpips_net,
+        "grad_weight": args.grad_weight,
         "selection": selection_metric,
         "workers": args.workers,
         "device": str(device),
@@ -284,11 +304,13 @@ def main():
                         prediction, high, hud_mask, args.hud_weight)
                 else:
                     base_loss = charbonnier(prediction, high)
+            loss = base_loss.float()
             if lpips_model is not None:
-                loss = base_loss.float() + args.lpips_weight * \
+                loss = loss + args.lpips_weight * \
                     perceptual_loss(lpips_model, prediction, high).float()
-            else:
-                loss = base_loss.float()
+            if args.grad_weight > 0.0:
+                loss = loss + args.grad_weight * gradient_loss(
+                    prediction, high)
             grad_scaler.scale(loss).backward()
             grad_scaler.step(optimizer)
             grad_scaler.update()
@@ -297,7 +319,8 @@ def main():
         scheduler.step()
         train_loss = total_loss / max(1, count)
         val_loss, val_psnr, val_lpips = evaluate(
-            model, val_loader, device, amp, lpips_model, args.lpips_weight)
+            model, val_loader, device, amp, lpips_model, args.lpips_weight,
+            args.grad_weight)
         elapsed = time.perf_counter() - started
         writer.writerow([epoch + 1, f"{train_loss:.6f}", f"{val_loss:.6f}",
                          f"{val_psnr:.4f}", f"{val_lpips:.5f}",

@@ -20,7 +20,8 @@ Scenes cover text/glyphs, HUD masks, thin lines, hard edges, noise and
 compression-like artifacts, particles/transparency, varied spatial frequencies
 and high contrast. `--stylized` optionally adds seven procedural
 stylized/natural training scenes (meadow, rocks, forest, dusk, town, foliage
-and stylized HUD). The split is by scene name.
+and stylized HUD); `--ui` adds dark/light UI menu scenes and a thin-motion
+scene (20 training scenes total with both flags). The split is by scene name.
 
 Example:
 
@@ -80,6 +81,10 @@ SPLITS = {
     "stylized_town": "train",
     "stylized_foliage": "train",
     "stylized_hud": "train",
+    # UI/thin-motion v4 training scenes (optional via --ui).
+    "ui_dark": "train",
+    "ui_light": "train",
+    "thin_motion": "train",
 }
 LEGACY = {"pan", "occlude", "zoom", "static", "ghost"}
 EXTRA_SCENES = (
@@ -90,6 +95,7 @@ STYLIZED_SCENES = (
     "stylized_meadow", "stylized_rocks", "stylized_forest", "stylized_dusk",
     "stylized_town", "stylized_foliage", "stylized_hud",
 )
+UI_SCENES = ("ui_dark", "ui_light", "thin_motion")
 SCENES = (
     "pan", "occlude", "zoom", "text", "hud", "thin", "hard", "noise",
     "particles", "freq", "static", "glyph_grid", "ghost", "blocks",
@@ -1258,6 +1264,293 @@ def scene_stylized_hud(width, height, t, rng):
     return _finish_stylized(image, width, height, rng), mask
 
 
+
+def _ui_colors(dark, rng):
+    if dark:
+        accent = [tuple(int(v) for v in rng.integers(80, 256, size=3))
+                  for _ in range(4)]
+        return {
+            "bg": (8, 10, 16), "bg2": (14, 18, 28),
+            "panel": (18, 21, 30), "panel2": (24, 27, 38),
+            "border": (48, 54, 70), "text": (222, 226, 236),
+            "dim": (128, 138, 160), "accent": accent,
+            "track": (45, 50, 66), "button": (30, 34, 46),
+        }
+    accent = [(38, 105, 210), (30, 145, 110), (190, 80, 40),
+              (125, 68, 190)]
+    rng.shuffle(accent)
+    return {
+        "bg": (232, 234, 240), "bg2": (218, 222, 232),
+        "panel": (245, 246, 250), "panel2": (228, 232, 241),
+        "border": (176, 184, 202), "text": (28, 32, 44),
+        "dim": (95, 104, 125), "accent": accent,
+        "track": (196, 204, 220), "button": (225, 229, 239),
+    }
+
+
+def _draw_ui_text(image, mask, xy, text, size, fill, mask_items=True):
+    draw = ImageDraw.Draw(image)
+    font = load_font(size)
+    draw.text(xy, text, font=font, fill=fill)
+    if mask is not None and mask_items:
+        mdraw = ImageDraw.Draw(mask)
+        bbox = mdraw.textbbox(xy, text, font=font)
+        mdraw.rectangle(bbox, fill=255)
+
+
+def scene_ui(width, height, t, rng, dark=True):
+    pal = _ui_colors(dark, rng)
+    yy = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+    top = np.asarray(pal["bg"], dtype=np.float32)[None, None, :]
+    bot = np.asarray(pal["bg2"], dtype=np.float32)[None, None, :]
+    base = np.broadcast_to(top * (1 - yy) + bot * yy,
+                           (height, width, 3)).copy()
+    # Subtle vignette and procedural grain.
+    gy, gx = np.mgrid[0:height, 0:width].astype(np.float32)
+    nx = (gx / width - 0.5) * 2.0
+    ny = (gy / height - 0.5) * 2.0
+    vig = np.clip(1.0 - 0.22 * (nx * nx + ny * ny), 0.55, 1.0)
+    noise = (value_noise(width, height, 48, 27, rng) - 0.5) * 0.045
+    base = np.clip(base * vig[..., None] + noise[..., None] * 255.0, 0.0,
+                   255.0)
+    image = rgb_image(base / 255.0)
+    draw = ImageDraw.Draw(image)
+    mask = Image.new("L", (width, height), 0)
+    mdraw = ImageDraw.Draw(mask)
+    s = height / 720.0
+    f = lambda ratio: load_font(ratio * height)
+    outline_w = max(1, int(round(1.5 * s)))
+
+    def panel(box, fill=None, outline=True, mask_panel=True):
+        fill = fill or pal["panel"]
+        draw.rectangle(box, fill=fill,
+                       outline=pal["border"] if outline else None,
+                       width=outline_w)
+        if mask_panel:
+            mdraw.rectangle(box, outline=255, width=max(1, outline_w))
+
+    # Top navigation bar with many small labels.
+    nav_y = int(0.035 * height)
+    nav = ["GENERAL", "DISPLAY", "AUDIO", "CONTROLS", "VIDEO", "INTERFACE"]
+    nf = f(0.020)
+    x = int(0.045 * width)
+    for i, label in enumerate(nav):
+        active = (i == (int(rng.integers(len(nav))) if t < 0.5 else
+                        (i + 1) % len(nav)))
+        col = pal["accent"][0] if active else pal["dim"]
+        _draw_ui_text(image, mask, (x, nav_y), label, 0.020 * height, col)
+        if active:
+            draw.rectangle([x, nav_y + int(0.030 * height),
+                            x + int(0.085 * width),
+                            nav_y + int(0.033 * height)],
+                           fill=pal["accent"][0])
+        x += int(0.095 * width)
+    draw.line([(0, int(0.078 * height)), (width, int(0.078 * height))],
+              fill=pal["border"], width=outline_w)
+
+    # Sidebar list with small boxes.
+    side = [int(0.03 * width), int(0.10 * height),
+            int(0.27 * width), int(0.88 * height)]
+    panel(side)
+    for row in range(9):
+        y0 = side[1] + int(0.035 * height) + row * int(0.065 * height)
+        selected = row == int((t * 3 + rng.integers(0, 2)) % 9)
+        box = [side[0] + int(0.018 * width), y0,
+               side[2] - int(0.018 * width), y0 + int(0.050 * height)]
+        draw.rectangle(box, fill=pal["panel2"] if selected else pal["panel"],
+                       outline=pal["accent"][0] if selected else pal["border"],
+                       width=outline_w)
+        _draw_ui_text(image, mask, (box[0] + int(0.012 * width),
+                                   box[1] + int(0.012 * height)),
+                      f"Option {row + 1:02d}", 0.020 * height,
+                      pal["text"] if selected else pal["dim"])
+        if selected:
+            mdraw.rectangle(box, outline=255, width=max(1, outline_w))
+
+    # Main settings rows: tiny labels, values, sliders and toggles.
+    main_x0 = int(0.32 * width)
+    main_x1 = int(0.69 * width)
+    table = [main_x0, int(0.11 * height), main_x1, int(0.74 * height)]
+    panel(table)
+    rows = 10
+    for row in range(rows):
+        y0 = table[1] + int(0.025 * height) + row * int(0.058 * height)
+        draw.line([(main_x0, y0 + int(0.045 * height)),
+                   (main_x1, y0 + int(0.045 * height))],
+                  fill=pal["border"], width=max(1, int(s)))
+        label = ["Display Mode", "Resolution", "Quality", "VSync", "HDR",
+                 "Framerate", "Anti-Aliasing", "Texture Detail", "Effects",
+                 "Window Mode"][row]
+        _draw_ui_text(image, mask, (main_x0 + int(0.018 * width), y0),
+                      label, 0.021 * height, pal["text"])
+        if row in (0, 1, 2, 9):
+            val = ["Windowed", "1280 x 720", "High", "Borderless"][
+                (row + int(rng.integers(0, 3))) % 4]
+            _draw_ui_text(image, mask,
+                          (main_x1 - int(0.13 * width), y0), val,
+                          0.021 * height, pal["accent"][1])
+        elif row in (3, 4, 8):
+            # Toggle switch.
+            tw = int(0.036 * width)
+            tx = main_x1 - tw - int(0.025 * width)
+            ty = y0 + int(0.004 * height)
+            on = (row + int(t > 0.33)) % 2 == 0
+            draw.rounded_rectangle(
+                [tx, ty, tx + tw, ty + int(0.022 * height)],
+                radius=int(0.011 * height),
+                fill=pal["accent"][1] if on else pal["track"],
+                outline=pal["border"], width=outline_w)
+            cx = tx + tw - int(0.011 * height) if on else tx + int(0.011 * height)
+            cy = ty + int(0.011 * height)
+            r = int(0.009 * height)
+            draw.ellipse([cx - r, cy - r, cx + r, cy + r],
+                         fill=pal["text"])
+            mdraw.rectangle([tx, ty, tx + tw, ty + int(0.022 * height)],
+                            outline=255, width=max(1, outline_w))
+        else:
+            # Slider track/fill/knob.
+            sx0 = main_x1 - int(0.25 * width)
+            sx1 = main_x1 - int(0.025 * width)
+            sy = y0 + int(0.012 * height)
+            frac = 0.25 + 0.5 * ((row * 0.17 + 0.2 * np.sin(t * 2.2 + row)) % 1.0)
+            draw.line([(sx0, sy), (sx1, sy)], fill=pal["track"],
+                      width=max(2, int(3 * s)))
+            fillx = int(sx0 + (sx1 - sx0) * frac)
+            draw.line([(sx0, sy), (fillx, sy)], fill=pal["accent"][0],
+                      width=max(2, int(3 * s)))
+            draw.ellipse([fillx - int(4 * s), sy - int(4 * s),
+                          fillx + int(4 * s), sy + int(4 * s)],
+                         fill=pal["text"], outline=pal["border"])
+            mdraw.rectangle([sx0, sy - int(4 * s), sx1, sy + int(4 * s)],
+                            fill=255)
+
+    # Right-side preview / info panel with bold frames and tiny values.
+    right = [int(0.73 * width), int(0.11 * height),
+             int(0.97 * width), int(0.74 * height)]
+    panel(right)
+    _draw_ui_text(image, mask, (right[0] + int(0.018 * width),
+                               right[1] + int(0.022 * height)),
+                  "PREVIEW / STATUS", 0.021 * height, pal["dim"])
+    for i in range(4):
+        bx = right[0] + int(0.025 * width)
+        by = right[1] + int(0.085 * height) + i * int(0.145 * height)
+        bw = int(0.16 * width); bh = int(0.085 * height)
+        draw.rectangle([bx, by, bx + bw, by + bh],
+                       fill=pal["panel2"], outline=pal["border"],
+                       width=outline_w)
+        for j in range(3):
+            yy2 = by + int(0.022 * height) + j * int(0.022 * height)
+            draw.line([(bx + int(0.015 * width), yy2),
+                       (bx + int((0.05 + 0.03 * j) * width), yy2)],
+                      fill=pal["accent"][(i + j) % 4],
+                      width=max(1, int(1.5 * s)))
+    # Bottom action buttons.
+    bx0 = int(0.73 * width)
+    by0 = int(0.82 * height)
+    for i, label in enumerate(("APPLY", "CANCEL")):
+        box = [bx0 + i * int(0.12 * width), by0,
+               bx0 + i * int(0.12 * width) + int(0.105 * width),
+               by0 + int(0.070 * height)]
+        panel(box, fill=pal["button"])
+        _draw_ui_text(image, mask, (box[0] + int(0.022 * width),
+                                   box[1] + int(0.018 * height)), label,
+                      0.023 * height,
+                      pal["accent"][0] if i == 0 else pal["dim"])
+
+    # Centered modal with a title, short text, and two buttons.
+    if rng.random() < 0.85:
+        mw = int(0.34 * width); mh = int(0.25 * height)
+        mx = int((width - mw) * 0.5 + 0.02 * width)
+        my = int((height - mh) * 0.46 + 0.02 * height * np.sin(t * 1.5))
+        panel([mx, my, mx + mw, my + mh], fill=pal["panel2"])
+        _draw_ui_text(image, mask, (mx + int(0.025 * width),
+                                   my + int(0.022 * height)),
+                      "Apply Changes?", 0.027 * height, pal["text"])
+        _draw_ui_text(image, mask, (mx + int(0.025 * width),
+                                   my + int(0.070 * height)),
+                      "Some settings will reload.", 0.018 * height,
+                      pal["dim"])
+        bw = int(0.085 * width); bh = int(0.038 * height)
+        for i, label in enumerate(("APPLY", "CANCEL")):
+            bx = mx + int(0.045 * width) + i * int(0.115 * width)
+            byy = my + mh - bh - int(0.035 * height)
+            draw.rectangle([bx, byy, bx + bw, byy + bh],
+                           fill=pal["button"],
+                           outline=pal["accent"][0] if i == 0 else pal["border"],
+                           width=outline_w)
+            _draw_ui_text(image, mask, (bx + int(0.014 * width),
+                                       byy + int(0.010 * height)), label,
+                          0.020 * height,
+                          pal["text"] if i == 0 else pal["dim"])
+    # Footer hints.
+    _draw_ui_text(image, mask, (int(0.04 * width), int(0.93 * height)),
+                  "ESC  Back     ENTER  Select     TAB  Next", 0.020 * height,
+                  pal["dim"])
+    return _finish_stylized(image, width, height, rng, grain=0.0), mask
+
+
+def scene_ui_dark(width, height, t, rng):
+    return scene_ui(width, height, t, rng, dark=True)
+
+
+def scene_ui_light(width, height, t, rng):
+    return scene_ui(width, height, t, rng, dark=False)
+
+
+def scene_thin_motion(width, height, t, rng):
+    pal = _stylized_palette(rng)
+    s = height / 720.0
+    image = _sky_image(width, height, pal)
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    # Background textured wall strips for contrast.
+    for i in range(14):
+        x = int((i / 13.0 + 0.02 * np.sin(t * 2 + i)) * width)
+        draw.rectangle([x - 6 * s, 0, x + 6 * s, height],
+                       fill=pal["mount"] + (80,))
+    # Moving thin fences/wires/grass-like strands at multiple depths.
+    phases = [rng.uniform(0, 6.28) for _ in range(10)]
+    for layer in range(5):
+        alpha = int(70 + layer * 42)
+        col = (pal["snow"] if layer % 2 == 0 else pal["outline"]) + (alpha,)
+        lw = max(1, int(round((1.0 + 0.55 * layer) * s)))
+        amp = (8 + 12 * layer) * s
+        for strand in range(int(rng.integers(9, 16))):
+            x0 = rng.uniform(-0.05, 1.05) * width
+            phase = phases[(layer + strand) % len(phases)]
+            points = []
+            for j in range(15):
+                u = j / 14.0
+                x = x0 + u * width * (0.25 + 0.12 * layer) + \
+                    0.12 * width * np.sin(t * 2.5 + phase)
+                y = height * (0.18 + 0.75 * u) + \
+                    amp * np.sin(6.0 * u + phase + t * 4.0) * (0.4 + 0.5 * u)
+                points.append((x, y))
+            # Slight motion ghost trail.
+            ghost = pal["snow"] + (max(18, alpha // 4),)
+            draw.line([(px - 4 * s, py) for px, py in points],
+                      fill=ghost, width=lw)
+            draw.line(points, fill=col, width=lw)
+    # Sharp foreground strands and tiny bright knots.
+    for i in range(int(rng.integers(70, 130))):
+        x = rng.uniform(0, 1) * width
+        y = rng.uniform(0.25, 1.0) * height
+        length = rng.uniform(0.05, 0.18) * height
+        lean = rng.uniform(-0.08, 0.08) * width + 0.04 * width * np.sin(t * 3 + i)
+        col = [pal["grass_light"], pal["snow"], pal["accent"], pal["leaf_bright"]][i % 4]
+        draw.line([(x, y), (x + lean, y - length)],
+                  fill=col + (220,), width=max(1, int(round(rng.uniform(1, 2.5) * s))))
+    for _ in range(int(rng.integers(35, 85))):
+        x = rng.uniform(0, width); y = rng.uniform(0, height)
+        r = rng.uniform(1.5, 4.0) * s
+        col = pal["accent"] if rng.random() < 0.5 else pal["snow"]
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=col + (230,))
+    image = composite_overlay(image, overlay)
+    # Slight forward motion blur / softened haze only on the moving overlay
+    # effect is represented by the ghost strokes; base stays crisp.
+    return np.clip(float_image(image) * 1.05, 0.0, 1.0), None
+
+
 NEW_RENDERERS = {
     "text": scene_text,
     "glyph_grid": scene_glyph_grid,
@@ -1287,6 +1580,9 @@ NEW_RENDERERS = {
     "stylized_town": scene_stylized_town,
     "stylized_foliage": scene_stylized_foliage,
     "stylized_hud": scene_stylized_hud,
+    "ui_dark": scene_ui_dark,
+    "ui_light": scene_ui_light,
+    "thin_motion": scene_thin_motion,
 }
 
 
@@ -1362,6 +1658,8 @@ def main():
                         help="Generate the gate-abstention training variants.")
     parser.add_argument("--stylized", action="store_true",
                         help="Include the procedural stylized training scenes.")
+    parser.add_argument("--ui", action="store_true",
+                        help="Include UI menu and thin-motion training scenes.")
     args = parser.parse_args()
     if args.frames < 1:
         raise SystemExit("--frames must be positive")
@@ -1374,6 +1672,8 @@ def main():
     scenes = EXTRA_SCENES if args.gate_extra else SCENES
     if args.stylized:
         scenes = tuple(scenes) + STYLIZED_SCENES
+    if args.ui:
+        scenes = tuple(scenes) + UI_SCENES
     if args.scenes:
         requested = tuple(part.strip() for part in args.scenes.split(",")
                           if part.strip())
@@ -1426,7 +1726,8 @@ def main():
               + (" + mask" if has_mask else ""), flush=True)
 
     manifest = {
-        "name": "synthetic-scaler-lab-v3" if args.stylized
+        "name": "synthetic-scaler-lab-v4" if args.ui and args.stylized
+                else "synthetic-scaler-lab-v3" if args.stylized
                 else "synthetic-scaler-lab-v2",
         "license": "MIT (procedural generator and generated pixels)",
         "scale": 2,
