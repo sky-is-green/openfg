@@ -109,7 +109,8 @@ files and live channel as the GUI:
 - **Dashboard**: active-game panel with state/FPS/VRR/gate/benchmark readouts,
   clickable quick controls (overlay, pause, benchmark, attach/detach, reset,
   multiplier, fill/target/cap), benchmark percentile bars, and config/library
-  summary,
+  summary. Quick controls persist to `conf.toml` even with no active game and
+  apply live when a game is running (pause/attach are runtime-only),
 - **Live**: clickable runtime rows and live overlay layout, apply/reset layout,
 - **Config**: sectioned editor (frame generation, overlay, gate/pacing/
   telemetry, video, hotkeys) with popup inputs/choice/multi-select editors,
@@ -307,11 +308,26 @@ pause/resume, stopping/starting at the activation gate) instead of blinking
 back to zero. The overlay-only path is fenced so it cannot overwrite its text
 buffer or reuse its command buffer while the GPU is still reading it.
 
-The layer still starts with the saved TOML config; live changes are stored
-for the active process in `$XDG_STATE_HOME/openfg/control` (default
-`~/.local/state/openfg/control`; shared between the host and Steam/Proton
-containers) and do not edit `conf.toml`. A new game process starts from its
-config again. The control file also accepts `attached = true|false` for a pid:
+The layer still starts with the saved TOML config; raw runtime overrides from
+the OSD/tray/`openfg-cli control` are stored for the active process in
+`$XDG_STATE_HOME/openfg/control` (default `~/.local/state/openfg/control`;
+shared between the host and Steam/Proton containers) and do not edit
+`conf.toml`. A new game process starts from its config again.
+
+Persistent settings are shared by the GUI and both CLI UI modes in the same
+files: `conf.toml` (main settings), `profiles/*.toml`, `games.json` and the
+themes folder. The interactive CLI UI's quick/live-style controls (overlay
+toggle, benchmark toggle, multiplier, fill/target/cap, overlay layout/theme/
+items) validate and save directly to `conf.toml` even when no game is running,
+and additionally apply live when a game is active. Only genuinely live
+actions — pause, attach/detach and resetting live overrides — require an
+active game. The control panel watches `conf.toml` and automatically reloads
+changes made by the CLI or by hand when it has no unsaved edits; if you have
+unsaved control-panel edits it shows a "click Revert" notice instead of
+overwriting them. Game/profile/theme lists are re-read when the panel opens or
+the games list changes.
+
+The control file also accepts `attached = true|false` for a pid:
 `true` activates generation for that process live even when `enabled` is false
 or the process is not saved/video-matched; `false` detaches it even when a
 config or profile would auto-start; omitting the key falls back to the config.

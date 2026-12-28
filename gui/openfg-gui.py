@@ -34,6 +34,7 @@ from openfg_config import (
 )
 from openfg_shared import (
     config_path,
+    config_stamp,
     control_path as shared_control_path,
     gui_socket_path,
     launch_terminal,
@@ -2111,6 +2112,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pacing.currentIndexChanged.connect(self._update_target_note)
         self._update_target_note()
         self._update_summary()
+        self._config_stamp = config_stamp()
+        self._config_conflict_stamp = None
         self._live_timer.start()
         self._refresh_live_status()
 
@@ -2202,6 +2205,15 @@ class MainWindow(QtWidgets.QMainWindow):
                         short_path(openfg_games.profile_path_for(process)))
             item.setToolTip(tip)
             self.games_list.addItem(item)
+        self._games_stamp = self._games_file_stamp()
+
+    @staticmethod
+    def _games_file_stamp():
+        try:
+            info = openfg_games.games_path().stat()
+        except OSError:
+            return None
+        return (info.st_mtime_ns, info.st_size)
 
     def scan_steam_library(self) -> None:
         existing = [game.get("process", "")
@@ -2545,9 +2557,53 @@ class MainWindow(QtWidgets.QMainWindow):
         if hasattr(self, "target_note"):
             self._update_cadence_note()
 
+    def _has_unsaved_edits(self) -> bool:
+        try:
+            current = self._collect()
+        except Exception:
+            return True
+
+        def normalize(config: dict):
+            item = dict(config)
+            item["overlay_items"] = tuple(
+                sorted(str(value)
+                       for value in item.get("overlay_items", [])))
+            item["video_processes"] = tuple(
+                str(value) for value in item.get("video_processes", []))
+            return item
+
+        return normalize(current) != normalize(self.config)
+
+    def _refresh_config_from_disk(self) -> None:
+        if not hasattr(self, "_config_stamp"):
+            return
+        stamp = config_stamp()
+        if stamp == self._config_stamp:
+            return
+        if QtWidgets.QApplication.activeModalWidget() is not None:
+            return
+        if self._has_unsaved_edits():
+            if self._config_conflict_stamp != stamp:
+                self._config_conflict_stamp = stamp
+                self._set_status(
+                    "Configuration changed on disk; click Revert to load it.",
+                    False)
+            return
+        self._config_stamp = stamp
+        self._config_conflict_stamp = None
+        self._load_config_from_disk()
+        self.refresh_games_list()
+        self._set_status(
+            f"Configuration changed on disk; reloaded "
+            f"{short_path(config_path())}.", False)
+
     def _refresh_live_status(self) -> None:
         if not hasattr(self, "game_status_label"):
             return
+        self._refresh_config_from_disk()
+        games_stamp = self._games_file_stamp()
+        if games_stamp != getattr(self, "_games_stamp", None):
+            self.refresh_games_list()
         if self._attach_pending is not None or self._pick_proc is not None:
             return
         status = read_status()
@@ -3340,6 +3396,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_status(f"Cannot write {config_path()}: {error}", True)
             return
         self.config = config
+        self._config_stamp = config_stamp()
+        self._config_conflict_stamp = None
         ok, message = run_cli_validate()
         if ok:
             self._set_status(f"Saved {short_path(config_path())}. {message}", False)
@@ -3618,6 +3676,12 @@ If display detection fails, add OPENFG_REFRESH=165.
             QtCore.QUrl.fromLocalFile(str(path.parent)))
 
     def reload(self) -> None:
+        self._load_config_from_disk()
+        self._config_stamp = config_stamp()
+        self._config_conflict_stamp = None
+        self._set_status(f"Reverted to {short_path(config_path())}.")
+
+    def _load_config_from_disk(self) -> None:
         self.config = load_config()
         self.enabled.setChecked(self.config["enabled"])
         self.cross_gpu.setChecked(self.config["cross_gpu"])
@@ -3689,7 +3753,6 @@ If display detection fails, add OPENFG_REFRESH=165.
         for key, edit in self.hotkey_edits.items():
             edit.setKeySequence(QtGui.QKeySequence(self.config[key]))
         self._update_cap_state()
-        self._set_status(f"Reverted to {short_path(config_path())}.")
 
 
 class GuiServer(QtCore.QObject):

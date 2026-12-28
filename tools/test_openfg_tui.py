@@ -248,7 +248,7 @@ class TuiTest(unittest.TestCase):
             term.read(0.2)
             term.write("\t")  # Config -> Overlay tab
             term.read(0.4)
-            self.assertIn("LIVE OVERLAY LAYOUT", term.clean())
+            self.assertIn("OVERLAY LAYOUT", term.clean())
         finally:
             code = term.close()
         self.assertEqual(code, 0)
@@ -338,21 +338,21 @@ class TuiTest(unittest.TestCase):
             # Click Fill target row -> input popup -> Esc cancels.
             term.click(10, 11)
             term.read(0.4)
-            self.assertIn("Live fill target", term.clean())
+            self.assertIn("Fill target", term.clean())
             term.write("\x1b")
             term.read(0.3)
             self.assertNotIn("fill_fps", self.control_text())
             # Click Multiplier row -> choice popup -> Down + Enter -> 3x.
             term.click(10, 10)
             term.read(0.4)
-            self.assertIn("Live multiplier", term.clean())
+            self.assertIn("Multiplier", term.clean())
             term.write("\x1b[B\r")
             term.read(0.4)
             self.assertIn("multiplier = 3", self.control_text())
             # Click overlay Items row -> multiselect -> toggle fps off -> OK.
             term.click(60, 13)
             term.read(0.4)
-            self.assertIn("Live overlay items", term.clean())
+            self.assertIn("Overlay items", term.clean())
             term.write(" \r")
             term.read(0.4)
             self.assertIn("overlay_items = mode,state", self.control_text())
@@ -368,6 +368,61 @@ class TuiTest(unittest.TestCase):
             term.read(0.4)
             saved = (self.root / "config/openfg/conf.toml").read_text()
             self.assertIn('theme = "mine"', saved)
+        finally:
+            code = term.close()
+        self.assertEqual(code, 0)
+
+    def test_settings_work_without_active_game(self):
+        term = TuiPty(self.env, cols=100, rows=30)
+        conf = self.root / "config/openfg/conf.toml"
+        try:
+            term.read(0.8)
+            self.assertIn("no active game", term.clean())
+            # Dashboard Overlay toggle saves to conf.toml without a game.
+            term.click(56, 5)
+            term.read(0.5)
+            saved = conf.read_text()
+            self.assertIn("overlay = false", saved)
+            self.assertIn("saved to conf.toml", term.clean())
+            self.assertFalse((self.root / "state/openfg/control").exists())
+
+            # Live tab works without a game and persists changes.
+            term.buffer.clear()
+            term.write("2")
+            term.read(0.4)
+            self.assertIn("RUNTIME CONTROLS", term.clean())
+            term.click(10, 11)  # Fill target row
+            term.read(0.4)
+            term.write("144\r")
+            term.read(0.5)
+            self.assertIn("fill_fps = 144", conf.read_text())
+            term.click(10, 10)  # Multiplier row -> choice popup
+            term.read(0.4)
+            term.write("\x1b[B\r")  # 2x -> 3x
+            term.read(0.5)
+            self.assertIn("multiplier = 3", conf.read_text())
+            term.click(10, 7)  # Overlay toggle
+            term.read(0.4)
+            self.assertIn("overlay = true", conf.read_text())
+            term.click(10, 9)  # Benchmark toggle
+            term.read(0.4)
+            self.assertIn("benchmark = true", conf.read_text())
+            # Pause is runtime-only: warn and don't invent a config key.
+            term.buffer.clear()
+            term.click(10, 8)
+            term.read(0.4)
+            self.assertIn("runtime-only", term.clean())
+            self.assertNotIn("paused =", conf.read_text())
+
+            # Overlay tab theme change saves to conf.toml with no game.
+            term.buffer.clear()
+            term.write("4")
+            term.read(0.4)
+            term.click(10, 13)  # Theme row in Overlay layout
+            term.read(0.4)
+            term.write("\x1b[B\r")  # default -> mine
+            term.read(0.5)
+            self.assertIn('theme = "mine"', conf.read_text())
         finally:
             code = term.close()
         self.assertEqual(code, 0)

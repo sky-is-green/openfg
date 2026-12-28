@@ -294,8 +294,13 @@ between them:
     compact config scrolls with the wheel/PgUp/PgDn when fields do not fit.
     Click every tab
     and confirm it switches; click Dashboard quick-control chips (Overlay,
-    Pause, Bench, Attach/Detach, Reset, multiplier, Fill/Target/Cap) and
-    verify `control` updates without restarting a game. Click live-control rows
+    Pause, Bench, Attach/Detach, Reset, multiplier, Fill/Target/Cap) with a
+    game running and verify `control` updates without restarting a game and
+    `conf.toml` also saves the persistent settings. Then close the game (no
+    active status) and verify Overlay/Bench/multiplier/Fill/Start-below/Cap and
+    the Overlay layout/theme/items rows still edit and save `conf.toml` without
+    error, while Pause/Attach/Detach explain they are runtime-only. Confirm the
+    same no-game persistence in `--plain` mode. Click live-control rows
     to open choice/input popups (type to replace selected text, `Esc` cancels,
     `Enter` submits, popup buttons are clickable), toggle overlay items in the
     multi-select popup, and verify live overlay layout apply/reset. Edit and
@@ -310,9 +315,14 @@ between them:
     press **Switch to CLI** at the bottom: a terminal should open on the CLI UI
     and the control panel should hide; choose **Switch to OpenFG Control (GUI)**
     in the CLI menu and confirm the existing control panel reappears (no
-    duplicate GUI process). Confirm `OPENFG_TERMINAL` overrides the terminal
-    command and a missing terminal shows a clear status error without hiding
-    the panel.
+    duplicate GUI process). Open the GUI with no unsaved edits, change a
+    setting from the CLI UI (e.g. multiplier or overlay theme), and confirm
+    the GUI auto-reloads `conf.toml` and shows the new value with a
+    "changed on disk" notice; make an unsaved GUI widget change, change the
+    file externally again, and confirm the GUI keeps the unsaved value and
+    shows the "click Revert" notice until Revert is pressed. Confirm
+    `OPENFG_TERMINAL` overrides the terminal command and a missing terminal
+    shows a clear status error without hiding the panel.
 
 ## Synthetic present benchmark
 

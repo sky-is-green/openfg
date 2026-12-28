@@ -1305,8 +1305,7 @@ class TuiApp:
         ]
         for value in (2, 3, 4):
             items.append(("button", f"{value}x",
-                          lambda v=value: self.live_control_update(
-                              {"multiplier": v}),
+                          lambda v=value: self.set_multiplier(v),
                           value == mult, "normal" if value == mult else "off"))
         items.extend([
             ("button", fill_label, self._edit_live_fill, False, "normal"),
@@ -1807,6 +1806,7 @@ class TuiApp:
         return mapping.get(key)
 
     def live_control_update(self, updates):
+        """Write runtime-only control overrides for the active game."""
         status = active_status()
         self.refresh_lists()
         if not status:
@@ -1821,42 +1821,122 @@ class TuiApp:
         self.external_sig = None
         return True
 
+    def save_main_config_values(self, updates: dict):
+        """Validate and save persistent settings to conf.toml."""
+        config = load_config()
+        candidate = dict(config)
+        candidate.update(updates)
+        valid, message = validate_config_data(candidate)
+        if not valid:
+            self.set_message(message, "error")
+            return None
+        try:
+            save_config_to(config_path(), candidate)
+        except OSError as exc:
+            self.set_message(f"Cannot write {config_path()}: {exc}", "error")
+            return None
+        if self.config_kind == "main" and not self.config_dirty:
+            self.config = candidate
+        return candidate
+
+    def update_setting(self, config_updates: dict, live_updates=None,
+                       label: str = "Setting"):
+        """Save a setting to the shared conf.toml and apply it live if able.
+
+        Both the GUI and CLI read the same conf.toml, so persistent changes
+        work without an active game and transfer to the GUI. When a game is
+        running the same value is also written to the live control file.
+        """
+        candidate = self.save_main_config_values(config_updates)
+        if candidate is None:
+            return False
+        status = active_status()
+        live_text = ""
+        if live_updates and status:
+            pid = int(status.get("pid", 0))
+            if update_control(pid, live_updates):
+                live_text = f" and applied live to pid {pid}"
+            else:
+                self.set_message(
+                    f"{label} saved to conf.toml, but live control could "
+                    "not be written.", "warn")
+                self.external_sig = None
+                return True
+        suffix = (" (applies on next launch)"
+                  if not live_text and live_updates and not status else "")
+        self.set_message(f"{label} saved to conf.toml{live_text}{suffix}.",
+                         "ok")
+        self.external_sig = None
+        return True
+
     def toggle_live_key(self, key: str):
         status = active_status()
-        if not status:
-            self.set_message("No fresh active game.", "warn")
+        config = load_config()
+        if key in ("overlay", "benchmark"):
+            if status:
+                pid = int(status.get("pid", 0))
+                current = current_control_value(pid, key, status)
+                if current is None:
+                    current = bool(status.get(key, False))
+            else:
+                current = bool(config.get(key, False))
+            value = not bool(current)
+            self.update_setting(
+                {key: value}, {key: value} if status else None,
+                "Overlay" if key == "overlay" else "Benchmark recording")
             return
-        pid = int(status.get("pid", 0))
-        current = current_control_value(pid, key, status)
-        if current is None:
-            current = bool(status.get(key, False))
-        self.live_control_update({key: not bool(current)})
+        if key == "paused":
+            if not status:
+                self.set_message(
+                    "Pause generation is runtime-only and needs an active "
+                    "game.", "warn")
+                return
+            pid = int(status.get("pid", 0))
+            current = current_control_value(pid, key, status)
+            if current is None:
+                current = bool(status.get(key, False))
+            if update_control(pid, {"paused": not bool(current)}):
+                self.set_message(
+                    "Pause generation: "
+                    f"{'on' if not bool(current) else 'off'}.", "ok")
+                self.external_sig = None
+            else:
+                self.set_message("Cannot write live control.", "error")
+            return
+        self.live_control_update({key: not bool(config.get(key, False))})
+
+    def set_multiplier(self, value: int):
+        self.update_setting({"multiplier": int(value)},
+                            {"multiplier": int(value)}, "Multiplier")
 
     def edit_live_multiplier(self):
         status = active_status()
-        current = None
+        raw = None
         if status:
             raw = self.dashboard_effective("multiplier", status, load_config())
-            current = f"{int(raw)}x" if raw else None
-        options = [("2", "2x"), ("3", "3x"), ("4", "4x")]
-        choice = self.run_choice("Live multiplier",
+        else:
+            raw = load_config().get("multiplier", 2)
+        current = f"{int(raw)}x" if raw else None
+        choice = self.run_choice("Multiplier",
                                  [(str(v), f"{v}x") for v in (2, 3, 4)],
                                  current=current[0] if current else None)
         if choice:
-            self.live_control_update({"multiplier": int(choice)})
+            self.set_multiplier(int(choice))
 
     def _edit_live_fill(self):
         status = active_status()
-        raw = None
         if status:
             raw = self.dashboard_effective("fill_fps", status, load_config())
+        else:
+            raw = load_config().get("fill_fps", 0)
         chosen = self.run_input(
-            "Live fill target", "Presented fill rate",
+            "Fill target", "Presented fill rate",
             str(int(raw)) if raw is not None else "0",
             " -1 = auto display refresh, 0 = off, 1..1000 fps",
             validator=self._validate_int(-1, 1000))
-        if chosen:
-            self.live_control_update({"fill_fps": int(chosen)})
+        if chosen is not None:
+            self.update_setting({"fill_fps": int(chosen)},
+                                {"fill_fps": int(chosen)}, "Fill target")
 
     def _validate_int(self, minimum: int, maximum: int):
         def validator(text):
@@ -1871,30 +1951,45 @@ class TuiApp:
 
     def _edit_live_target(self):
         status = active_status()
-        raw = None
         if status:
             raw = self.dashboard_effective("target_fps", status, load_config())
+        else:
+            raw = load_config().get("target_fps", 0)
         chosen = self.run_input(
-            "Live start-below source rate", "Source FPS gate",
+            "Start-below source rate", "Source FPS gate",
             str(int(raw)) if raw is not None else "0",
             " 0 = off; 20..1000 fps",
-            validator=self._validate_int(0, 1000))
-        if chosen:
-            self.live_control_update({"target_fps": int(chosen)})
+            validator=self._validate_target)
+        if chosen is not None:
+            self.update_setting({"target_fps": int(chosen)},
+                                {"target_fps": int(chosen)}, "Start below")
+
+    @staticmethod
+    def _validate_target(text):
+        try:
+            value = int(text)
+        except ValueError:
+            return False, "Enter an integer."
+        if not (value == 0 or 20 <= value <= 1000):
+            return False, "Must be 0 or 20..1000."
+        return True, ""
 
     def _edit_live_cap(self):
         status = active_status()
-        raw = None
         if status:
             raw = self.dashboard_effective("max_presented_fps", status,
                                            load_config())
+        else:
+            raw = load_config().get("max_presented_fps", 0)
         chosen = self.run_input(
-            "Live max presented cap", "Presented FPS cap",
+            "Max presented cap", "Presented FPS cap",
             str(int(raw)) if raw is not None else "0",
             " -1 = auto display refresh, 0 = off, 20..1000 fps",
             validator=lambda t: self._validate_cap(t))
-        if chosen:
-            self.live_control_update({"max_presented_fps": int(chosen)})
+        if chosen is not None:
+            self.update_setting({"max_presented_fps": int(chosen)},
+                                {"max_presented_fps": int(chosen)},
+                                "Max presented cap")
 
     @staticmethod
     def _validate_cap(text):
@@ -2119,8 +2214,7 @@ class TuiApp:
             for value in (2, 3, 4):
                 label = f"{value}x" if UNICODE else f"{value}x"
                 idx = canvas.add_focus(
-                    lambda v=value: self.live_control_update(
-                        {"multiplier": v}))
+                    lambda v=value: self.set_multiplier(v))
                 style = (ST.button_on if value == mult
                          else ST.button_off if not active
                          else ST.button)
@@ -2130,8 +2224,7 @@ class TuiApp:
                 canvas.put(bx, row, text, style)
                 canvas.add_click(
                     bx, row, text_width(text), 1,
-                    lambda v=value: self.live_control_update(
-                        {"multiplier": v}), idx)
+                    lambda v=value: self.set_multiplier(v), idx)
                 bx += text_width(text) + 1
             row += 1
         if row < ry + rh:
@@ -2157,8 +2250,8 @@ class TuiApp:
             row += 1
         if row + 1 < ry + rh:
             row += 1
-            hint = ("Click a chip to toggle or edit live. "
-                    "Changes apply without restarting the game.")
+            hint = ("Click a chip to toggle or edit. Changes save to conf.toml "
+                    "and apply live when a game is active.")
             for line in wrap_text(hint, rw)[:max(1, ry + rh - row)]:
                 canvas.put(rx, row, line, ST.dim)
                 row += 1
@@ -2300,53 +2393,57 @@ class TuiApp:
 
     def edit_live_overlay_field(self, key: str):
         status = active_status()
-        if not status:
-            self.set_message("No fresh active game to update.", "warn")
-            return
         config = load_config()
         value, _is_override = self.live_effective_layout(key, status, config)
+        label = FIELD_LABELS.get(key, key)
+
+        def commit(new_value):
+            self.update_setting(
+                {key: new_value},
+                {key: new_value} if status else None,
+                label)
+
         if key == "overlay_position":
-            choice = self.run_choice("Live overlay position",
+            choice = self.run_choice("Overlay position",
                                      [(p, p) for p in OVERLAY_POSITIONS],
                                      current=value)
             if choice:
-                self.live_control_update({"overlay_position": choice})
+                commit(choice)
         elif key == "overlay_font":
-            choice = self.run_choice("Live overlay font",
+            choice = self.run_choice("Overlay font",
                                      [(p, p) for p in OVERLAY_FONTS],
                                      current=value)
             if choice:
-                self.live_control_update({"overlay_font": choice})
+                commit(choice)
         elif key == "overlay_detail":
-            choice = self.run_choice("Live overlay detail",
+            choice = self.run_choice("Overlay detail",
                                      [(p, p) for p in OVERLAY_DETAILS],
                                      current=value)
             if choice:
-                self.live_control_update({"overlay_detail": choice})
+                commit(choice)
         elif key == "overlay_theme":
             options = [("default", "Default (neutral)")]
             options += [(tid, f"{name} ({tid})")
                         for tid, name in list_overlay_themes()]
             options.append(("__custom__", "Custom name or path..."))
-            choice = self.run_choice("Live overlay theme", options,
+            choice = self.run_choice("Overlay theme", options,
                                      current=str(value))
             if choice == "__custom__":
-                text = self.run_input("Live overlay theme", "Theme name or path",
+                text = self.run_input("Overlay theme", "Theme name or path",
                                       str(value), " default, id or path")
                 if text is not None:
-                    self.live_control_update({"overlay_theme": text})
+                    commit(text)
             elif choice:
-                self.live_control_update({"overlay_theme": choice})
+                commit(choice)
         elif key == "overlay_single_line":
-            self.live_control_update(
-                {"overlay_single_line": not bool(value)})
+            commit(not bool(value))
         elif key == "overlay_items":
             result = self.run_multiselect(
-                "Live overlay items", [(i, i) for i in OVERLAY_ITEMS],
+                "Overlay items", [(i, i) for i in OVERLAY_ITEMS],
                 list(value or []))
             if result is not None:
                 if result:
-                    self.live_control_update({"overlay_items": result})
+                    commit(result)
                 else:
                     self.set_message("Select at least one overlay item.",
                                      "warn")
@@ -2355,17 +2452,18 @@ class TuiApp:
                       "overlay_opacity": (0, 100, "0..100 %"),
                       "overlay_size": (0, 4, "0 = auto, 1..4")}
             lo, hi, hint = limits[key]
-            label = FIELD_LABELS.get(key, key)
             chosen = self.run_input(
-                f"Live {label}", label, str(int(value or 0)),
+                label, label, str(int(value or 0)),
                 " " + hint, validator=self._validate_int(lo, hi))
             if chosen is not None:
-                self.live_control_update({key: int(chosen)})
+                commit(int(chosen))
 
     def apply_saved_overlay_live(self):
         status = active_status()
         if not status:
-            self.set_message("No fresh active game.", "warn")
+            self.set_message(
+                "No active game; saved overlay settings are already in "
+                "conf.toml and apply on the next launch.", "warn")
             return
         config = load_config()
         updates = {
@@ -2447,8 +2545,9 @@ class TuiApp:
                      lambda: self.reset_live())
         row += 1
         if row + 2 < ly + lh:
-            hint = ("Live rows are clickable. Toggles apply immediately; "
-                    "numeric rows open an editor. Requires an active game.")
+            hint = ("Click a row to edit; changes save to conf.toml and "
+                    "apply live when a game is active. Pause/attach are "
+                    "runtime-only and need an active game.")
             for line in wrap_text(hint, lw)[:3]:
                 if row >= ly + lh:
                     break
@@ -2714,22 +2813,11 @@ class TuiApp:
         if not valid and theme_id != "default":
             self.set_message(message, "error")
             return
-        config = load_config()
-        config["overlay_theme"] = theme_id
-        valid_cfg, msg = validate_config_data(config)
-        if not valid_cfg:
-            self.set_message(msg, "error")
-            return
-        try:
-            save_config_to(config_path(), config)
-        except OSError as exc:
-            self.set_message(f"Cannot write config: {exc}", "error")
-            return
-        if self.config_kind == "main":
-            self.config = config
-            self.config_dirty = False
-        self.set_message(f"Saved overlay theme '{theme_id}' to conf.toml.",
-                         "ok")
+        status = active_status()
+        self.update_setting(
+            {"overlay_theme": theme_id},
+            {"overlay_theme": theme_id} if status else None,
+            f"Overlay theme '{theme_id}'")
 
     def draw_overlay(self, canvas: Canvas, x: int, y: int, w: int, h: int):
         status, fresh = self.status()
@@ -2743,11 +2831,13 @@ class TuiApp:
         right_x = left_x + left_w + 1
 
         lx, ly, lw, lh = canvas.box(
-            left_x, y, left_w, h, "LIVE OVERLAY LAYOUT")
+            left_x, y, left_w, h, "OVERLAY LAYOUT")
         row = ly
-        canvas.put(lx, row,
-                   f"target: {'pid ' + str(status.get('pid', 0)) if active else 'no active game'}",
-                   ST.green if active else ST.yellow)
+        target_text = (f"live: pid {status.get('pid', 0)} · changes save to "
+                       "conf.toml" if active else
+                       "no active game · edits save to conf.toml")
+        canvas.put(lx, row, truncate(target_text, lw),
+                   ST.green if active else ST.muted)
         row += 1
         canvas.put(lx, row, "─" * lw if UNICODE else "-" * lw, ST.border_dim)
         row += 1

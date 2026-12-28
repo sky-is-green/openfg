@@ -290,6 +290,34 @@ def _write_live(pid: int, updates: dict) -> bool:
     return False
 
 
+def _save_setting(updates: dict, label: str, live_updates=None) -> bool:
+    config = load_config()
+    candidate = dict(config)
+    candidate.update(updates)
+    valid, message = validate_config_data(candidate)
+    if not valid:
+        print(error_text(message))
+        return False
+    try:
+        save_config_to(config_path(), candidate)
+    except OSError as exc:
+        print(error_text(f"Cannot write {config_path()}: {exc}"))
+        return False
+    status = active_status()
+    if live_updates and status:
+        pid = int(status.get("pid", 0))
+        if not update_control(pid, live_updates):
+            print(error_text(
+                f"{label} saved to conf.toml, but live control could not "
+                "be written."))
+            return True
+        print(ok(f"{label} saved to conf.toml and applied live to pid "
+                 f"{pid}."))
+        return True
+    print(ok(f"{label} saved to conf.toml (applies on next launch)."))
+    return True
+
+
 def _toggle_live(pid: int, key: str, label: str) -> None:
     status = read_status()
     current = current_control_value(pid, key, status)
@@ -345,11 +373,10 @@ def _prompt_int(label: str, minimum: int, maximum: int):
 def live_overlay_menu() -> None:
     while True:
         clear_screen()
-        pid = target_pid()
-        if not pid:
-            pause()
-            return
-        print(bold(f"Live overlay layout for pid {pid}"))
+        status = active_status()
+        print(bold("Overlay layout"))
+        print(dim("Changes save to conf.toml and apply live when a game "
+                  "is active; no active game is required."))
         print("  1) Position")
         print("  2) Margin (0..512 px, 0 = auto)")
         print("  3) Opacity (0..100)")
@@ -427,7 +454,8 @@ def live_overlay_menu() -> None:
         else:
             print(error_text("Unknown choice."))
         if updates:
-            _write_live(pid, updates)
+            _save_setting(updates, "Overlay layout",
+                          updates if status else None)
         pause()
 
 
@@ -446,7 +474,7 @@ def overlay_menu() -> None:
             print("  user themes  : none (create .toml files in the themes folder)")
         print()
         print("  1) Edit saved overlay settings in conf.toml")
-        print("  2) Edit live overlay layout for the active game")
+        print("  2) Edit overlay layout (saves to conf.toml; live if active)")
         print("  3) Apply saved overlay layout live to the active game")
         print("  4) Reset live overlay layout overrides")
         print("  5) Manage / check user themes")
@@ -460,10 +488,14 @@ def overlay_menu() -> None:
         elif choice == "2":
             live_overlay_menu()
         elif choice == "3":
-            pid = target_pid()
-            if not pid:
+            status = active_status()
+            if not status:
+                print(error_text(
+                    "No active game; saved overlay settings are already in "
+                    "conf.toml and apply on the next launch."))
                 pause()
                 continue
+            pid = int(status.get("pid", 0))
             config = load_config()
             updates = {
                 "overlay": bool(config.get("overlay")),
@@ -483,9 +515,12 @@ def overlay_menu() -> None:
                       "keep it for future launches.")
             pause()
         elif choice == "4":
-            pid = target_pid()
-            if pid:
-                _reset_live(pid, overlay_only=True)
+            status = active_status()
+            if status:
+                _reset_live(int(status.get("pid", 0)), overlay_only=True)
+            else:
+                print(error_text(
+                    "Reset live layout needs an active game."))
             pause()
         elif choice == "5":
             themes_menu()
@@ -500,8 +535,9 @@ def live_controls_menu() -> None:
         print_header()
         print()
         print(bold("Live controls"))
-        print("Targets the fresh active game; all changes are mirrored to the "
-              "control file and apply without restarting.")
+        print("Changes save to conf.toml and apply live when a game is "
+              "active (no active game required). Pause and attach/detach are "
+              "runtime-only.")
         print("  1) Attach (attached = true)")
         print("  2) Detach / stop frame generation (attached = false)")
         print("  3) Toggle FPS overlay")
@@ -509,7 +545,7 @@ def live_controls_menu() -> None:
         print("  5) Toggle benchmark recording")
         print("  6) Set multiplier (2, 3 or 4)")
         print("  7) Set fill target (-1 auto, 0 off, 1..1000 fps)")
-        print("  8) Set start-below source rate (0..1000 fps)")
+        print("  8) Set start-below source rate (0=off, 20..1000 fps)")
         print("  9) Set max presented cap (-1 auto, 0 off, 20..1000 fps)")
         print(" 10) Overlay layout and theme")
         print(" 11) Reset all live overrides")
@@ -520,24 +556,52 @@ def live_controls_menu() -> None:
         if choice == "10":
             overlay_menu()
             continue
-        pid = target_pid()
-        if not pid:
-            pause()
-            continue
+        status = active_status()
+        pid = int(status.get("pid", 0)) if status else 0
+
+        def require_game(what):
+            if pid:
+                return True
+            print(error_text(
+                f"{what} is runtime-only and needs an active game."))
+            return False
+
+        config = load_config()
         if choice == "1":
-            _write_live(pid, {"attached": True})
+            if require_game("Attach"):
+                _write_live(pid, {"attached": True})
         elif choice == "2":
-            _write_live(pid, {"attached": False})
+            if require_game("Detach"):
+                _write_live(pid, {"attached": False})
         elif choice == "3":
-            _toggle_live(pid, "overlay", "FPS overlay")
+            current = (current_control_value(pid, "overlay", status)
+                       if pid else None)
+            if current is None:
+                current = (bool(status.get("overlay", False)) if status
+                           else bool(config.get("overlay", False)))
+            value = not bool(current)
+            if _save_setting({"overlay": value}, "FPS overlay",
+                             {"overlay": value} if pid else None):
+                print(f"FPS overlay: {'on' if value else 'off'}")
         elif choice == "4":
-            _toggle_live(pid, "paused", "Pause generation")
+            if require_game("Pause generation"):
+                _toggle_live(pid, "paused", "Pause generation")
         elif choice == "5":
-            _toggle_live(pid, "benchmark", "Benchmark recording")
+            current = (current_control_value(pid, "benchmark", status)
+                       if pid else None)
+            if current is None:
+                current = (bool(status.get("benchmark", False)) if status
+                           else bool(config.get("benchmark", False)))
+            value = not bool(current)
+            if _save_setting({"benchmark": value}, "Benchmark recording",
+                             {"benchmark": value} if pid else None):
+                print(f"Benchmark recording: {'on' if value else 'off'}")
         elif choice == "6":
             raw = ask("Multiplier [2, 3, 4]: ").strip()
             if raw in ("2", "3", "4"):
-                _write_live(pid, {"multiplier": int(raw)})
+                value = int(raw)
+                _save_setting({"multiplier": value}, "Multiplier",
+                              {"multiplier": value} if pid else None)
             elif raw:
                 print(error_text("Multiplier must be 2, 3 or 4."))
         elif choice == "7":
@@ -551,11 +615,17 @@ def live_controls_menu() -> None:
                 if value is None or value < -1 or value > 1000:
                     print(error_text("Fill target must be -1, 0 or 1..1000."))
                 else:
-                    _write_live(pid, {"fill_fps": value})
+                    _save_setting({"fill_fps": value}, "Fill target",
+                                  {"fill_fps": value} if pid else None)
         elif choice == "8":
             value = _prompt_int("Start-below source rate", 0, 1000)
             if value is not None:
-                _write_live(pid, {"target_fps": value})
+                if value != 0 and value < 20:
+                    print(error_text(
+                        "Start-below must be 0 or between 20 and 1000."))
+                else:
+                    _save_setting({"target_fps": value}, "Start below",
+                                  {"target_fps": value} if pid else None)
         elif choice == "9":
             raw = ask("Max presented (-1 auto, 0 off, 20..1000) "
                       "(blank cancels): ").strip()
@@ -568,9 +638,12 @@ def live_controls_menu() -> None:
                     print(error_text(
                         "Max presented must be -1, 0 or 20..1000."))
                 else:
-                    _write_live(pid, {"max_presented_fps": value})
+                    _save_setting({"max_presented_fps": value},
+                                  "Max presented cap",
+                                  {"max_presented_fps": value} if pid else None)
         elif choice == "11":
-            _reset_live(pid)
+            if require_game("Reset live overrides"):
+                _reset_live(pid)
         else:
             print(error_text("Unknown choice."))
         pause()

@@ -183,6 +183,30 @@ class CliUiTest(unittest.TestCase):
         self.run_ui(["2", "2", "0", "0"])
         self.assertIn("attached = false", self.control_path().read_text())
 
+    def test_settings_without_active_game(self):
+        output = self.run_ui([
+            "2",
+            "3",  # overlay on -> off (saved)
+            "6", "3",  # multiplier 3
+            "7", "144",  # fill 144
+            "9", "120",  # cap 120
+            "4",  # pause is runtime-only
+            "5",  # benchmark off -> on (saved)
+            "0", "0",
+        ])
+        self.assertIn("saved to conf.toml", output)
+        self.assertIn("runtime-only", output)
+        self.assertFalse(
+            (self.root / "state/openfg/control").exists())
+        import tomllib
+        data = tomllib.loads(
+            (self.root / "config/openfg/conf.toml").read_text())
+        self.assertFalse(data["openfg"]["overlay"])
+        self.assertEqual(data["openfg"]["multiplier"], 3)
+        self.assertEqual(data["openfg"]["fill_fps"], 144)
+        self.assertEqual(data["openfg"]["max_presented_fps"], 120)
+        self.assertTrue(data["openfg"]["benchmark"])
+
     def test_overlay_menu_and_live_apply(self):
         self.write_theme(
             "mine",
