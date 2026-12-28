@@ -183,8 +183,7 @@ def main():
     ood_rejected = 0
     dists_model = None
     if args.dists:
-        from piq import DISTS
-        dists_model = DISTS().to(scaler_lab.resolve_device("cpu")).eval()
+        dists_model = gate_common.load_dists(str(device))
 
     rows = []
     frames = 0

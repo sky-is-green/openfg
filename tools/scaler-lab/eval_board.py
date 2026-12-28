@@ -183,8 +183,7 @@ def main():
         args.checkpoint, device, fp16=device.type == "cuda")
     scale = int(model_config.get("scale", 2))
     lpips_model = gate_common.load_lpips(str(device), "alex")
-    from piq import DISTS
-    dists_model = DISTS().to(scaler_lab.resolve_device("cpu")).eval()
+    dists_model = gate_common.load_dists(str(device))
 
     gate_payload = joblib.load(args.gate)
     gate_model = gate_payload["logistic"]

@@ -31,7 +31,8 @@ import gate_common  # noqa: E402
 import scaler_lab  # noqa: E402
 
 
-def load_items(manifest_path, split, limit_per_scene, scenes=None):
+def load_items(manifest_path, split, limit_per_scene, scenes=None,
+               frame_indices=None):
     base, manifest = scaler_lab.load_manifest(manifest_path)
     scale = int(manifest.get("scale", 2))
     selected = [item for item in manifest["items"]
@@ -39,6 +40,11 @@ def load_items(manifest_path, split, limit_per_scene, scenes=None):
     if scenes:
         wanted = {name.strip() for name in scenes.split(",") if name.strip()}
         selected = [item for item in selected if item.get("scene") in wanted]
+    if frame_indices:
+        wanted = {int(part) for part in frame_indices.split(",")
+                  if part.strip()}
+        selected = [item for item in selected
+                    if int(item.get("frame_index", -1)) in wanted]
     if limit_per_scene > 0:
         grouped = defaultdict(list)
         for item in selected:
@@ -94,6 +100,8 @@ def main():
     parser.add_argument("--compare-name", default="compare")
     parser.add_argument("--split", default="test")
     parser.add_argument("--scenes", default="")
+    parser.add_argument("--frame-indices", default="",
+                        help="Optional comma-separated item frame_index filter")
     parser.add_argument("--limit-per-scene", type=int, default=0)
     parser.add_argument("--scaler-gpu", type=Path)
     parser.add_argument("--sharpness", type=float, default=4.0)
@@ -103,7 +111,8 @@ def main():
     args = parser.parse_args()
 
     base, items, scale = load_items(
-        args.manifest, args.split, args.limit_per_scene, args.scenes)
+        args.manifest, args.split, args.limit_per_scene, args.scenes,
+        args.frame_indices)
     easu_root = args.easu_root or (args.manifest.parent / "easu")
     device = scaler_lab.resolve_device(args.device)
     model, config = scaler_lab.load_neural_model(
