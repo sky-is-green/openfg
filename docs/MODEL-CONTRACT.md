@@ -153,6 +153,35 @@ The optional ncnn backend consumes a `.param` model produced by
 validation path, not the production runtime. The model package and weights
 stay local unless their licence explicitly allows redistribution.
 
+## Distribution and hosting
+
+Code and model weights live in separate repositories on purpose. The GitHub
+repository holds the MIT code, Vulkan runtime, training/evaluation tools,
+documentation and release history; a Hugging Face model repository holds the
+immutable model package (`model.ofg`, ONNX files, `config.json`,
+`provenance.json`, fixed test vectors and the model card). This keeps large
+binary/test-vector artifacts out of the code clone, lets model visibility and
+versioning/discussion follow Hugging Face conventions, and lets one runtime
+support multiple independently versioned model packages.
+
+The two sides must cross-link and pin the relationship instead of duplicating
+it:
+
+- the model card and README link to the GitHub source, runtime docs and
+  compatible code branch/release;
+- the GitHub docs link to the Hugging Face model repository and state the
+  package version/contract (`OFGNEUR1` v2 residual over EASU, 2x SDR hybrid);
+- `config.json` / `provenance.json` carry the package version, data statement,
+  licenses and file hashes; the app/runtime pins the contract version it
+  accepts rather than silently guessing;
+- a public model package must be synthetic/permissive or otherwise
+  redistributable; game captures and game-derived checkpoints stay out of both
+  repositories.
+
+The current v6 package is at
+<https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>
+(code and runtime docs: <https://github.com/sky-is-green/openfg>).
+
 ## Acceptance
 
 - `tools/model-contract.py --require-expected` passes.
