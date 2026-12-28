@@ -37,7 +37,7 @@ design.
 | **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device; read-only DRM VRR-capable/enabled state in status, benchmark metadata and UI |
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
-| **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
+| **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import and local redacted support bundles |
 | **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
 | **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model, SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
@@ -308,6 +308,32 @@ dependencies for the portal client (for example `python-dbus` and
 `python-gobject` on Arch, `python3-dbus` and `python3-gi` on Debian). If they
 or the portal are unavailable, the tray menu and OSD still work and the
 reason is printed to stderr.
+
+## Diagnostics and support bundles
+
+The **Benchmarking and logs** section of the control panel can create a local
+support bundle for bug reports and community testing. Nothing is uploaded
+automatically: OpenFG collects the files, shows a preview dialog with each
+file's text, and writes a ZIP only after **Create bundle** is pressed. The ZIP
+is saved under `$XDG_STATE_HOME/openfg/support/` (default
+`~/.local/state/openfg/support/`); **Open bundle folder** opens that folder.
+
+By default the bundle contains:
+
+- OpenFG version, OS/kernel/session summary, `openfg-gpu-probe` output and
+  `openfg-cli show`/`validate` output,
+- `status.json`, the live control override file and overlay/theme summary,
+- `config/conf.toml`, saved games list and per-game profiles (optional),
+- the last part of the layer log (optional, bounded excerpt),
+- the newest benchmark JSON summary (optional; raw CSV is never included).
+
+Checkboxes choose what to include and control redaction: home paths,
+username and hostname are replaced by `~`/`<user>`/`<host>` by default;
+game/process names can optionally be replaced by `<process>`/`<game-title>`
+(profile filenames are anonymized too). Captures, screenshots, video, saves
+and input events are never included. `README.txt` and `manifest.json` inside
+the ZIP record the options, file sizes and SHA-256 hashes, and list any
+optional file that was unavailable.
 
 ## Efficiency threshold
 
@@ -715,9 +741,12 @@ Near term (layer and control panel):
       environment).
 - [ ] CLI runtime parity: attach/detach and overlay layout commands in
       `openfg-cli control`.
+- [x] Profile templates, overlay layout/theme fields in the profile editor
+      and shareable profile export/import (`.openfg-profile.json`).
+- [x] Local diagnostics/support bundle with file preview, optional
+      config/log/benchmark inclusion, redaction options and SHA-256 manifest.
 - [ ] Saved-game/profile polish: migrate legacy include-list entries (or
-      offer automatic profile creation) and expose overlay layout in the
-      profile editor.
+      offer automatic profile creation).
 - [x] Overlay extras: single-line compact bar/preset, user-made theme files,
       frametime graph and p99/1%/0.1% low telemetry items.
 - [ ] More overlay extras: custom TTF fonts, item ordering/per-item detail

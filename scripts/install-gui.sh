@@ -34,6 +34,7 @@ if [ "$dev" -eq 1 ]; then
     ln -sfn "$repo/gui/openfg_shared.py" "$appdir/openfg_shared.py"
     ln -sfn "$repo/gui/openfg_games.py" "$appdir/openfg_games.py"
     ln -sfn "$repo/gui/openfg_profiles.py" "$appdir/openfg_profiles.py"
+    ln -sfn "$repo/gui/openfg_diagnostics.py" "$appdir/openfg_diagnostics.py"
 else
     install -m 0755 "$repo/gui/openfg-gui.py" "$appdir/openfg-gui.py"
     install -m 0755 "$repo/gui/openfg-tray.py" "$appdir/openfg-tray.py"
@@ -41,6 +42,7 @@ else
     install -m 0644 "$repo/gui/openfg_shared.py" "$appdir/openfg_shared.py"
     install -m 0644 "$repo/gui/openfg_games.py" "$appdir/openfg_games.py"
     install -m 0644 "$repo/gui/openfg_profiles.py" "$appdir/openfg_profiles.py"
+    install -m 0644 "$repo/gui/openfg_diagnostics.py" "$appdir/openfg_diagnostics.py"
 fi
 install -m 0644 "$repo/gui/openfg.svg" "$icondir/openfg.svg"
 install -m 0644 "$repo/gui/openfg.svg" "$appdir/openfg.svg"

@@ -234,6 +234,19 @@ between them:
     of the fixed-refresh warning. Verify pacing is unchanged and no DRM
     property is ever written; in a sandbox without DRM access the fields
     should simply report false without affecting refresh detection.
+18. **Diagnostics/support bundle** — in **Benchmarking and logs**, toggle the
+    include options (config/games/profiles, recent layer log, latest benchmark
+    summary) and redaction options, then press **Create support bundle…**.
+    Verify the preview lists `README.txt`, environment/CLI/probe output,
+    status/control, selected config/profile files, log excerpt (when present),
+    benchmark summary (when present), overlay summary and `manifest.json`, and
+    that no captures/screenshots/raw CSV are included. Cancel without writing,
+    then create a bundle: confirm the ZIP appears under
+    `$XDG_STATE_HOME/openfg/support/`, **Open bundle folder** opens it, its
+    files validate against the manifest SHA-256 hashes, and home paths,
+    username/hostname and (when enabled) game/process names and profile
+    filenames are redacted. Confirm missing optional files are listed in the
+    manifest instead of failing; keep bundles local unless sharing an issue.
 
 ## Synthetic present benchmark
 

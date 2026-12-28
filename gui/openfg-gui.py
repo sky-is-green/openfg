@@ -22,15 +22,19 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+import openfg_diagnostics
 import openfg_games
 import openfg_profiles
 from openfg_shared import (
+    control_path as shared_control_path,
     gui_socket_path,
     list_overlay_themes,
     parse_theme_file,
     read_status,
     send_gui_command,
+    state_dir,
     status_is_stale,
+    status_path as shared_status_path,
     themes_dir,
     toggle_osd,
     update_control,
@@ -1228,6 +1232,83 @@ class ProfileDialog(QtWidgets.QDialog):
         self.accept()
 
 
+class SupportBundleDialog(QtWidgets.QDialog):
+    """Preview collected diagnostics files before writing the local ZIP."""
+
+    def __init__(self, parent, bundle, output_path: Path):
+        super().__init__(parent)
+        self.bundle = bundle
+        self.output_path = Path(output_path)
+        self.created_path = None
+        self.setWindowTitle("Create support bundle")
+        self.resize(940, 640)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
+        layout.addWidget(hint(
+            "This bundle is created locally and is not uploaded anywhere. "
+            "Review each file before creating it; share it only when you are "
+            "comfortable with its contents. Adjust include/redaction options "
+            "in the Benchmarking and logs section of the control panel."))
+        splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.file_list = QtWidgets.QListWidget()
+        self.file_list.setMinimumWidth(250)
+        self.preview = QtWidgets.QPlainTextEdit()
+        self.preview.setReadOnly(True)
+        self.preview.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        self.preview.setFont(QtGui.QFontDatabase.systemFont(
+            QtGui.QFontDatabase.FixedFont))
+        splitter.addWidget(self.file_list)
+        splitter.addWidget(self.preview)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter, 1)
+        for entry in bundle.files:
+            item = QtWidgets.QListWidgetItem(
+                f"{entry.name}  ({entry.size} bytes)")
+            item.setToolTip(entry.name)
+            self.file_list.addItem(item)
+        self.file_list.currentRowChanged.connect(self._preview)
+        layout.addWidget(QtWidgets.QLabel(
+            f"Output: {short_path(self.output_path)}"))
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        create = QtWidgets.QPushButton("Create bundle")
+        create.setDefault(True)
+        create.clicked.connect(self._create)
+        buttons.addWidget(cancel)
+        buttons.addWidget(create)
+        layout.addLayout(buttons)
+        if bundle.files:
+            self.file_list.setCurrentRow(0)
+
+    def _preview(self, row: int):
+        if row < 0 or row >= len(self.bundle.files):
+            self.preview.setPlainText("")
+            return
+        text = self.bundle.files[row].text()
+        if len(text) > 400_000:
+            text = text[:400_000] + "\n… (preview truncated)\n"
+        self.preview.setPlainText(text)
+
+    def _create(self):
+        try:
+            target = openfg_diagnostics.write_bundle(
+                self.bundle, self.output_path)
+        except (OSError, ValueError) as error:
+            QtWidgets.QMessageBox.warning(
+                self, "Support bundle",
+                f"Cannot create support bundle: {error}")
+            return
+        self.created_path = target
+        QtWidgets.QMessageBox.information(
+            self, "Support bundle",
+            f"Created support bundle:\n{short_path(target)}\n\nIt is local "
+            "only; share it manually if you want to report an issue.")
+        self.accept()
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1909,6 +1990,53 @@ class MainWindow(QtWidgets.QMainWindow):
         diagnostics_layout.addWidget(self.benchmark)
         diagnostics_layout.addLayout(benchmark_path_row)
         diagnostics_layout.addLayout(benchmark_live_row)
+
+        diagnostics_layout.addWidget(hint(
+            "Support bundle: create a local ZIP for bug reports and community "
+            "testing. Nothing is uploaded automatically; preview the files "
+            "before creating it. No captures, screenshots, videos, saves or "
+            "raw benchmark CSV are included."))
+        bundle_grid = QtWidgets.QGridLayout()
+        bundle_grid.setHorizontalSpacing(12)
+        bundle_grid.setVerticalSpacing(4)
+        self.diag_config = QtWidgets.QCheckBox(
+            "Include config, saved games and profiles")
+        self.diag_config.setChecked(True)
+        self.diag_logs = QtWidgets.QCheckBox("Include recent layer log")
+        self.diag_logs.setChecked(True)
+        self.diag_benchmark = QtWidgets.QCheckBox(
+            "Include latest benchmark summary")
+        self.diag_benchmark.setChecked(True)
+        self.diag_redact = QtWidgets.QCheckBox(
+            "Redact home paths, username and hostname")
+        self.diag_redact.setChecked(True)
+        self.diag_redact_processes = QtWidgets.QCheckBox(
+            "Redact game/process names")
+        self.diag_redact_processes.setChecked(False)
+        bundle_grid.addWidget(self.diag_config, 0, 0)
+        bundle_grid.addWidget(self.diag_logs, 0, 1)
+        bundle_grid.addWidget(self.diag_benchmark, 1, 0)
+        bundle_grid.addWidget(self.diag_redact, 1, 1)
+        bundle_grid.addWidget(self.diag_redact_processes, 2, 0, 1, 2)
+        diagnostics_layout.addLayout(bundle_grid)
+        bundle_actions = QtWidgets.QHBoxLayout()
+        self.create_bundle_button = QtWidgets.QPushButton(
+            "Create support bundle…")
+        self.create_bundle_button.setToolTip(
+            "Collect a redacted diagnostics snapshot, preview its files and "
+            "create a local ZIP under the OpenFG state folder.")
+        self.create_bundle_button.clicked.connect(self.create_support_bundle)
+        bundle_actions.addWidget(self.create_bundle_button)
+        self.open_bundle_folder_button = QtWidgets.QPushButton(
+            "Open bundle folder")
+        self.open_bundle_folder_button.setToolTip(
+            "Open the folder where support bundles are saved.")
+        self.open_bundle_folder_button.clicked.connect(
+            self.open_support_bundle_folder)
+        bundle_actions.addWidget(self.open_bundle_folder_button)
+        bundle_actions.addStretch(1)
+        diagnostics_layout.addLayout(bundle_actions)
+
         diagnostics_layout.addWidget(hint(
             "Present timing adds VK_KHR_present_id/present_wait and can "
             "change compositor pacing. Keep it separate from normal play. "
@@ -3117,6 +3245,80 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_status(
                 f"Benchmark stopped for pid {pid}; the JSON summary and CSV "
                 "are ready.")
+
+    def _overlay_diagnostic_text(self) -> str:
+        config = load_config()
+        theme_id = str(config.get("overlay_theme", "default") or "default")
+        lines = [
+            f"overlay_theme: {theme_id}",
+            f"overlay_single_line: {config.get('overlay_single_line', False)}",
+            f"overlay_position: {config.get('overlay_position', 'bottom-left')}",
+            f"overlay_opacity: {config.get('overlay_opacity', 90)}",
+            f"overlay_font: {config.get('overlay_font', 'pixel')}",
+            f"overlay_detail: {config.get('overlay_detail', 'normal')}",
+            "overlay_items: " + ", ".join(
+                str(item) for item in config.get("overlay_items", [])),
+        ]
+        if theme_id != "default":
+            path = Path(theme_id) if (
+                "/" in theme_id or theme_id.endswith(".toml")
+            ) else themes_dir() / f"{theme_id}.toml"
+            if path.is_file():
+                parsed = parse_theme_file(path)
+                if parsed:
+                    lines.append(f"theme_path: {path}")
+                    for key in ("name", "background", "text", "graph"):
+                        if key in parsed:
+                            lines.append(f"theme_{key}: {parsed[key]}")
+                else:
+                    lines.append("theme_status: file has no recognized keys")
+            else:
+                lines.append("theme_status: file not found (default palette)")
+        return "\n".join(lines) + "\n"
+
+    def create_support_bundle(self) -> None:
+        support_dir = state_dir() / "openfg" / "support"
+        output = openfg_diagnostics.default_bundle_path(support_dir)
+        log_override = os.environ.get("OPENFG_LOG")
+        layer_log = Path(log_override) if log_override else (
+            state_dir() / "openfg" / "layer.log")
+        try:
+            bundle = openfg_diagnostics.collect_bundle(
+                app_version=VERSION,
+                include_config=self.diag_config.isChecked(),
+                include_logs=self.diag_logs.isChecked(),
+                include_benchmark=self.diag_benchmark.isChecked(),
+                redact_private=self.diag_redact.isChecked(),
+                redact_processes=self.diag_redact_processes.isChecked(),
+                config_path=config_path(),
+                profiles_dir=profiles_dir(),
+                games_path=openfg_games.games_path(),
+                status_path=shared_status_path(),
+                control_path=shared_control_path(),
+                layer_log_path=layer_log,
+                benchmark_dir=state_dir() / "openfg" / "benchmark",
+                overlay_info=self._overlay_diagnostic_text(),
+                cli_path=cli_path(),
+                probe_path=probe_path())
+        except Exception as error:
+            self._set_status(
+                f"Cannot collect diagnostics bundle: {error}", True)
+            return
+        dialog = SupportBundleDialog(self, bundle, output)
+        dialog.exec()
+        if dialog.created_path:
+            self._set_status(
+                f"Created support bundle {short_path(dialog.created_path)}.")
+
+    def open_support_bundle_folder(self) -> None:
+        directory = state_dir() / "openfg" / "support"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self._set_status(f"Cannot create {directory}: {error}", True)
+            return
+        QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(str(directory)))
 
     def _set_status(self, text: str, error: bool = False) -> None:
         color = "#e06c75" if error else "#7ec699"
