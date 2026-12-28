@@ -1072,7 +1072,7 @@ The current neural path, `--filter hybrid`, is designed around the observation
 that a full neural image can over-smooth detail while EASU is a strong,
 cheap baseline on the rest of the frame. The v6 model is a 2x **residual**
 refiner (`spatial-2x-v6-residual-synthetic`, synthetic/permissive candidate;
-weights package <https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>, private during validation): its input is six channels -- low-resolution RGB plus the 2x2
+weights package <https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>): its input is six channels -- low-resolution RGB plus the 2x2
 box-downsampled quantized EASU baseline -- and its PixelShuffle output is a
 signed residual, clamped from below at -0.01 and added to the live EASU image.
 Because the residual anchors to EASU, pixels where the neural path does not run
