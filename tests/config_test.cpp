@@ -309,6 +309,10 @@ int main() {
         }
         unsetenv("OPENFG_CONFIG");
         setenv("OPENFG_PROFILE_DIR", directory.c_str(), 1);
+        expect(profilePathFor({names.front()}) == profilePath,
+            "profilePathFor finds the matching profile");
+        expect(profilePathFor({"not-a-profile.exe"}).empty(),
+            "profilePathFor returns empty when no profile matches");
         const auto& profile = processConfig();
         expect(profile.path == profilePath, "per-game profile path selected");
         expect(profile.config.maxPresentedFps == 60,

@@ -97,26 +97,74 @@ def _strip_theme_comment(line: str) -> str:
     return "".join(out).strip()
 
 
+def _parse_theme_quoted(value: str):
+    """Parse one quoted theme string, matching the layer's parser."""
+    if len(value) < 2 or value[0] not in "\"'" or value[-1] != value[0]:
+        return None
+    quote = value[0]
+    result = []
+    index = 1
+    end = len(value) - 1
+    while index < end:
+        char = value[index]
+        if quote == '"' and char == "\\":
+            index += 1
+            if index >= end:
+                return None
+            result.append(value[index])
+        else:
+            result.append(char)
+        index += 1
+    return "".join(result)
+
+
 def parse_theme_file(path: Path) -> dict:
-    """Parse the small user-theme format (name/background/text/graph)."""
+    """Parse the small user-theme format (name/background/text/graph).
+
+    Returns an empty dict when the file is missing or invalid (unknown keys,
+    bad colors, unquoted values or an unsupported section), matching the
+    layer's ``parseOverlayTheme`` behaviour so the GUI preview falls back to
+    the neutral palette exactly like the in-game overlay.
+    """
     result = {}
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return result
+        return {}
     for raw in lines:
         line = _strip_theme_comment(raw)
-        if not line or line.startswith("["):
+        if not line:
+            continue
+        if line.startswith("["):
+            if line != "[theme]":
+                return {}
             continue
         if "=" not in line:
-            continue
-        key, value = (part.strip() for part in line.split("=", 1))
-        if key not in ("name", "background", "text", "graph"):
-            continue
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        result[key] = value
+            return {}
+        key, value_text = (part.strip() for part in line.split("=", 1))
+        value = _parse_theme_quoted(value_text)
+        if value is None:
+            return {}
+        if key == "name":
+            if not value:
+                return {}
+            result[key] = value
+        elif key in ("background", "text", "graph"):
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?",
+                                value):
+                return {}
+            result[key] = value
+        else:
+            return {}
     return result
+
+
+def theme_path(theme_id: str) -> Path:
+    """Resolve a theme id or explicit path the same way the layer does."""
+    value = str(theme_id or "").strip()
+    if "/" in value or "\\" in value or value.lower().endswith(".toml"):
+        return Path(value).expanduser()
+    return themes_dir() / f"{value}.toml"
 
 
 def list_overlay_themes() -> list[tuple[str, str]]:

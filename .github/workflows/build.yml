@@ -34,8 +34,11 @@ jobs:
 
       - name: Smoke-test the CLI
         run: |
+          ./build/openfg-cli --version
           ./build/openfg-cli validate
           ./build/openfg-cli test mpv game.exe
+          ./build/openfg-cli status --json
+          ./build/openfg-cli themes
           ./build/openfg-cli control show
 
       - name: Check the Python syntax

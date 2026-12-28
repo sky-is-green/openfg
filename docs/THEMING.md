@@ -83,6 +83,11 @@ A per-game profile can have its own `[overlay] theme`, so different games can
 use different palettes. For live control from the OSD/control file the key is
 `overlay_theme = my-theme`.
 
+From a terminal, `openfg-cli themes` lists the default and user themes,
+`openfg-cli themes path` prints the themes folder, and
+`openfg-cli themes check my-theme` (or a file path) validates a theme with the
+same parser and defaults the layer uses.
+
 The layer reloads a theme when the selected theme changes or when the
 application starts. If you edit a theme file while it is already selected,
 reselect it (select another theme and back, or Apply live after changing the

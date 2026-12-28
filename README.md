@@ -157,7 +157,8 @@ state directory because `XDG_RUNTIME_DIR` is private inside Proton containers)
 and shows green while generating, amber while paused, blue while idle above
 the gate, and gray when no game is active. Start it from the application menu
 or run `openfg-tray`; the tray menu can enable **Start at login**, toggle the
-live overlay/pause state, and open the live OSD.
+live overlay/pause state, toggle benchmark recording, stop frame generation
+(detach live), pick a game window, and open the live OSD.
 
 ![OpenFG Control](docs/assets/openfg-control.png)
 
@@ -215,7 +216,8 @@ unsupported render pass.
 
 Nothing is written until **Save**. Config changes apply to applications started
 afterwards. Use the live OSD and runtime control below to change the overlay,
-pause, multiplier, fill target and start-below gate without restarting a game.
+pause, multiplier, fill target, start-below gate and presented cap without
+restarting a game.
 
 ## Live OSD and global hotkeys
 
@@ -233,9 +235,10 @@ For the active game it can, without restarting:
 - toggle the in-game FPS overlay (`overlay`),
 - pause/resume frame generation (`paused`),
 - pick 2x, 3x or 4x directly (`multiplier`),
-- set the fill target (`fill_fps`) and manual start-below source rate
-  (`target_fps`),
+- set the fill target (`fill_fps`), manual start-below source rate
+  (`target_fps`) and max presented cap (`max_presented_fps`),
 - start/stop benchmark recording with live p50/p95 and 1% low readouts,
+- detach live with **Detach** so the game returns to native presentation,
 - reset live overrides back to the saved config,
 - adjust its own background transparency.
 
@@ -311,6 +314,14 @@ openfg-cli control reset
 
 Without `--pid`, commands target the fresh process in `status.json`; pass
 `--pid PID` to select a specific game.
+
+`openfg-cli status` shows the live layer status (state, fps, mode, fill/cap,
+VRR, overlay and benchmark rolling stats with CSV/JSON paths); add `--json` to
+print the raw `status.json` for scripts. `openfg-cli test <name>...` reports
+saved-game, video and per-game profile matches (and flags an invalid profile),
+`openfg-cli themes` lists user overlay themes, `openfg-cli themes check
+ID_OR_PATH` validates one, and `openfg-cli themes path` prints the themes
+folder. `openfg-cli --version` prints the version.
 
 Global shortcuts are registered by `openfg-tray` through the desktop
 **GlobalShortcuts portal** (KDE Plasma and GNOME on Wayland; fall back to the

@@ -358,8 +358,18 @@ class Tray(QtCore.QObject):
         self.pause_action.setToolTip(
             "Pause or resume generation without restarting the game")
         self.pause_action.toggled.connect(self.toggle_pause)
+        self.benchmark_action = self.menu.addAction("Record benchmark")
+        self.benchmark_action.setCheckable(True)
+        self.benchmark_action.setToolTip(
+            "Toggle per-frame CSV/JSON benchmark recording for the active "
+            "game without restarting it")
+        self.benchmark_action.toggled.connect(self.toggle_benchmark)
         self.menu.addAction("Toggle live OSD", toggle_osd)
         self.menu.addAction("Pick game window…", lambda: launch_gui(["--pick"]))
+        self.stop_action = self.menu.addAction("Stop frame generation")
+        self.stop_action.setToolTip(
+            "Detach live and let the active game present natively")
+        self.stop_action.triggered.connect(self.stop_generation)
         self.menu.addSeparator()
         self.menu.addAction("Open Control Panel", launch_gui)
         self.menu.addAction("Open status folder", self.open_folder)
@@ -441,6 +451,8 @@ class Tray(QtCore.QObject):
             self.tray.setToolTip("OpenFG: no active game")
             self.overlay_action.setEnabled(False)
             self.pause_action.setEnabled(False)
+            self.benchmark_action.setEnabled(False)
+            self.stop_action.setEnabled(False)
             return
 
         try:
@@ -451,6 +463,7 @@ class Tray(QtCore.QObject):
         paused = bool(self.status_data.get("paused")) or state == "paused"
         generating = state == "generating"
         overlay = bool(self.status_data.get("overlay"))
+        benchmark = bool(self.status_data.get("benchmark"))
         if generating:
             color = "#2ea043"
         elif paused:
@@ -464,15 +477,25 @@ class Tray(QtCore.QObject):
         overhead = float(self.status_data.get("overhead_ms", 0.0) or 0.0)
         state_text = "paused" if paused else (
             "generating" if generating else "idle")
-        self.tray.setToolTip(
+        tooltip = (
             f"OpenFG: {state_text}\n{process}\n"
             f"{app_fps:.1f} -> {presented:.1f} fps  ·  {overhead:.2f} ms\n"
             f"overlay {'on' if overlay else 'off'}")
+        if self.status_data.get("vrr_enabled"):
+            tooltip += "\nVRR active"
+        elif self.status_data.get("vrr_capable"):
+            tooltip += "\nVRR capable"
+        if benchmark:
+            tooltip += "\nbenchmark recording"
+        self.tray.setToolTip(tooltip)
         self.overlay_action.setEnabled(self.active_pid > 0)
         self.pause_action.setEnabled(self.active_pid > 0)
+        self.benchmark_action.setEnabled(self.active_pid > 0)
+        self.stop_action.setEnabled(self.active_pid > 0)
         if time.monotonic() >= self.suppress_until:
             self._set_action_checked(self.overlay_action, overlay)
             self._set_action_checked(self.pause_action, paused)
+            self._set_action_checked(self.benchmark_action, benchmark)
 
     def activated(self, reason):
         if reason == QtWidgets.QSystemTrayIcon.Trigger:
@@ -496,6 +519,19 @@ class Tray(QtCore.QObject):
         if self.active_pid <= 0:
             return
         self._write_live({"paused": bool(checked)})
+
+    def toggle_benchmark(self, checked):
+        if self.active_pid <= 0:
+            return
+        self._write_live({"benchmark": bool(checked)})
+
+    def stop_generation(self, _checked=False):
+        pid = self.active_pid
+        if pid <= 0:
+            return
+        if update_control(pid, {"attached": False}):
+            self.suppress_until = time.monotonic() + 1.6
+            self.stop_action.setEnabled(False)
 
     def toggle_live(self, key: str):
         status = read_status(self.path)

@@ -152,6 +152,10 @@ bool matchesVideoProfile(const Config& config,
 /// `$XDG_CONFIG_HOME/openfg/games.json`.
 bool savedGameMatches(const std::vector<std::string>& names);
 
+/// Per-game profile path matching one of `names` (case-insensitive
+/// `<process>.toml`), or an empty path when none exists.
+std::filesystem::path profilePathFor(const std::vector<std::string>& names);
+
 /// Copy `config` and apply the `[video]` overrides if a player matches.
 /// The returned config is what the layer should use.
 Config withVideoProfile(const Config& config, const std::vector<std::string>& names);

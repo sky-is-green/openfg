@@ -36,6 +36,7 @@ from openfg_shared import (
     state_dir,
     status_is_stale,
     status_path as shared_status_path,
+    theme_path,
     themes_dir,
     toggle_osd,
     update_control,
@@ -3301,9 +3302,7 @@ class MainWindow(QtWidgets.QMainWindow):
         theme_id = (self.overlay_theme.currentData()
                     if hasattr(self, "overlay_theme") else "default")
         if theme_id and theme_id != "default":
-            path = Path(theme_id) if (
-                "/" in theme_id or theme_id.endswith(".toml")
-            ) else themes_dir() / f"{theme_id}.toml"
+            path = theme_path(theme_id)
             parsed = parse_theme_file(path)
 
             def css_color(value, fallback):
@@ -3431,9 +3430,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 str(item) for item in config.get("overlay_items", [])),
         ]
         if theme_id != "default":
-            path = Path(theme_id) if (
-                "/" in theme_id or theme_id.endswith(".toml")
-            ) else themes_dir() / f"{theme_id}.toml"
+            path = theme_path(theme_id)
             if path.is_file():
                 parsed = parse_theme_file(path)
                 if parsed:
@@ -3442,7 +3439,8 @@ class MainWindow(QtWidgets.QMainWindow):
                         if key in parsed:
                             lines.append(f"theme_{key}: {parsed[key]}")
                 else:
-                    lines.append("theme_status: file has no recognized keys")
+                    lines.append(
+                        "theme_status: invalid theme file (default palette)")
             else:
                 lines.append("theme_status: file not found (default palette)")
         return "\n".join(lines) + "\n"

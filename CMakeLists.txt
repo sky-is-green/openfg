@@ -4,6 +4,8 @@ project(openfg
   DESCRIPTION "Open frame generation for Linux"
   LANGUAGES CXX)
 
+set(OPENFG_VERSION "0.1.0-preview1")
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -131,6 +133,8 @@ set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
 
 add_executable(openfg-cli
   "tools/openfg-cli/main.cpp")
+target_compile_definitions(openfg-cli PRIVATE
+  OPENFG_VERSION="${OPENFG_VERSION}")
 target_link_libraries(openfg-cli PRIVATE openfg-config openfg-control)
 
 add_executable(openfg-gate-test

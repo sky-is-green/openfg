@@ -110,8 +110,12 @@ between them:
    stays above the game, drag it, change opacity, then without restarting:
    toggle **FPS overlay** (it appears/disappears steadily, including while
    paused), pause generation (app keeps presenting the real rate; status shows
-   `paused`), pick 2x/3x/4x directly, change fill target and start below, and
-   press **Reset live** to return to config values. Check that generator,
+   `paused`), pick 2x/3x/4x directly, change fill target, start below and max
+   presented cap, and press **Reset live** to return to config values. Check
+   that **Detach** stops generation live and the game keeps presenting, and
+   that the tray menu's **Record benchmark** and **Stop frame generation**
+   actions mirror the OSD/control panel (tooltip shows VRR and benchmark
+   state). Check that generator,
    performance mode and GPU remain marked restart-only. Scroll the wheel over
    an unfocused multiplier/fill/start-below control: its value must not change
    until the control is clicked/focused. Close the OSD with its **✕** button
@@ -261,6 +265,23 @@ between them:
     scan never launches a game, writes into the Steam library or edits game
     files. Check the saved entries can then get profiles/overlay settings as
     usual.
+20. **CLI/UI parity** — run `openfg-cli --help` and confirm it lists
+    `show`, `test`, `status`, `themes`, `path`, `init`, `--version` and every
+    `control` action (including attach/detach, overlay layout/theme fields,
+    fill/target/max-presented and reset). Check `openfg-cli show` prints the
+    full `[overlay]`/`[video]`/`[hotkeys]` sections plus `# profile match:`,
+    saved/video/auto-start and the effective fill/cap/overlay summary;
+    `openfg-cli test` reports saved games, video profiles, per-game profiles
+    (including `enabled = false`) and exits nonzero for an invalid profile.
+    With a fresh `status.json` verify `openfg-cli status` shows fps, mode,
+    VRR state, overlay and benchmark rolling stats/paths, `status --json`
+    matches the file, and both handle missing/stale status. Verify
+    `openfg-cli themes` lists the default and user themes, `themes path`
+    prints the folder, and `themes check` validates good themes and rejects
+    bad/missing ones while agreeing with the control-panel preview (invalid
+    theme files fall back to the neutral palette). Confirm a user theme with
+    an unknown key or bad color is previewed with defaults rather than custom
+    colors.
 
 ## Synthetic present benchmark
 

@@ -1072,6 +1072,11 @@ bool matchesVideoProfile(const Config& config,
     return listMatches(config.video.processes, names);
 }
 
+std::filesystem::path profilePathFor(
+    const std::vector<std::string>& names) {
+    return profilePath(names);
+}
+
 bool savedGameMatches(const std::vector<std::string>& names) {
     if (names.empty())
         return false;

@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "config/config.hpp"
+#include "config/theme.hpp"
 #include "control/control.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -15,26 +17,33 @@
 #include <string>
 #include <vector>
 
+#ifndef OPENFG_VERSION
+#define OPENFG_VERSION "0.1.0-preview1"
+#endif
+
 namespace {
 
     void usage() {
         std::fprintf(stderr,
-            "usage: openfg-cli <command> [path]\n"
+            "usage: openfg-cli <command> [options/path]  (OpenFG %s)\n"
             "\n"
             "  validate [path]  check the config file (default: %s)\n"
-            "  show [path]      print the effective settings\n"
-            "  test <name>...   check saved-game and video-profile matching\n"
+            "  show [path]      print the effective settings and matches\n"
+            "  test <name>...   check saved-game, video and profile matching\n"
+            "  status [--json]  show the live layer status (or raw JSON)\n"
+            "  themes [path|check ID_OR_PATH]\n"
+            "                   list user overlay themes, print the themes\n"
+            "                   folder, or validate a theme file/id\n"
             "  path             print the config path\n"
             "  init [--force]   write the default config file\n"
+            "  --version        print the OpenFG version\n"
             "\n"
             "Runtime control (live, without restarting the game):\n"
             "  control show\n"
             "  control [--pid PID] <setting> <value>\n"
             "  control [--pid PID] attach|detach\n"
-            "  control [--pid PID] toggle-overlay\n"
-            "  control [--pid PID] toggle-pause\n"
+            "  control [--pid PID] toggle-overlay|toggle-pause|toggle-benchmark\n"
             "  control [--pid PID] benchmark on|off\n"
-            "  control [--pid PID] toggle-benchmark\n"
             "  control [--pid PID] overlay-position POSITION\n"
             "  control [--pid PID] overlay-margin N | overlay-opacity N\n"
             "  control [--pid PID] overlay-size 0..4\n"
@@ -48,10 +57,13 @@ namespace {
             "  settings: overlay on|off, pause on|off, benchmark on|off,\n"
             "            multiplier 2|3|4, fill-fps -1|0|N, target-fps N,\n"
             "            max-presented-fps -1|0|N\n"
+            "  overlay-position: top/middle/bottom + left/center/right\n"
+            "  overlay-items: fps, real_fps, gen_fps, frametime, p99, low1,\n"
+            "                 low01, mode, state, fill, gate, overhead, graph\n"
             "\n"
             "OPENFG_CONFIG overrides the path. OPENFG_* environment variables\n"
             "override individual settings.\n",
-            openfg::config::defaultPath().c_str());
+            OPENFG_VERSION, openfg::config::defaultPath().c_str());
     }
 
     std::string join(const std::vector<std::string>& values) {
@@ -89,24 +101,44 @@ namespace {
             std::fprintf(stderr, "error: %s\n", result.error.c_str());
             return 1;
         }
+        bool failed{false};
         for (const auto& name : names) {
+            const auto profile = openfg::config::profilePathFor({ name });
             const bool video = openfg::config::matchesVideoProfile(
                 result.config, { name });
             const bool saved = openfg::config::savedGameMatches({ name });
-            const bool matches = video || saved;
-            const auto effective = openfg::config::withVideoProfile(
+            const bool matches = video || saved || !profile.empty();
+            const auto baseEffective = openfg::config::withVideoProfile(
                 result.config, { name });
             std::printf("%s: %s", name.c_str(), matches ? "yes" : "no");
-            if (matches && effective.videoSafe)
+            if (!profile.empty()) {
+                const auto loaded = openfg::config::load(profile);
+                if (!loaded.error.empty()) {
+                    std::printf(" (profile %s INVALID: %s)\n",
+                        profile.filename().c_str(), loaded.error.c_str());
+                    failed = true;
+                    continue;
+                }
+                const bool profileVideo = openfg::config::matchesVideoProfile(
+                    loaded.config, { name });
+                const auto effective = openfg::config::withVideoProfile(
+                    loaded.config, { name });
+                std::printf(" (profile %s: %ux%s%s%s)\n",
+                    profile.filename().c_str(), effective.multiplier,
+                    profileVideo ? ", video" : "",
+                    effective.videoSafe ? ", safe" : "",
+                    effective.enabled ? "" : ", enabled = false");
+            } else if (matches && baseEffective.videoSafe)
                 std::printf(" (video profile: %ux, safe)",
-                    effective.multiplier);
+                    baseEffective.multiplier);
             else if (video)
-                std::printf(" (%ux)", effective.multiplier);
+                std::printf(" (%ux)", baseEffective.multiplier);
             else if (saved)
                 std::printf(" (saved game)");
-            std::printf("\n");
+            if (profile.empty())
+                std::printf("\n");
         }
-        return 0;
+        return failed ? 1 : 0;
     }
 
     int show(const std::filesystem::path& path) {
@@ -126,14 +158,17 @@ namespace {
             std::printf("\n# config: %s\n", result.path.c_str());
 
         const auto names = openfg::config::processNames();
+        const auto profile = openfg::config::profilePathFor(names);
         std::printf("\n# process names: %s\n", join(names).c_str());
+        std::printf("# profile match: %s\n",
+            profile.empty() ? "none" : profile.c_str());
         const bool video = openfg::config::matchesVideoProfile(
             result.config, names);
         const bool saved = openfg::config::savedGameMatches(names);
         std::printf("# saved game: %s\n", saved ? "yes" : "no");
         std::printf("# video profile: %s\n", video ? "yes" : "no");
         std::printf("# auto-start match: %s\n",
-            (video || saved) ? "yes" : "no");
+            (video || saved || !profile.empty()) ? "yes" : "no");
         const auto effective = openfg::config::withVideoProfile(
             result.config, names);
         std::string presentedCap{"off"};
@@ -141,12 +176,20 @@ namespace {
             presentedCap = "auto (display refresh)";
         else if (effective.maxPresentedFps > 0)
             presentedCap = std::to_string(effective.maxPresentedFps) + " fps";
-        std::printf("# effective: %ux, pacing %s, target %u fps, max presented %s, "
-            "performance %s, safe %s\n",
-            effective.multiplier, effective.pacing.c_str(),
+        std::string fill{"off"};
+        if (effective.fillFps < 0)
+            fill = "auto (display refresh)";
+        else if (effective.fillFps > 0)
+            fill = std::to_string(
+                static_cast<long long>(std::llround(effective.fillFps))) +
+                " fps";
+        std::printf("# effective: %ux, pacing %s, fill %s, target %u fps, "
+            "max presented %s, performance %s, safe %s, overlay %s\n",
+            effective.multiplier, effective.pacing.c_str(), fill.c_str(),
             effective.targetFps, presentedCap.c_str(),
             effective.performanceMode ? "yes" : "no",
-            effective.videoSafe ? "yes" : "no");
+            effective.videoSafe ? "yes" : "no",
+            effective.overlay ? "on" : "off");
         return 0;
     }
 
@@ -250,6 +293,177 @@ namespace {
             result.fresh = now - stamp <= 8000;
         }
         return result;
+    }
+
+    long long jsonInt(const std::string& text, const std::string& key,
+                      long long fallback = 0) {
+        const std::string field = jsonField(text, key);
+        if (field.empty())
+            return fallback;
+        char* end{};
+        const long long value = std::strtoll(field.c_str(), &end, 10);
+        return end && *end == '\0' ? value : fallback;
+    }
+
+    double jsonDouble(const std::string& text, const std::string& key,
+                      double fallback = 0.0) {
+        const std::string field = jsonField(text, key);
+        if (field.empty())
+            return fallback;
+        char* end{};
+        const double value = std::strtod(field.c_str(), &end);
+        return end && *end == '\0' ? value : fallback;
+    }
+
+    bool jsonBool(const std::string& text, const std::string& key) {
+        return jsonField(text, key) == "true";
+    }
+
+    std::string formatRateCap(int value) {
+        if (value < 0)
+            return "auto (display refresh)";
+        if (value == 0)
+            return "off";
+        return std::to_string(value) + " fps";
+    }
+
+    int statusCommand(const std::vector<std::string>& args) {
+        bool json{false};
+        for (const auto& arg : args) {
+            if (arg == "--json")
+                json = true;
+            else {
+                usage();
+                return 2;
+            }
+        }
+        const auto path = statusPath();
+        const std::string text = readFile(path);
+        if (text.empty()) {
+            if (json)
+                std::printf("{}\n");
+            else
+                std::printf("no active game (no status at %s)\n",
+                    path.c_str());
+            return 0;
+        }
+        if (json) {
+            std::fwrite(text.data(), 1, text.size(), stdout);
+            if (text.back() != '\n')
+                std::printf("\n");
+            return 0;
+        }
+        const auto active = readActiveStatus();
+        if (!active.pid) {
+            std::printf("no active game (status at %s has no pid)\n",
+                path.c_str());
+            return 0;
+        }
+        const std::string process = jsonField(text, "process");
+        std::string state = jsonField(text, "state");
+        if (state.empty())
+            state = "idle";
+        const bool paused = jsonBool(text, "paused") || state == "paused";
+        const double appFps = jsonDouble(text, "app_fps");
+        const double presentedFps = jsonDouble(text, "presented_fps");
+        const double overhead = jsonDouble(text, "overhead_ms");
+        const long long multiplier = jsonInt(text, "multiplier", 2);
+        const long long fill = jsonInt(text, "fill_fps", 0);
+        const long long target = jsonInt(text, "target_fps", 0);
+        const long long cap = jsonInt(text, "max_presented_fps", 0);
+        const std::string generator = jsonField(text, "generator");
+        const bool performance = jsonBool(text, "performance_mode");
+        const bool vrrCapable = jsonBool(text, "vrr_capable");
+        const bool vrrEnabled = jsonBool(text, "vrr_enabled");
+        const bool overlay = jsonBool(text, "overlay");
+        const bool benchmark = jsonBool(text, "benchmark");
+        std::printf("process  : %s (pid %u%s)\n",
+            process.empty() ? "unknown" : process.c_str(), active.pid,
+            active.fresh ? "" : ", stale");
+        std::printf("state    : %s%s\n", state.c_str(),
+            paused ? " (paused)" : "");
+        std::printf("fps      : %.1f app -> %.1f presented "
+            "(%.2f ms overhead)\n", appFps, presentedFps, overhead);
+        std::string fillText{"off"};
+        if (fill < 0)
+            fillText = "auto (display refresh)";
+        else if (fill > 0)
+            fillText = std::to_string(fill) + " fps";
+        std::printf("mode     : %lldx %s, %s, fill %s, target %lld fps, "
+            "max presented %s\n", multiplier,
+            generator.empty() ? "ffx" : generator.c_str(),
+            performance ? "half-res" : "full-res", fillText.c_str(), target,
+            formatRateCap(static_cast<int>(cap)).c_str());
+        std::printf("VRR      : %s\n",
+            vrrEnabled ? "active" : (vrrCapable ? "capable" : "not capable"));
+        std::printf("overlay  : %s\n", overlay ? "on" : "off");
+        std::printf("benchmark: %s\n", benchmark ? "recording" : "off");
+        if (benchmark) {
+            std::printf("  samples: %lld  app %.1f fps -> %.1f presented\n",
+                jsonInt(text, "benchmark_samples"),
+                jsonDouble(text, "benchmark_app_fps"),
+                jsonDouble(text, "benchmark_presented_fps"));
+            std::printf("  frames : p50 %.2f ms / p95 %.2f ms / p99 %.2f ms\n",
+                jsonDouble(text, "benchmark_p50_ms"),
+                jsonDouble(text, "benchmark_p95_ms"),
+                jsonDouble(text, "benchmark_p99_ms"));
+            std::printf("  lows   : 1%% %.1f fps / 0.1%% %.1f fps, "
+                "jitter %.2f ms\n",
+                jsonDouble(text, "benchmark_low1_fps"),
+                jsonDouble(text, "benchmark_low01_fps"),
+                jsonDouble(text, "benchmark_jitter_ms"));
+            std::printf("  overhead: %.2f ms (p95 %.2f ms)\n",
+                jsonDouble(text, "benchmark_overhead_ms"),
+                jsonDouble(text, "benchmark_overhead_p95_ms"));
+            const auto csv = jsonField(text, "benchmark_csv");
+            const auto summary = jsonField(text, "benchmark_json");
+            if (!csv.empty())
+                std::printf("  CSV    : %s\n", csv.c_str());
+            if (!summary.empty())
+                std::printf("  summary: %s\n", summary.c_str());
+        }
+        std::printf("# status: %s\n", path.c_str());
+        return 0;
+    }
+
+    std::string themeColor(uint32_t color) {
+        char buffer[16]{};
+        std::snprintf(buffer, sizeof(buffer), "#%08x", color);
+        return buffer;
+    }
+
+    int themesCommand(const std::vector<std::string>& args) {
+        if (args.empty()) {
+            const auto directory = openfg::config::themesDir();
+            std::printf("default\tDefault (neutral)\n");
+            const auto themes = openfg::config::listOverlayThemes();
+            for (const auto& [id, name] : themes)
+                std::printf("%s\t%s\n", id.c_str(), name.c_str());
+            if (themes.empty())
+                std::printf("# no user themes in %s\n", directory.c_str());
+            else
+                std::printf("# themes: %s\n", directory.c_str());
+            return 0;
+        }
+        if (args.size() == 1 && args[0] == "path") {
+            std::printf("%s\n", openfg::config::themesDir().c_str());
+            return 0;
+        }
+        if (args.size() == 2 && args[0] == "check") {
+            const auto result = openfg::config::loadOverlayTheme(args[1]);
+            if (!result.error.empty()) {
+                std::fprintf(stderr, "error: %s\n", result.error.c_str());
+                return 1;
+            }
+            std::printf("ok: %s (background %s, text %s, graph %s)\n",
+                result.theme.name.c_str(),
+                themeColor(result.theme.background).c_str(),
+                themeColor(result.theme.text).c_str(),
+                themeColor(result.theme.graph).c_str());
+            return 0;
+        }
+        usage();
+        return 2;
     }
 
     bool parseOnOff(const std::string& text, bool& value) {
@@ -645,13 +859,32 @@ int main(int argc, char** argv) {
     const std::string command = args.front();
     args.erase(args.begin());
 
+    if (command == "--version" || command == "-V" || command == "version") {
+        if (!args.empty()) {
+            usage();
+            return 2;
+        }
+        std::printf("openfg-cli %s\n", OPENFG_VERSION);
+        return 0;
+    }
+
     if (command == "path") {
+        if (!args.empty()) {
+            usage();
+            return 2;
+        }
         std::printf("%s\n", openfg::config::defaultPath().c_str());
         return 0;
     }
 
     if (command == "control")
         return controlCommand(args);
+
+    if (command == "status")
+        return statusCommand(args);
+
+    if (command == "themes")
+        return themesCommand(args);
 
     if (command == "init") {
         bool force{false};

@@ -277,6 +277,32 @@ class OsdWindow(QtWidgets.QWidget):
         self.target_spin.valueChanged.connect(self._on_target)
         form.addWidget(QtWidgets.QLabel("Start below"), 2, 0)
         form.addWidget(self.target_spin, 2, 1)
+
+        cap_row = QtWidgets.QHBoxLayout()
+        cap_row.setSpacing(5)
+        self.cap_mode = QtWidgets.QComboBox()
+        self.cap_mode.addItem("Off", 0)
+        self.cap_mode.addItem("Auto (refresh)", -1)
+        self.cap_mode.addItem("Custom", 1)
+        self.cap_mode.setToolTip(
+            "Presented-frame cap: off, detected display refresh, or a custom "
+            "presented rate. Also sets the automatic source gate = cap / "
+            "multiplier.")
+        self.cap_mode.currentIndexChanged.connect(self._on_cap_mode)
+        self.cap_spin = QtWidgets.QSpinBox()
+        self.cap_spin.setRange(20, 1000)
+        self.cap_spin.setSingleStep(5)
+        self.cap_spin.setSuffix(" fps")
+        self.cap_spin.setKeyboardTracking(False)
+        self.cap_spin.setValue(165)
+        self.cap_spin.setToolTip(
+            "Custom presented-frame cap (20..1000 fps).")
+        self.cap_spin.valueChanged.connect(self._on_cap)
+        cap_row.addWidget(self.cap_mode, 1)
+        cap_row.addWidget(self.cap_spin)
+        form.addWidget(QtWidgets.QLabel("Max presented"), 3, 0)
+        form.addLayout(cap_row, 3, 1)
+        self._set_cap_value(0)
         layout.addLayout(form)
 
         self.note_label = QtWidgets.QLabel("")
@@ -294,6 +320,12 @@ class OsdWindow(QtWidgets.QWidget):
         self.pick_button.setToolTip(
             "Pick a running game window in the control panel to attach it live")
         self.pick_button.clicked.connect(lambda: launch_gui(["--pick"]))
+        self.detach_button = QtWidgets.QPushButton("Detach")
+        self.detach_button.setToolTip(
+            "Stop frame generation for the active game and let it present "
+            "natively")
+        self.detach_button.setEnabled(False)
+        self.detach_button.clicked.connect(self._on_detach)
         self.panel_button = QtWidgets.QPushButton("Control panel")
         self.panel_button.setToolTip("Open the full OpenFG control panel")
         self.panel_button.clicked.connect(launch_gui)
@@ -307,6 +339,7 @@ class OsdWindow(QtWidgets.QWidget):
         self.opacity_slider.valueChanged.connect(self._on_opacity)
         footer.addWidget(self.reset_button)
         footer.addWidget(self.pick_button)
+        footer.addWidget(self.detach_button)
         footer.addWidget(self.panel_button)
         footer.addStretch(1)
         footer.addWidget(opacity_label)
@@ -321,6 +354,8 @@ class OsdWindow(QtWidgets.QWidget):
             self.fill_mode,
             self.fill_spin,
             self.target_spin,
+            self.cap_mode,
+            self.cap_spin,
             self.reset_button,
         )
 
@@ -446,6 +481,49 @@ class OsdWindow(QtWidgets.QWidget):
             return
         self._write({"target_fps": int(value)})
 
+    def _cap_value(self):
+        mode = int(self.cap_mode.currentData())
+        return int(self.cap_spin.value()) if mode == 1 else mode
+
+    def _set_cap_value(self, value):
+        previous = self._loading
+        self._loading = True
+        try:
+            value = int(value)
+            if value < 0:
+                self.cap_mode.setCurrentIndex(
+                    max(0, self.cap_mode.findData(-1)))
+            elif value > 0:
+                self.cap_mode.setCurrentIndex(
+                    max(0, self.cap_mode.findData(1)))
+                self.cap_spin.setValue(min(1000, max(20, value)))
+            else:
+                self.cap_mode.setCurrentIndex(
+                    max(0, self.cap_mode.findData(0)))
+        finally:
+            self._loading = previous
+        self.cap_spin.setVisible(self.cap_mode.currentData() == 1)
+
+    def _on_cap_mode(self):
+        self.cap_spin.setVisible(self.cap_mode.currentData() == 1)
+        if self._loading:
+            return
+        self._write({"max_presented_fps": self._cap_value()})
+
+    def _on_cap(self, value):
+        if self._loading:
+            return
+        self._write({"max_presented_fps": self._cap_value()})
+
+    def _on_detach(self):
+        if self._loading or not self.active_pid:
+            return
+        if update_control(self.active_pid, {"attached": False}):
+            self.suppress_until = time.monotonic() + 1.6
+            self.detach_button.setEnabled(False)
+            self.note_label.setText(
+                "Detached; the game is presenting natively.")
+
     def _on_reset(self):
         if self._loading or not self.active_pid:
             return
@@ -506,6 +584,9 @@ class OsdWindow(QtWidgets.QWidget):
                     int(round(status.get("fill_fps", 0))))
             if not self.target_spin.hasFocus():
                 self.target_spin.setValue(int(status.get("target_fps", 0)))
+            if not self.cap_spin.hasFocus() and not self.cap_mode.hasFocus():
+                self._set_cap_value(
+                    int(status.get("max_presented_fps", 0)))
         except (TypeError, ValueError):
             pass
         finally:
@@ -593,9 +674,11 @@ class OsdWindow(QtWidgets.QWidget):
         if stale or not status or pid <= 0:
             self.active_pid = 0
             self._set_enabled_controls(False)
+            self.detach_button.setEnabled(False)
             return
 
         self._set_enabled_controls(True)
+        self.detach_button.setEnabled(True)
         if pid != self.active_pid:
             self.active_pid = pid
             self.suppress_until = 0.0

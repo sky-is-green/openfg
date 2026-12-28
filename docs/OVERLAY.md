@@ -60,8 +60,10 @@ guide, examples and troubleshooting are in [THEMING.md](THEMING.md).
 
 Live changes use the control file fields `overlay_theme` and
 `overlay_single_line`; the control panel's **Apply layout to active game**
-writes them for the current process. Themes are read-only overlay styling and
-never touch the game or DRM state.
+writes them for the current process. Theme files can also be inspected from
+the CLI: `openfg-cli themes` lists available themes, `openfg-cli themes path`
+prints the folder and `openfg-cli themes check ID_OR_PATH` validates one.
+Themes are read-only overlay styling and never touch the game or DRM state.
 
 Queue fallback: if the application's present queue family lacks graphics
 support, the overlay is skipped (normal presentation continues) and a debug
