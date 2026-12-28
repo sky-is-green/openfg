@@ -148,7 +148,8 @@ class SyntheticGeneratorTest(unittest.TestCase):
             self.assertNotIn("ui_mask", items["stylized_meadow"])
 
     def test_ui_and_thin_scenes(self):
-        scenes = ("ui_dark", "ui_light", "thin_motion")
+        scenes = ("ui_dark", "ui_light", "thin_motion", "hard_ui_dark",
+                  "hard_ui_neon")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             subprocess.run([
@@ -168,6 +169,8 @@ class SyntheticGeneratorTest(unittest.TestCase):
                 self.assertGreater(float(pixels.std()), 5.0)
             self.assertIn("ui_mask", items["ui_dark"])
             self.assertIn("ui_mask", items["ui_light"])
+            self.assertIn("ui_mask", items["hard_ui_dark"])
+            self.assertIn("ui_mask", items["hard_ui_neon"])
             self.assertNotIn("ui_mask", items["thin_motion"])
 
 

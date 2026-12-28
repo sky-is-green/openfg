@@ -85,6 +85,9 @@ SPLITS = {
     "ui_dark": "train",
     "ui_light": "train",
     "thin_motion": "train",
+    # Hard procedural vector-glyph UI scenes (optional via --scenes).
+    "hard_ui_dark": "train",
+    "hard_ui_neon": "train",
 }
 LEGACY = {"pan", "occlude", "zoom", "static", "ghost"}
 EXTRA_SCENES = (
@@ -1551,6 +1554,160 @@ def scene_thin_motion(width, height, t, rng):
     return np.clip(float_image(image) * 1.05, 0.0, 1.0), None
 
 
+
+def _vector_glyph(draw, x, y, w, h, rng, color, width=2):
+    """A random glyph-like vector stroke pattern (no font dependency)."""
+    kind = int(rng.integers(5))
+    if kind == 0:
+        # angular polyline glyph
+        pts = [(x, y + h * rng.uniform(0, 1))]
+        for i in range(1, 5):
+            pts.append((x + w * i / 4.0,
+                        y + h * rng.choice([0.0, 0.25, 0.5, 0.75, 1.0])))
+        draw.line(pts, fill=color, width=width)
+    elif kind == 1:
+        # box/bracket glyph
+        draw.rectangle([x, y, x + w, y + h], outline=color, width=width)
+        draw.line([(x + w * 0.25, y + h * 0.5),
+                   (x + w * 0.75, y + h * 0.5)], fill=color, width=width)
+    elif kind == 2:
+        # circular glyph with slash
+        draw.ellipse([x, y, x + w, y + h], outline=color, width=width)
+        draw.line([(x + w * 0.15, y + h * 0.85),
+                   (x + w * 0.85, y + h * 0.15)], fill=color, width=width)
+    elif kind == 3:
+        # double horizontal bars + dot
+        draw.line([(x, y + h * 0.25), (x + w, y + h * 0.25)],
+                  fill=color, width=width)
+        draw.line([(x, y + h * 0.70), (x + w, y + h * 0.70)],
+                  fill=color, width=width)
+        draw.ellipse([x + w * 0.42, y + h * 0.40,
+                      x + w * 0.58, y + h * 0.56], fill=color)
+    else:
+        # zig-zag stroke
+        pts = [(x + w * i / 5.0,
+                y + h * (0.5 + 0.45 * (1 if i % 2 else -1)))
+               for i in range(6)]
+        draw.line(pts, fill=color, width=width)
+
+
+def scene_hard_ui(width, height, t, rng, neon=True):
+    pal = _ui_colors(True, rng)
+    yy = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+    top = np.asarray((5, 6, 10), dtype=np.float32)[None, None, :]
+    bot = np.asarray((12, 13, 22), dtype=np.float32)[None, None, :]
+    base = np.broadcast_to(top * (1 - yy) + bot * yy,
+                           (height, width, 3)).copy()
+    gy, gx = np.mgrid[0:height, 0:width].astype(np.float32)
+    nx = (gx / width - 0.5) * 2.0
+    ny = (gy / height - 0.5) * 2.0
+    base *= np.clip(1.0 - 0.25 * (nx * nx + ny * ny), 0.5, 1.0)[..., None]
+    base += (value_noise(width, height, 64, 36, rng)[..., None] - 0.5) * 3.0
+    image = rgb_image(np.clip(base, 0, 255) / 255.0)
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    gdraw = ImageDraw.Draw(glow)
+    mask = Image.new("L", (width, height), 0)
+    mdraw = ImageDraw.Draw(mask)
+    s = height / 720.0
+    lw = max(1, int(round(1.5 * s)))
+    accent = [(0, 230, 255), (255, 55, 55), (255, 190, 50),
+              (210, 80, 255)] if neon else [(200, 210, 230), (150, 200, 255)]
+    rng.shuffle(accent)
+    # Screen-space scanlines and subtle chromatic edge lines.
+    for y in range(0, height, max(3, int(4 * s))):
+        gdraw.line([(0, y), (width, y)], fill=(0, 0, 0, 28), width=1)
+    # Panels / borders.
+    panels = []
+    if rng.random() < 0.8:
+        panels.append((int(0.06 * width), int(0.12 * height),
+                       int(0.60 * width), int(0.72 * height)))
+    if rng.random() < 0.7:
+        panels.append((int(0.64 * width), int(0.16 * height),
+                       int(0.94 * width), int(0.62 * height)))
+    if not panels:
+        panels.append((int(0.10 * width), int(0.12 * height),
+                       int(0.88 * width), int(0.80 * height)))
+    for (x0, y0, x1, y1) in panels:
+        gdraw.rectangle([x0, y0, x1, y1], outline=accent[0] + (150,),
+                        width=max(2, int(2 * s)))
+        gdraw.rectangle([x0, y0, x1, y1], outline=accent[1] + (50,),
+                        width=max(1, int(1 * s)))
+        gdraw.line([(x0, y0 + int(0.06 * height)),
+                    (x1, y0 + int(0.06 * height))],
+                   fill=accent[0] + (110,), width=lw)
+        mdraw.rectangle([x0, y0, x1, y1], outline=255, width=lw)
+    # Vector glyph rows: repeated and unique small shapes + neon glow.
+    for pindex, (x0, y0, x1, y1) in enumerate(panels):
+        rows = int(rng.integers(4, 7))
+        for row in range(rows):
+            gy0 = y0 + int((0.12 + 0.13 * row) * (y1 - y0))
+            gh = max(5.0, 0.045 * height)
+            gx0 = x0 + int(0.06 * (x1 - x0))
+            count = int(rng.integers(5, 10))
+            cell = (x1 - x0) * 0.82 / count
+            for c in range(count):
+                gx_ = gx0 + c * cell
+                if rng.random() < 0.25:
+                    continue
+                col = accent[(row + c + int(rng.integers(0, 2))) % len(accent)]
+                ww = gh * rng.uniform(0.45, 0.85)
+                gdraw_w = max(1, int(round((1.0 + 0.8 * rng.random()) * s)))
+                # glow layer strokes first, then crisp strokes on image.
+                _vector_glyph(gdraw, gx_, gy0, ww, gh, rng,
+                              col + (180,), width=gdraw_w + int(2 * s))
+                _vector_glyph(ImageDraw.Draw(image), gx_, gy0, ww, gh, rng,
+                              col, width=lw)
+                mdraw.rectangle([gx_, gy0, gx_ + ww, gy0 + gh], fill=255)
+                # tiny tick/bracket next to some glyphs
+                if rng.random() < 0.35:
+                    gdraw.line([(gx_ + ww + 2 * s, gy0),
+                                (gx_ + ww + 2 * s, gy0 + gh)],
+                               fill=accent[2] + (160,), width=lw)
+    # Tiny built-in-font labels at multiple sizes with outline/glow.
+    font_sizes = [max(7, int(0.012 * height)),
+                  max(8, int(0.016 * height)),
+                  max(10, int(0.020 * height))]
+    for i in range(int(rng.integers(10, 20))):
+        text = rng.choice(["DISPLAY", "AUDIO", "VIDEO", "APPLY", "CANCEL",
+                           "SETTINGS", "SCENE 01", "1280x720", "FILTER",
+                           "AUTO", "ON", "OFF", "PREVIEW"])
+        size = int(rng.choice(font_sizes))
+        xx = int(rng.uniform(0.06, 0.86) * width)
+        yy_ = int(rng.uniform(0.08, 0.88) * height)
+        color = accent[i % len(accent)]
+        font = load_font(size)
+        gdraw.text((xx, yy_), text, font=font, fill=color + (150,))
+        ImageDraw.Draw(image).text((xx, yy_), text, font=font, fill=color)
+        mdraw.rectangle([xx, yy_, xx + size * len(text) * 0.62,
+                         yy_ + size * 1.15], fill=255)
+    # Glow overlay composited additively-ish via alpha; plus thin scanline.
+    image = composite_overlay(image, glow)
+    draw = ImageDraw.Draw(image)
+    # Sparse bright tiny dots and single-pixel rules.
+    for _ in range(int(rng.integers(20, 60))):
+        x = rng.uniform(0, width); y = rng.uniform(0, height)
+        r = max(1.0, rng.uniform(0.8, 2.2) * s)
+        draw.ellipse([x - r, y - r, x + r, y + r],
+                     fill=accent[int(rng.integers(len(accent)))])
+    # Slight animated scanline highlight / moving glint.
+    gy = int(((t * 0.8) % 1.0) * height)
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    od.line([(0, gy), (width, gy)], fill=accent[0] + (55,),
+            width=max(1, int(2 * s)))
+    image = composite_overlay(image, overlay)
+    out = _finish_stylized(image, width, height, rng, grain=0.012)
+    return out, mask
+
+
+def scene_hard_ui_dark(width, height, t, rng):
+    return scene_hard_ui(width, height, t, rng, neon=True)
+
+
+def scene_hard_ui_neon(width, height, t, rng):
+    return scene_hard_ui(width, height, t, rng, neon=True)
+
+
 NEW_RENDERERS = {
     "text": scene_text,
     "glyph_grid": scene_glyph_grid,
@@ -1583,6 +1740,8 @@ NEW_RENDERERS = {
     "ui_dark": scene_ui_dark,
     "ui_light": scene_ui_light,
     "thin_motion": scene_thin_motion,
+    "hard_ui_dark": scene_hard_ui_dark,
+    "hard_ui_neon": scene_hard_ui_neon,
 }
 
 
