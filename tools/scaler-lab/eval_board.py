@@ -121,7 +121,7 @@ def main():
         low = scaler_lab.load_image(item["low"])
         high = scaler_lab.load_image(item["high"])
         easu = gate_common.run_easu(low, tool, 4.0)
-        neural = scaler_lab.neural_upscale(model, low, 2)
+        neural = scaler_lab.neural_upscale(model, low, 2, easu=easu)
         rects = gate_common.tile_rects(low.shape[0], low.shape[1], 128)
         maps = gate_common.frame_maps(low, easu, high)
         features_all = np.asarray(

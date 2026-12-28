@@ -95,6 +95,39 @@ class MetricsTest(unittest.TestCase):
             self.assertAlmostEqual(pairs[0]["scale"], 2.0)
 
 
+class ResidualModelTest(unittest.TestCase):
+    def test_zero_initialized_residual_output(self):
+        import torch
+        from model import build_residual_model
+
+        model = build_residual_model(scale=2, channels=8, blocks=1).eval()
+        low = torch.rand(1, 3, 12, 16)
+        easu_low = torch.rand(1, 3, 12, 16)
+        with torch.no_grad():
+            residual = model(low, easu_low)
+        self.assertEqual(tuple(residual.shape), (1, 3, 24, 32))
+        self.assertEqual(float(residual.abs().max()), 0.0)
+        self.assertEqual(model.config()["kind"], "easu_residual")
+
+    def test_residual_tiling_matches_full_pass(self):
+        import torch
+        from model import build_residual_model
+
+        torch.manual_seed(3)
+        model = build_residual_model(scale=2, channels=8, blocks=1).eval()
+        with torch.no_grad():
+            model.tail.weight.normal_(0.0, 0.02)
+        low = np.random.default_rng(1).random(
+            (48, 56, 3), dtype=np.float32)
+        easu = np.random.default_rng(2).random(
+            (96, 112, 3), dtype=np.float32)
+        full = scaler_lab.neural_upscale(model, low, 2, easu=easu)
+        tiled = scaler_lab.neural_upscale(
+            model, low, 2, tile=40, halo=4, easu=easu)
+        self.assertEqual(full.shape, (96, 112, 3))
+        self.assertLess(float(np.abs(full - tiled).max()), 2e-5)
+
+
 class SyntheticGeneratorTest(unittest.TestCase):
     def test_new_scene_layout_and_masks(self):
         with tempfile.TemporaryDirectory() as directory:

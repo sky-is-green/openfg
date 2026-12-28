@@ -141,7 +141,7 @@ def load_neural_model(checkpoint, device, fp16=True):
     """Load a train.py checkpoint and return (model, model_config)."""
     import torch
 
-    from model import build_model
+    from model import build_model, build_residual_model
 
     try:
         payload = torch.load(checkpoint, map_location="cpu", weights_only=False)
@@ -152,15 +152,35 @@ def load_neural_model(checkpoint, device, fp16=True):
         raise SystemExit(
             f"{checkpoint}: checkpoint has no config.model; re-export with "
             "tools/scaler-lab/train.py")
-    model = build_model(**config)
+    config = dict(config)
+    if config.get("kind") == "easu_residual":
+        config.pop("kind")
+        model = build_residual_model(**config)
+    else:
+        model = build_model(**config)
     model.load_state_dict(payload["model"])
     model.to(device).eval()
     if fp16 and device.type == "cuda":
         model.half()
-    return model, config
+    return model, payload["config"]["model"]
 
 
-def _neural_forward(model, low):
+def _is_residual(model):
+    try:
+        from model import EasuResidualScaler
+    except ImportError:
+        return False
+    return isinstance(model, EasuResidualScaler)
+
+
+def _box_downsample(image, scale):
+    height, width = image.shape[:2]
+    out_h, out_w = height // scale, width // scale
+    return image[:out_h * scale, :out_w * scale].reshape(
+        out_h, scale, out_w, scale, 3).mean(axis=(1, 3))
+
+
+def _neural_forward(model, low, easu_low=None):
     import torch
 
     device = next(model.parameters()).device
@@ -168,25 +188,44 @@ def _neural_forward(model, low):
     tensor = torch.from_numpy(np.ascontiguousarray(low))
     tensor = tensor.permute(2, 0, 1).unsqueeze(0).to(device=device, dtype=dtype)
     with torch.inference_mode():
-        output = model(tensor)
+        if easu_low is not None:
+            easu_tensor = torch.from_numpy(np.ascontiguousarray(easu_low))
+            easu_tensor = easu_tensor.permute(2, 0, 1).unsqueeze(0).to(
+                device=device, dtype=dtype)
+            output = model(tensor, easu_tensor)
+        else:
+            output = model(tensor)
     output = output.float().clamp(0.0, 1.0)[0].permute(1, 2, 0)
     return output.cpu().numpy()
 
 
-def neural_upscale(model, low, scale, tile=0, halo=16):
+def neural_upscale(model, low, scale, tile=0, halo=16, easu=None):
     """Run a 2x/3x/4x model on one RGB float image.
 
     Tiling is optional. The model is fully convolutional; ``halo`` is in
     low-resolution pixels. A halo of 16 covers the 14-pixel receptive-field
     radius of the default 3x3 network, so interior tiles match a full-frame
-    pass. Tiles only change the outermost zero-padding behavior.
+    pass. Tiles only change the outermost zero-padding behavior. For
+    EASU-anchored residual models, `easu` is the full-resolution EASU image;
+    the model output is added to it and clamped to [0, 1].
     """
+    residual = _is_residual(model)
+    if residual:
+        if easu is None:
+            raise ValueError("residual model requires --easu baseline")
+        easu_low = _box_downsample(easu, scale)
     height, width = low.shape[:2]
     if tile <= 0 or (tile >= height and tile >= width):
-        return _neural_forward(model, low)
+        result = _neural_forward(model, low, easu_low if residual else None)
+        if residual:
+            return np.clip(easu + result, 0.0, 1.0)
+        return result
     if tile < halo * 2 + 8:
         raise SystemExit("--tile must be at least 2 * --halo + 8")
-    output = np.zeros((height * scale, width * scale, 3), dtype=np.float32)
+    if residual:
+        output = np.clip(easu, 0.0, 1.0).copy()
+    else:
+        output = np.zeros((height * scale, width * scale, 3), dtype=np.float32)
     for y0 in range(0, height, tile):
         y1 = min(height, y0 + tile)
         for x0 in range(0, width, tile):
@@ -194,12 +233,19 @@ def neural_upscale(model, low, scale, tile=0, halo=16):
             py0, py1 = max(0, y0 - halo), min(height, y1 + halo)
             px0, px1 = max(0, x0 - halo), min(width, x1 + halo)
             patch = low[py0:py1, px0:px1]
-            result = _neural_forward(model, patch)
+            easu_patch = easu_low[py0:py1, px0:px1] if residual else None
+            result = _neural_forward(model, patch, easu_patch)
             oy = (y0 - py0) * scale
             ox = (x0 - px0) * scale
-            output[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = \
-                result[oy:oy + (y1 - y0) * scale,
-                       ox:ox + (x1 - x0) * scale]
+            tile_region = result[oy:oy + (y1 - y0) * scale,
+                                 ox:ox + (x1 - x0) * scale]
+            if residual:
+                base = easu[y0 * scale:y1 * scale, x0 * scale:x1 * scale]
+                output[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = \
+                    np.clip(base + tile_region, 0.0, 1.0)
+            else:
+                output[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = \
+                    tile_region
     return output
 
 

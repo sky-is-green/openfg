@@ -62,3 +62,45 @@ class ClampedScaler(nn.Module):
 
 def build_model(scale=2, channels=48, blocks=6):
     return SpatialScaler(scale=scale, channels=channels, blocks=blocks)
+
+
+class EasuResidualScaler(nn.Module):
+    """Residual 2x refiner anchored on an EASU baseline.
+
+    Inputs are the low-resolution frame and a 2x box-downsampled EASU output
+    (6 channels total). The network predicts a high-resolution residual that is
+    added to the full-resolution EASU image by the caller. The tail is
+    zero-initialized so training starts from an exact EASU baseline.
+    """
+
+    def __init__(self, scale=2, channels=20, blocks=3):
+        super().__init__()
+        if scale not in (2, 3, 4):
+            raise ValueError("scale must be 2, 3 or 4")
+        self.scale = scale
+        self.head = nn.Conv2d(6, channels, 3, padding=1)
+        self.body = nn.Sequential(
+            *[ResidualBlock(channels) for _ in range(blocks)])
+        self.tail = nn.Conv2d(channels, 3 * scale * scale, 3, padding=1)
+        self.shuffle = nn.PixelShuffle(scale)
+        nn.init.zeros_(self.tail.weight)
+        nn.init.zeros_(self.tail.bias)
+
+    def forward(self, low, easu_low):
+        x = torch.cat([low, easu_low], dim=1)
+        x = self.head(x)
+        x = self.body(x)
+        x = self.tail(x)
+        return self.shuffle(x)
+
+    def config(self):
+        return {
+            "kind": "easu_residual",
+            "scale": self.scale,
+            "channels": self.head.out_channels,
+            "blocks": len(self.body),
+        }
+
+
+def build_residual_model(scale=2, channels=20, blocks=3):
+    return EasuResidualScaler(scale=scale, channels=channels, blocks=blocks)
