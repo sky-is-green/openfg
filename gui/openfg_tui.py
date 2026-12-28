@@ -181,7 +181,7 @@ def init_styles():
         bg_red=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         bg_dim=sgr(fg=C_DIM, bg=C_BG),
         button=sgr(fg=C_TEXT, bg=C_PANEL_HI, bold=True),
-        button_focus=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
+        button_focus=sgr(fg=C_DARK, bg=C_WHITE, bold=True, underline=True),
         button_on=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
         button_warn=sgr(fg=C_DARK, bg=C_WHITE, bold=True, underline=True),
         button_orange=sgr(fg=C_DARK, bg=C_WHITE, bold=True),
@@ -894,7 +894,7 @@ class TuiApp:
         else:
             style = ST.button
         if focused:
-            style = sgr(fg=C_WHITE, bg=C_FOCUS, bold=True, underline=True)
+            style = ST.button_focus
         canvas.put(x, y, pad(text, text_width(text)), style)
         canvas.add_click(x, y, text_width(text), 1, action, idx)
         return text_width(text), idx
@@ -911,7 +911,7 @@ class TuiApp:
         else:
             style = ST.button_off
         if focused:
-            style = sgr(fg=C_WHITE, bg=C_FOCUS, bold=True, underline=True)
+            style = ST.button_focus
         canvas.put(x, y, text, style)
         canvas.add_click(x, y, text_width(text), 1, action, idx)
         return text_width(text), idx
@@ -2125,8 +2125,7 @@ class TuiApp:
                          else ST.button_off if not active
                          else ST.button)
                 if idx == self.focus:
-                    style = sgr(fg=C_WHITE, bg=C_FOCUS, bold=True,
-                                underline=True)
+                    style = ST.button_focus
                 text = f" {label} "
                 canvas.put(bx, row, text, style)
                 canvas.add_click(
@@ -2893,9 +2892,11 @@ class TuiApp:
                     canvas.put_right(x + w - 1, row, "invalid", ST.red)
                 else:
                     dot = "●" if UNICODE else "*"
-                    canvas.put_right(x + w - 1, row,
-                                     dot * 3, sgr(fg=gr, bg=self.row_style_bg(
-                                         selected_row, focused)))
+                    graph_fg = C_DARK if focused else gr
+                    canvas.put_right(x + w - 1, row, dot * 3,
+                                     sgr(fg=graph_fg,
+                                         bg=self.row_style_bg(selected_row,
+                                                              focused)))
             else:
                 canvas.put_right(x + w - 1, row, "built-in", ST.dim)
             canvas.add_click(x, row, w, 1, action, idx_focus)

@@ -161,11 +161,34 @@ class TuiTest(unittest.TestCase):
         path = self.root / "state/openfg/control"
         return path.read_text() if path.exists() else ""
 
+    def assert_readable_styles(self, raw: bytes):
+        """No SGR style may paint light text on a white background."""
+        text = raw.decode("utf-8", "replace")
+        for params in re.findall(r"\x1b\[([0-9;]*)m", text):
+            parts = params.split(";")
+            fg = bg = None
+            i = 0
+            while i < len(parts):
+                if (parts[i] in ("38", "48") and i + 4 < len(parts)
+                        and parts[i + 1] == "2"):
+                    rgb = tuple(int(x) for x in parts[i + 2:i + 5])
+                    if parts[i] == "38":
+                        fg = rgb
+                    else:
+                        bg = rgb
+                    i += 5
+                else:
+                    i += 1
+            if bg == (255, 255, 255):
+                self.assertIn(fg, (None, (0, 0, 0)),
+                              f"light text on white background: {params}")
+
     def test_dashboard_logo_mouse_config_edit(self):
         self.write_status()
         term = TuiPty(self.env, cols=100, rows=30)
         try:
             raw = term.read(1.2)
+            self.assert_readable_styles(raw)
             text = clean_output(raw)
             self.assertIn("OpenFG", text)
             raw_text = raw.decode("utf-8", "replace")
@@ -238,9 +261,11 @@ class TuiTest(unittest.TestCase):
             term.buffer.clear()
             term.write("5")
             term.read(0.4)
+            self.assert_readable_styles(bytes(term.buffer))
             self.assertIn("PROFILES", term.clean())
             term.click(50, 24)
             term.read(0.4)
+            self.assert_readable_styles(bytes(term.buffer))
             self.assertIn("New profile", term.clean())
             term.write("TestGame.exe\r")
             time.sleep(0.2)
