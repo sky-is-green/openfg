@@ -310,7 +310,8 @@ the RX 7900 XT in earlier tests; the optional ncnn `.param` path is a
 CPU-readback validation backend (~32 ms p50) and is not the production path.
 
 The current hybrid backend uses the **v6 EASU-anchored residual** model
-(`spatial-2x-v6-residual-synthetic`, local synthetic/permissive package). It
+(`spatial-2x-v6-residual-synthetic`, synthetic/permissive package; weights:
+<https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>, private during validation). It
 takes six input channels — low-resolution RGB plus the 2x2 box-downsampled
 quantized EASU baseline — and outputs a PixelShuffle 2x signed residual
 clamped to a lower bound of `-0.01`, which is added to the live EASU baseline.

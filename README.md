@@ -440,8 +440,9 @@ model, but it reads the frame back through CPU memory and measured about
 
 ### Neural v6 EASU-anchored residual hybrid (current candidate)
 
-The current neural candidate is a local synthetic/permissive v6 residual model
-(`spatial-2x-v6-residual-synthetic`): six input channels (low RGB plus the
+The current neural candidate is a synthetic/permissive v6 residual model
+(`spatial-2x-v6-residual-synthetic`; weights package:
+<https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>, currently private during validation): six input channels (low RGB plus the
 2x2 box-downsampled quantized EASU baseline) and a PixelShuffle 2x signed
 residual, clamped from below and added to the live EASU baseline. It is 2x
 only and is consumed through `--filter hybrid`; plain `--filter neural`
