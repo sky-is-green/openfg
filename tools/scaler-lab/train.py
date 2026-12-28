@@ -3,7 +3,9 @@
 """Train a small spatial upscaler on scaler-lab pairs.
 
 This is a scaffold for local experiments, not a finished training recipe.
-Install the optional training requirements first:
+Optional `--lpips-weight` adds an LPIPS perceptual loss (AlexNet or VGG) and
+selects checkpoints by combined validation loss. Install the optional training
+requirements first:
 
     python3 -m pip install -r tools/scaler-lab/requirements-train.txt
 
@@ -43,6 +45,13 @@ def weighted_charbonnier(prediction, target, mask, hud_weight, epsilon=1e-3):
     return (error * weight).sum() / weight.sum().clamp_min(1.0)
 
 
+def perceptual_loss(lpips_model, prediction, target):
+    """LPIPS on clamped [0, 1] predictions, mapped to the [-1, 1] range."""
+    pred = prediction.float().clamp(0.0, 1.0) * 2.0 - 1.0
+    ref = target.float() * 2.0 - 1.0
+    return lpips_model(pred, ref).mean()
+
+
 def seed_everything(seed, deterministic):
     random.seed(seed)
     np.random.seed(seed)
@@ -62,10 +71,11 @@ def psnr(prediction, target):
     return (10.0 * torch.log10(1.0 / mse)).item()
 
 
-def evaluate(model, loader, device, amp):
+def evaluate(model, loader, device, amp, lpips_model=None, lpips_weight=0.0):
     model.eval()
     total_loss = 0.0
     total_psnr = 0.0
+    total_lpips = 0.0
     count = 0
     with torch.no_grad():
         for low, high in loader:
@@ -73,13 +83,21 @@ def evaluate(model, loader, device, amp):
             high = high.to(device, non_blocking=True)
             with torch.amp.autocast("cuda", enabled=amp):
                 prediction = model(low)
-                loss = charbonnier(prediction, high)
+                base_loss = charbonnier(prediction, high)
+            lpips_value = 0.0
+            if lpips_model is not None:
+                lpips_loss = perceptual_loss(lpips_model, prediction, high)
+                lpips_value = lpips_loss.item()
+                loss = base_loss.float() + lpips_weight * lpips_loss.float()
+            else:
+                loss = base_loss.float()
             total_loss += loss.item() * low.shape[0]
             total_psnr += psnr(prediction.float(), high) * low.shape[0]
+            total_lpips += lpips_value * low.shape[0]
             count += low.shape[0]
     if count == 0:
-        return 0.0, 0.0
-    return total_loss / count, total_psnr / count
+        return 0.0, 0.0, 0.0
+    return total_loss / count, total_psnr / count, total_lpips / count
 
 
 def main():
@@ -99,6 +117,10 @@ def main():
                         help="Random crops per training image per epoch")
     parser.add_argument("--hud-weight", type=float, default=0.0,
                         help="Extra loss weight on ui_mask pixels (0 = off)")
+    parser.add_argument("--lpips-weight", type=float, default=0.0,
+                        help="LPIPS perceptual loss weight (0 = off)")
+    parser.add_argument("--lpips-net", choices=("alex", "vgg"),
+                        default="alex")
     parser.add_argument("--limit-train", type=int, default=0)
     parser.add_argument("--limit-val", type=int, default=0)
     parser.add_argument("--seed", type=int, default=1234)
@@ -120,6 +142,14 @@ def main():
     else:
         device = torch.device(args.device)
     amp = device.type == "cuda" and not args.no_amp
+    lpips_model = None
+    if args.lpips_weight > 0.0:
+        import lpips
+        lpips_model = lpips.LPIPS(net=args.lpips_net).to(device).eval()
+        for parameter in lpips_model.parameters():
+            parameter.requires_grad_(False)
+        print(f"perceptual loss: LPIPS-{args.lpips_net} "
+              f"weight {args.lpips_weight}")
 
     train_set = PairDataset(
         args.manifest, split=args.train_split, scale=args.scale,
@@ -172,7 +202,10 @@ def main():
 
     start_epoch = 0
     best_psnr = 0.0
+    best_loss = math.inf
+    best_lpips = 0.0
     best_epoch = 0
+    selection_metric = "val_loss" if args.lpips_weight > 0.0 else "val_psnr"
     if args.resume:
         checkpoint = torch.load(
             args.resume, map_location="cpu", weights_only=False)
@@ -182,6 +215,8 @@ def main():
             scheduler.load_state_dict(checkpoint["scheduler"])
         start_epoch = int(checkpoint.get("epoch", 0))
         best_psnr = float(checkpoint.get("best_psnr", 0.0))
+        best_loss = float(checkpoint.get("best_loss", math.inf))
+        best_lpips = float(checkpoint.get("best_lpips", 0.0))
         best_epoch = int(checkpoint.get("best_epoch", 0))
 
     args.out.mkdir(parents=True, exist_ok=True)
@@ -199,6 +234,9 @@ def main():
         "seed": args.seed,
         "samples_per_image": args.samples_per_image,
         "hud_weight": args.hud_weight,
+        "lpips_weight": args.lpips_weight,
+        "lpips_net": args.lpips_net,
+        "selection": selection_metric,
         "workers": args.workers,
         "device": str(device),
         "amp": amp,
@@ -219,7 +257,8 @@ def main():
     history = history_path.open("a", newline="", encoding="utf-8")
     writer = csv.writer(history)
     if history_new:
-        writer.writerow(["epoch", "train_loss", "val_loss", "val_psnr", "seconds"])
+        writer.writerow(["epoch", "train_loss", "val_loss", "val_psnr",
+                         "val_lpips", "seconds"])
 
     print(f"device {device}, amp {amp}, scale {scale}, "
           f"train {len(train_set)}, val {len(val_set)}")
@@ -241,10 +280,15 @@ def main():
             with torch.amp.autocast("cuda", enabled=amp):
                 prediction = model(low)
                 if hud_mask is not None:
-                    loss = weighted_charbonnier(
+                    base_loss = weighted_charbonnier(
                         prediction, high, hud_mask, args.hud_weight)
                 else:
-                    loss = charbonnier(prediction, high)
+                    base_loss = charbonnier(prediction, high)
+            if lpips_model is not None:
+                loss = base_loss.float() + args.lpips_weight * \
+                    perceptual_loss(lpips_model, prediction, high).float()
+            else:
+                loss = base_loss.float()
             grad_scaler.scale(loss).backward()
             grad_scaler.step(optimizer)
             grad_scaler.update()
@@ -252,18 +296,25 @@ def main():
             count += low.shape[0]
         scheduler.step()
         train_loss = total_loss / max(1, count)
-        val_loss, val_psnr = evaluate(model, val_loader, device, amp)
+        val_loss, val_psnr, val_lpips = evaluate(
+            model, val_loader, device, amp, lpips_model, args.lpips_weight)
         elapsed = time.perf_counter() - started
         writer.writerow([epoch + 1, f"{train_loss:.6f}", f"{val_loss:.6f}",
-                         f"{val_psnr:.4f}", f"{elapsed:.2f}"])
+                         f"{val_psnr:.4f}", f"{val_lpips:.5f}",
+                         f"{elapsed:.2f}"])
         history.flush()
         print(f"epoch {epoch + 1}/{args.epochs} "
               f"train {train_loss:.5f} val {val_loss:.5f} "
-              f"psnr {val_psnr:.3f} dB {elapsed:.1f}s")
+              f"psnr {val_psnr:.3f} dB lpips {val_lpips:.4f} {elapsed:.1f}s")
 
-        improved = val_psnr > best_psnr
+        if selection_metric == "val_loss":
+            improved = val_loss < best_loss
+        else:
+            improved = val_psnr > best_psnr
         if improved:
             best_psnr = val_psnr
+            best_loss = val_loss
+            best_lpips = val_lpips
             best_epoch = epoch + 1
         checkpoint = {
             "model": model.state_dict(),
@@ -271,6 +322,8 @@ def main():
             "scheduler": scheduler.state_dict(),
             "epoch": epoch + 1,
             "best_psnr": best_psnr,
+            "best_loss": best_loss,
+            "best_lpips": best_lpips,
             "best_epoch": best_epoch,
             "config": config,
         }
@@ -281,7 +334,10 @@ def main():
     history.close()
     summary = {
         "best_psnr": best_psnr,
+        "best_loss": best_loss,
+        "best_lpips": best_lpips,
         "best_epoch": best_epoch,
+        "selection": selection_metric,
         "epochs": args.epochs,
         "config": config,
     }

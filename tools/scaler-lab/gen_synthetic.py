@@ -18,7 +18,9 @@ only; the high target stays clean.
 
 Scenes cover text/glyphs, HUD masks, thin lines, hard edges, noise and
 compression-like artifacts, particles/transparency, varied spatial frequencies
-and high contrast. The split is by scene name.
+and high contrast. `--stylized` optionally adds seven procedural
+stylized/natural training scenes (meadow, rocks, forest, dusk, town, foliage
+and stylized HUD). The split is by scene name.
 
 Example:
 
@@ -27,7 +29,9 @@ Example:
 """
 
 import argparse
+import colorsys
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -68,11 +72,23 @@ SPLITS = {
     "glyph_grid_b": "train",
     "hud_b": "train",
     "text_b": "train",
+    # Procedural stylized/natural training scenes (optional via --stylized).
+    "stylized_meadow": "train",
+    "stylized_rocks": "train",
+    "stylized_forest": "train",
+    "stylized_dusk": "train",
+    "stylized_town": "train",
+    "stylized_foliage": "train",
+    "stylized_hud": "train",
 }
 LEGACY = {"pan", "occlude", "zoom", "static", "ghost"}
 EXTRA_SCENES = (
     "blocks_mild", "blocks_strong", "stripes_artifacts", "hard_b", "noise_b",
     "particles_b", "freq_b", "thin_b", "glyph_grid_b", "hud_b", "text_b",
+)
+STYLIZED_SCENES = (
+    "stylized_meadow", "stylized_rocks", "stylized_forest", "stylized_dusk",
+    "stylized_town", "stylized_foliage", "stylized_hud",
 )
 SCENES = (
     "pan", "occlude", "zoom", "text", "hud", "thin", "hard", "noise",
@@ -604,6 +620,644 @@ def scene_stripes(width, height, t, rng):
     return np.clip(image, 0.0, 1.0), None
 
 
+
+def _hsv_rgb(h, s, v):
+    r, g, b = colorsys.hsv_to_rgb(h % 1.0, max(0.0, min(1.0, s)),
+                                   max(0.0, min(1.0, v)))
+    return (int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
+
+
+def _stylized_palette(rng):
+    themes = [
+        # purple/pink alpine, greens, snow
+        (0.78, 0.72, 0.30, 0.55),
+        # teal/cyan coast, warm rocks
+        (0.52, 0.55, 0.16, 0.62),
+        # sunset orange/purple, dark green
+        (0.04, 0.80, 0.32, 0.48),
+        # green forest, earth/stone
+        (0.33, 0.45, 0.22, 0.42),
+        # cool blue dusk, violet rocks
+        (0.62, 0.78, 0.26, 0.50),
+    ]
+    base = themes[int(rng.integers(len(themes)))]
+    jitter = lambda x: (x + rng.uniform(-0.045, 0.045)) % 1.0
+    h_sky, h_rock, h_grass, sat = base
+    return {
+        "sky_top": _hsv_rgb(jitter(h_sky), sat * 0.85, 0.52),
+        "sky_bottom": _hsv_rgb(jitter(h_sky + 0.10), sat * 0.55, 0.92),
+        "sun": _hsv_rgb(jitter(0.11), 0.48, 1.0),
+        "cloud": _hsv_rgb(jitter(h_sky + 0.03), 0.22, 0.98),
+        "mount_far": _hsv_rgb(jitter(h_rock + 0.08), sat * 0.7, 0.46),
+        "mount": _hsv_rgb(jitter(h_rock), sat * 0.8, 0.62),
+        "mount_dark": _hsv_rgb(jitter(h_rock - 0.04), sat * 0.85, 0.38),
+        "snow": _hsv_rgb(jitter(h_sky + 0.02), 0.08, 0.98),
+        "tree": _hsv_rgb(jitter(h_grass + 0.03), 0.62, 0.33),
+        "tree_light": _hsv_rgb(jitter(h_grass - 0.03), 0.58, 0.46),
+        "leaf": _hsv_rgb(jitter(h_grass), 0.62, 0.52),
+        "leaf_bright": _hsv_rgb(jitter(h_grass - 0.06), 0.62, 0.72),
+        "grass": _hsv_rgb(jitter(h_grass), 0.58, 0.44),
+        "grass_dark": _hsv_rgb(jitter(h_grass - 0.03), 0.62, 0.28),
+        "grass_light": _hsv_rgb(jitter(h_grass + 0.04), 0.52, 0.68),
+        "rock": _hsv_rgb(jitter(h_rock), sat * 0.74, 0.62),
+        "rock_light": _hsv_rgb(jitter(h_rock - 0.02), sat * 0.62, 0.78),
+        "rock_dark": _hsv_rgb(jitter(h_rock + 0.04), sat * 0.8, 0.40),
+        "outline": _hsv_rgb(jitter(h_rock + 0.55), 0.45, 0.14),
+        "accent": _hsv_rgb(jitter(h_grass + 0.45), 0.72, 0.95),
+        "water": _hsv_rgb(jitter(h_sky - 0.06), sat * 0.8, 0.58),
+        "wood": _hsv_rgb(jitter(0.08), 0.42, 0.52),
+        "roof": _hsv_rgb(jitter(h_rock + 0.20), sat * 0.72, 0.52),
+    }
+
+
+def _sky_image(width, height, palette):
+    yy = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+    top = np.asarray(palette["sky_top"], dtype=np.float32)[None, None, :]
+    bottom = np.asarray(palette["sky_bottom"], dtype=np.float32)[None, None, :]
+    image = np.broadcast_to(top * (1.0 - yy) + bottom * yy,
+                            (height, width, 3)).astype(np.float32)
+    return rgb_image(image / 255.0)
+
+
+def _mountain_range(draw, width, height, base_y, amplitude, peaks,
+                    rng, palette, color, snow=True, outline=True,
+                    snow_scale=1.0):
+    xs = np.linspace(-0.03 * width, 1.03 * width, peaks * 2 + 2)
+    pts = []
+    for i, x in enumerate(xs):
+        if i in (0, len(xs) - 1):
+            y = base_y
+        elif i % 2 == 1:
+            y = base_y - amplitude * rng.uniform(0.65, 1.15)
+        else:
+            y = base_y - amplitude * rng.uniform(0.10, 0.35)
+        x += rng.uniform(-0.015, 0.015) * width
+        pts.append((float(x), float(y)))
+    polygon = [(0.0, float(height))] + pts + [(float(width), float(height))]
+    draw.polygon(polygon, fill=color,
+                 outline=palette["outline"] if outline else None)
+    if snow:
+        s = height / 720.0 * snow_scale
+        for i in range(1, len(pts) - 1, 2):
+            x, y = pts[i]
+            half = width * rng.uniform(0.035, 0.075)
+            drop = amplitude * rng.uniform(0.35, 0.68)
+            cap = [
+                (x - half, y + drop),
+                (x - half * 0.65, y + drop * 0.42),
+                (x - half * 0.25, y + rng.uniform(0.03, 0.12) * height),
+                (x, y - 0.01 * height),
+                (x + half * 0.22, y + rng.uniform(0.05, 0.16) * height),
+                (x + half * 0.58, y + drop * 0.50),
+                (x + half, y + drop * 0.9),
+                (x + half * 0.25, y + drop * 0.72),
+                (x - half * 0.10, y + drop * 1.05),
+                (x - half * 0.55, y + drop * 0.70),
+            ]
+            draw.polygon(cap, fill=palette["snow"])
+        # A few dark facet lines on the mountain body.
+        for i in range(1, len(pts) - 1, 2):
+            x, y = pts[i]
+            if rng.random() < 0.7:
+                draw.line([(x, y), (x + rng.uniform(-0.05, 0.05) * width,
+                                    base_y + rng.uniform(0.0, 0.08) * height)],
+                          fill=palette["mount_dark"],
+                          width=max(1, int(2 * s)))
+
+
+def _conifer(draw, x, base_y, tree_h, tree_w, palette, rng, outline=True):
+    s = tree_h / 100.0
+    trunk_w = max(2.0, tree_w * 0.12)
+    trunk_h = tree_h * 0.28
+    draw.rectangle([x - trunk_w / 2, base_y - trunk_h,
+                    x + trunk_w / 2, base_y], fill=palette["wood"])
+    layers = int(rng.integers(3, 5))
+    for i in range(layers):
+        frac = i / max(1, layers - 1)
+        y_top = base_y - trunk_h - tree_h * (0.26 + 0.62 * (1.0 - frac))
+        y_bot = base_y - trunk_h - tree_h * (0.08 + 0.42 * (1.0 - frac))
+        half = tree_w * (0.18 + 0.38 * (1.0 - frac))
+        color = palette["tree_light"] if i % 2 else palette["tree"]
+        tri = [(x, y_top), (x + half, y_bot), (x - half, y_bot)]
+        draw.polygon(tri, fill=color,
+                     outline=palette["outline"] if outline else None)
+        if rng.random() < 0.35:
+            draw.line([(x, y_top), (x - half * 0.35, y_bot)],
+                      fill=palette["tree_light"], width=1)
+
+
+def _boulder(draw, x, y, bw, bh, palette, rng, outline=True):
+    n = int(rng.integers(5, 8))
+    angles = np.linspace(math.pi, 2.0 * math.pi, n)
+    pts = []
+    for a in angles:
+        r = rng.uniform(0.78, 1.10)
+        pts.append((x + math.cos(a) * bw * 0.5 * r,
+                    y + math.sin(a) * bh * r))
+    pts += [(x + bw * 0.5, y + bh * 0.42),
+            (x + bw * 0.25, y + bh * 0.55),
+            (x - bw * 0.18, y + bh * 0.50),
+            (x - bw * 0.5, y + bh * 0.38)]
+    draw.polygon(pts, fill=palette["rock"],
+                 outline=palette["outline"] if outline else None)
+    # Light top facet + dark side facet.
+    top = [(x - bw * 0.36, y + bh * 0.20),
+           (x - bw * 0.12, y + bh * 0.04),
+           (x + bw * 0.20, y + bh * 0.08),
+           (x + bw * 0.38, y + bh * 0.26),
+           (x + bw * 0.05, y + bh * 0.38),
+           (x - bw * 0.20, y + bh * 0.33)]
+    draw.polygon(top, fill=palette["rock_light"])
+    if rng.random() < 0.6:
+        snow = [(x - bw * 0.28, y + bh * 0.13),
+                (x - bw * 0.05, y + bh * 0.0),
+                (x + bw * 0.23, y + bh * 0.10),
+                (x + bw * 0.10, y + bh * 0.22),
+                (x - bw * 0.15, y + bh * 0.24)]
+        draw.polygon(snow, fill=palette["snow"])
+    side = [(x + bw * 0.18, y + bh * 0.30),
+            (x + bw * 0.5, y + bh * 0.36),
+            (x + bw * 0.5, y + bh * 0.58),
+            (x + bw * 0.28, y + bh * 0.60),
+            (x + bw * 0.10, y + bh * 0.48)]
+    draw.polygon(side, fill=palette["rock_dark"])
+
+
+def _grass_blades(draw, width, y0, y1, palette, rng, count, scale):
+    colors = [palette["grass"], palette["grass_dark"],
+              palette["grass_light"], palette["leaf"]]
+    for _ in range(count):
+        x = rng.uniform(0.0, width)
+        y = rng.uniform(y0, y1)
+        length = rng.uniform(7.0, 24.0) * scale
+        lean = rng.uniform(-0.65, 0.65) * length
+        color = colors[int(rng.integers(len(colors)))]
+        draw.line([(x, y), (x + lean, y - length)], fill=color,
+                  width=max(1, int(round(rng.uniform(1.0, 2.6) * scale))))
+
+
+def _clouds(overlay_draw, width, height, palette, rng, count=5):
+    for _ in range(count):
+        cx = rng.uniform(0.05, 0.95) * width
+        cy = rng.uniform(0.04, 0.36) * height
+        cw = rng.uniform(0.10, 0.24) * width
+        ch = rng.uniform(0.025, 0.06) * height
+        alpha = int(rng.uniform(145, 225))
+        col = palette["cloud"] + (alpha,)
+        for j in range(int(rng.integers(3, 6))):
+            dx = (j - 2) * cw * 0.24
+            dy = rng.uniform(-0.25, 0.25) * ch
+            ew = cw * rng.uniform(0.42, 0.72)
+            eh = ch * rng.uniform(0.55, 0.95)
+            overlay_draw.ellipse([cx + dx - ew, cy + dy - eh,
+                                  cx + dx + ew, cy + dy + eh], fill=col)
+
+
+def _finish_stylized(image, width, height, rng, grain=0.025):
+    arr = float_image(image)
+    if grain > 0:
+        n = value_noise(width, height, 48, 27, rng).astype(np.float32) - 0.5
+        arr = np.clip(arr + n[..., None] * grain, 0.0, 1.0)
+    return arr
+
+
+def scene_stylized_meadow(width, height, t, rng):
+    pal = _stylized_palette(rng)
+    image = _sky_image(width, height, pal)
+    s = height / 720.0
+    lw = max(1, int(round(2.0 * s)))
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    # Sun/haze.
+    sun_x = rng.uniform(0.10, 0.90) * width
+    sun_y = rng.uniform(0.10, 0.32) * height
+    sun_r = rng.uniform(0.045, 0.085) * height
+    odraw.ellipse([sun_x - sun_r * 2.2, sun_y - sun_r * 2.2,
+                   sun_x + sun_r * 2.2, sun_y + sun_r * 2.2],
+                  fill=pal["sun"] + (28,))
+    odraw.ellipse([sun_x - sun_r, sun_y - sun_r,
+                   sun_x + sun_r, sun_y + sun_r], fill=pal["sun"] + (230,))
+    _clouds(odraw, width, height, pal, rng, int(rng.integers(4, 8)))
+    image = composite_overlay(image, overlay)
+    draw = ImageDraw.Draw(image)
+    horizon = rng.uniform(0.42, 0.56) * height
+    _mountain_range(draw, width, height, horizon, height * rng.uniform(0.16, 0.25),
+                    int(rng.integers(4, 7)), rng, pal, pal["mount_far"],
+                    snow=True, snow_scale=0.8)
+    _mountain_range(draw, width, height, horizon + height * 0.05,
+                    height * rng.uniform(0.10, 0.17), int(rng.integers(3, 6)),
+                    rng, pal, pal["mount"], snow=(rng.random() < 0.4))
+    # Midground tree line.
+    tree_base = horizon + height * rng.uniform(0.05, 0.10)
+    for i in range(int(rng.integers(8, 16))):
+        x = rng.uniform(0.0, 1.0) * width
+        th = height * rng.uniform(0.10, 0.24)
+        tw = th * rng.uniform(0.32, 0.50)
+        _conifer(draw, x, tree_base + rng.uniform(-0.02, 0.03) * height,
+                 th, tw, pal, rng, outline=(rng.random() < 0.7))
+    # Rolling grass/ground.
+    ground_top = height * rng.uniform(0.60, 0.68)
+    pts = [(0, height), (0, ground_top)]
+    for i in range(1, 9):
+        x = i / 8.0 * width
+        y = ground_top + math.sin(i * 1.3 + t * 2 + rng.random() * 0.2) * height * 0.035
+        pts.append((x, y))
+    pts.append((width, height))
+    draw.polygon(pts, fill=pal["grass"])
+    # Rolling lighter patch and stone path/foreground.
+    mid = tall = height * rng.uniform(0.72, 0.80)
+    draw.ellipse([-0.15 * width, mid, 0.65 * width, height * 1.25],
+                 fill=pal["grass_dark"])
+    draw.ellipse([0.55 * width, mid + 0.03 * height, 1.25 * width,
+                  height * 1.35], fill=pal["grass_light"])
+    # Stylized path/ledge.
+    if rng.random() < 0.75:
+        px = rng.uniform(0.0, 0.5) * width
+        path = [(px, height), (px + width * 0.34, height),
+                (px + width * 0.50, height * 0.72),
+                (px + width * 0.37, height * 0.68),
+                (px + width * 0.18, height * 0.80)]
+        draw.polygon(path, fill=pal["rock_light"],
+                     outline=pal["outline"])
+    # Foreground boulders and foliage.
+    for i in range(int(rng.integers(2, 6))):
+        bw = width * rng.uniform(0.06, 0.16)
+        bh = height * rng.uniform(0.06, 0.14)
+        _boulder(draw, rng.uniform(0.02, 0.98) * width,
+                 rng.uniform(0.72, 0.92) * height, bw, bh, pal, rng)
+    _grass_blades(draw, width, height * 0.68, height * 0.98, pal, rng,
+                  int(rng.integers(450, 800)), s)
+    # Small flowers/accent dots.
+    for _ in range(int(rng.integers(25, 90))):
+        x = rng.uniform(0.0, 1.0) * width
+        y = rng.uniform(0.68, 0.98) * height
+        r = rng.uniform(1.5, 4.0) * s
+        col = pal["accent"] if rng.random() < 0.6 else pal["snow"]
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=col)
+    out = _finish_stylized(image, width, height, rng)
+    return out, None
+
+
+def scene_stylized_rocks(width, height, t, rng):
+    pal = _stylized_palette(rng)
+    image = _sky_image(width, height, pal)
+    s = height / 720.0
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    _clouds(ImageDraw.Draw(overlay), width, height, pal, rng, 3)
+    image = composite_overlay(image, overlay)
+    draw = ImageDraw.Draw(image)
+    # Cliff/rock wall layers.
+    for layer, (ybase, count, scale) in enumerate([
+        (0.42, 7, 0.28), (0.56, 6, 0.36), (0.72, 5, 0.46),
+    ]):
+        for i in range(count):
+            x = (i + 0.5 + rng.uniform(-0.25, 0.25)) / count * width
+            bw = width * rng.uniform(0.16, 0.30) * (scale / 0.30)
+            bh = height * rng.uniform(0.18, 0.34) * (scale / 0.30)
+            _boulder(draw, x, ybase * height + rng.uniform(-0.08, 0.12) * height,
+                     bw, bh, pal, rng, outline=(layer != 0 or rng.random() < 0.5))
+            # Color variant by re-tinting overlay not needed; varied geometry helps.
+    # Moss / ivy hanging.
+    for i in range(int(rng.integers(4, 9))):
+        x = rng.uniform(0.0, 1.0) * width
+        y0 = rng.uniform(0.15, 0.55) * height
+        segs = int(rng.integers(2, 5))
+        for j in range(segs):
+            y1 = y0 + (j + 1) * rng.uniform(0.04, 0.08) * height
+            dx = rng.uniform(-0.03, 0.03) * width
+            draw.line([(x, y0), (x + dx, y1)], fill=pal["grass_dark"],
+                      width=max(2, int(4 * s)))
+            x += dx
+            y0 = y1
+        for j in range(8):
+            x2 = x + rng.uniform(-0.025, 0.025) * width
+            y2 = y0 - rng.uniform(0.0, 0.10) * height
+            r = rng.uniform(4, 11) * s
+            draw.ellipse([x2 - r, y2 - r, x2 + r, y2 + r],
+                         fill=pal["leaf"] if j % 2 else pal["leaf_bright"])
+    # Foreground ledge and grass.
+    ledge = rng.uniform(0.78, 0.86) * height
+    draw.polygon([(0, height), (0, ledge), (width * 0.18, ledge - 0.04 * height),
+                  (width * 0.55, ledge + 0.035 * height),
+                  (width * 0.82, ledge - 0.03 * height), (width, ledge),
+                  (width, height)], fill=pal["grass_dark"])
+    _grass_blades(draw, width, ledge, height, pal, rng,
+                  int(rng.integers(350, 600)), s)
+    for _ in range(int(rng.integers(10, 35))):
+        x = rng.uniform(0, width); y = rng.uniform(ledge, height)
+        r = rng.uniform(2, 5) * s
+        draw.ellipse([x - r, y - r, x + r, y + r],
+                     fill=pal["accent"] if rng.random() < 0.5 else pal["snow"])
+    return _finish_stylized(image, width, height, rng), None
+
+
+def scene_stylized_forest(width, height, t, rng):
+    pal = _stylized_palette(rng)
+    yy = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+    top = np.asarray(pal["sky_top"], dtype=np.float32)[None, None, :]
+    bottom = np.asarray(pal["tree"], dtype=np.float32)[None, None, :]
+    image = rgb_image(np.broadcast_to(top * (1 - yy) * 0.7 + bottom * yy * 0.9,
+                                      (height, width, 3)) / 255.0)
+    draw = ImageDraw.Draw(image)
+    s = height / 720.0
+    # Light shafts from upper left/right.
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    for i in range(int(rng.integers(2, 5))):
+        x = rng.uniform(0.05, 0.95) * width
+        w = rng.uniform(0.05, 0.16) * width
+        odraw.polygon([(x, 0), (x + w, 0), (x + w * 2.8 + 0.1 * width, height),
+                       (x + w * 1.2, height)], fill=pal["sun"] + (18,))
+    image = composite_overlay(image, overlay)
+    draw = ImageDraw.Draw(image)
+    # Background canopy.
+    for _ in range(int(rng.integers(30, 55))):
+        x = rng.uniform(-0.1, 1.1) * width
+        y = rng.uniform(-0.05, 0.35) * height
+        r = rng.uniform(0.05, 0.15) * height
+        col = pal["tree"] if rng.random() < 0.55 else pal["leaf"]
+        draw.ellipse([x - r * 1.5, y - r, x + r * 1.5, y + r], fill=col)
+    # Trunks at depth.
+    for i in range(int(rng.integers(8, 16))):
+        x = rng.uniform(0.0, 1.0) * width
+        tw = width * rng.uniform(0.014, 0.045)
+        col = pal["wood"] if rng.random() < 0.5 else pal["rock_dark"]
+        draw.polygon([(x - tw * 0.5, 0), (x + tw * 0.5, 0),
+                      (x + tw * 0.7, height), (x - tw * 0.7, height)],
+                     fill=col, outline=pal["outline"])
+        # Branches.
+        for _ in range(int(rng.integers(2, 5))):
+            by = rng.uniform(0.15, 0.65) * height
+            side = -1 if rng.random() < 0.5 else 1
+            draw.line([(x, by), (x + side * rng.uniform(0.06, 0.16) * width,
+                                 by - rng.uniform(0.02, 0.10) * height)],
+                      fill=col, width=max(2, int(tw * 0.35)))
+    # Midground ferns/leaves.
+    for _ in range(int(rng.integers(35, 70))):
+        x = rng.uniform(0, width); y = rng.uniform(0.45, 0.9) * height
+        rx = rng.uniform(0.025, 0.075) * width
+        ry = rng.uniform(0.02, 0.055) * height
+        col = [pal["leaf"], pal["leaf_bright"], pal["grass_light"]][int(rng.integers(3))]
+        for k in range(int(rng.integers(3, 6))):
+            ox = (k - 2) * rx * 0.45
+            draw.ellipse([x + ox - rx, y - ry * 0.5 + rng.uniform(-3, 3),
+                          x + ox + rx, y + ry], fill=col,
+                         outline=pal["outline"] if rng.random() < 0.35 else None)
+    # Forest floor.
+    floor_y = rng.uniform(0.76, 0.86) * height
+    draw.rectangle([0, floor_y, width, height], fill=pal["grass_dark"])
+    draw.ellipse([-0.2 * width, floor_y - 0.04 * height, 1.2 * width,
+                  height * 1.15], fill=pal["grass"])
+    _grass_blades(draw, width, floor_y, height, pal, rng,
+                  int(rng.integers(500, 850)), s)
+    # Bright specks / firefly accents.
+    for _ in range(int(rng.integers(12, 40))):
+        x = rng.uniform(0, width); y = rng.uniform(0.35, 0.92) * height
+        r = rng.uniform(1.5, 4.0) * s
+        draw.ellipse([x - r, y - r, x + r, y + r], fill=pal["accent"])
+    return _finish_stylized(image, width, height, rng), None
+
+
+def scene_stylized_dusk(width, height, t, rng):
+    pal = _stylized_palette(rng)
+    # Warm/dusk palette override partially.
+    image = _sky_image(width, height, pal)
+    s = height / 720.0
+    horizon = rng.uniform(0.46, 0.58) * height
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    sun_x = rng.uniform(0.25, 0.75) * width
+    sun_y = horizon - rng.uniform(0.03, 0.12) * height
+    sun_r = rng.uniform(0.06, 0.10) * height
+    odraw.ellipse([sun_x - sun_r * 2.8, sun_y - sun_r * 2.8,
+                   sun_x + sun_r * 2.8, sun_y + sun_r * 2.8],
+                  fill=pal["sun"] + (24,))
+    odraw.ellipse([sun_x - sun_r, sun_y - sun_r * 0.9,
+                   sun_x + sun_r, sun_y + sun_r * 0.9],
+                  fill=pal["sun"] + (240,))
+    _clouds(odraw, width, height, pal, rng, int(rng.integers(3, 6)))
+    image = composite_overlay(image, overlay)
+    draw = ImageDraw.Draw(image)
+    # Distant islands/mountains.
+    _mountain_range(draw, width, height, horizon, height * rng.uniform(0.10, 0.18),
+                    int(rng.integers(3, 6)), rng, pal, pal["mount_dark"],
+                    snow=False)
+    # Water below horizon.
+    water = [(0, horizon), (width, horizon), (width, height), (0, height)]
+    draw.polygon(water, fill=pal["water"])
+    # Reflection stripes and sparkles.
+    for _ in range(int(rng.integers(70, 140))):
+        y = horizon + rng.uniform(0.0, 1.0) ** 1.4 * (height - horizon)
+        x = sun_x + rng.uniform(-1, 1) * width * (0.03 + 0.35 * (y - horizon) / height)
+        L = rng.uniform(0.01, 0.08) * width
+        col = pal["sun"] if rng.random() < 0.55 else pal["cloud"]
+        draw.line([(x - L, y), (x + L, y)], fill=col,
+                  width=max(1, int(round(rng.uniform(1, 3) * s))))
+    for _ in range(int(rng.integers(30, 80))):
+        x = rng.uniform(0, width); y = rng.uniform(horizon, height)
+        r = rng.uniform(1, 3.5) * s
+        draw.ellipse([x - r, y - r, x + r, y + r],
+                     fill=pal["snow"] if rng.random() < 0.6 else pal["sun"])
+    # Foreground silhouette/boat/bank.
+    bank_y = rng.uniform(0.82, 0.92) * height
+    side = 0 if rng.random() < 0.5 else 1
+    if side == 0:
+        bank = [(0, height), (0, bank_y + 0.05 * height),
+                (width * 0.35, bank_y), (width * 0.52, height)]
+    else:
+        bank = [(width, height), (width, bank_y + 0.05 * height),
+                (width * 0.65, bank_y), (width * 0.48, height)]
+    draw.polygon(bank, fill=pal["rock_dark"], outline=pal["outline"])
+    _grass_blades(draw, width * 0.5 if side == 0 else width * 0.5,
+                  bank_y - 0.02 * height, bank_y + 0.12 * height, pal, rng,
+                  int(rng.integers(90, 200)), s)
+    # Small silhouette boat/ruin in distance.
+    if rng.random() < 0.7:
+        bx = rng.uniform(0.18, 0.82) * width
+        by = horizon + rng.uniform(0.04, 0.12) * height
+        draw.polygon([(bx - 0.06 * width, by), (bx + 0.06 * width, by),
+                      (bx + 0.035 * width, by + 0.025 * height),
+                      (bx - 0.035 * width, by + 0.025 * height)],
+                     fill=pal["outline"])
+        draw.line([(bx, by), (bx + 0.01 * width, by - 0.11 * height)],
+                  fill=pal["outline"], width=max(2, int(3 * s)))
+        draw.polygon([(bx + 0.01 * width, by - 0.11 * height),
+                      (bx + 0.07 * width, by - 0.05 * height),
+                      (bx + 0.01 * width, by - 0.03 * height)],
+                     fill=pal["snow"])
+    return _finish_stylized(image, width, height, rng), None
+
+
+def scene_stylized_town(width, height, t, rng):
+    pal = _stylized_palette(rng)
+    image = _sky_image(width, height, pal)
+    s = height / 720.0
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    _clouds(ImageDraw.Draw(overlay), width, height, pal, rng, 4)
+    image = composite_overlay(image, overlay)
+    draw = ImageDraw.Draw(image)
+    horizon = rng.uniform(0.50, 0.60) * height
+    _mountain_range(draw, width, height, horizon, height * rng.uniform(0.11, 0.20),
+                    int(rng.integers(3, 6)), rng, pal, pal["mount_far"],
+                    snow=False)
+    # Cobblestone ground.
+    ground_y = rng.uniform(0.68, 0.76) * height
+    draw.rectangle([0, ground_y, width, height], fill=pal["rock_dark"])
+    for row in range(10):
+        y = ground_y + row * (height - ground_y) / 10.0
+        for col in range(18):
+            x = (col + (0.5 if row % 2 else 0)) * width / 18.0
+            rw = width / 24.0
+            rh = (height - ground_y) / 20.0
+            colr = pal["rock"] if (row + col) % 3 else pal["rock_light"]
+            draw.rounded_rectangle([x, y, x + rw, y + rh], radius=2 * s,
+                                   fill=colr, outline=pal["outline"])
+    # Houses across midground.
+    count = int(rng.integers(4, 8))
+    for i in range(count):
+        x = (i + 0.5) / count * width + rng.uniform(-0.04, 0.04) * width
+        bw = width * rng.uniform(0.10, 0.19)
+        bh = height * rng.uniform(0.16, 0.27)
+        base = ground_y + rng.uniform(-0.02, 0.03) * height
+        wall = [pal["snow"], pal["rock_light"], pal["wood"], pal["leaf_bright"]][int(rng.integers(4))]
+        draw.rectangle([x - bw / 2, base - bh, x + bw / 2, base],
+                       fill=wall, outline=pal["outline"], width=max(1, int(2 * s)))
+        roof_h = bh * rng.uniform(0.35, 0.55)
+        roof = [(x - bw * 0.60, base - bh), (x, base - bh - roof_h),
+                (x + bw * 0.60, base - bh)]
+        draw.polygon(roof, fill=pal["roof"], outline=pal["outline"])
+        # Door and windows.
+        dw = bw * 0.18; dh = bh * 0.38
+        dx = x + rng.uniform(-0.18, 0.18) * bw
+        draw.rectangle([dx - dw / 2, base - dh, dx + dw / 2, base],
+                       fill=pal["wood"], outline=pal["outline"])
+        for wy in (base - bh * 0.72, base - bh * 0.45):
+            for wx in (x - bw * 0.24, x + bw * 0.24):
+                if rng.random() < 0.8:
+                    ww = bw * 0.14; wh = bh * 0.14
+                    draw.rectangle([wx - ww, wy - wh, wx + ww, wy + wh],
+                                   fill=pal["accent"] if rng.random() < 0.4 else pal["sky_top"],
+                                   outline=pal["outline"])
+        # Chimney and smoke optional.
+        if rng.random() < 0.6:
+            cx = x + rng.uniform(-0.3, 0.3) * bw
+            draw.rectangle([cx - bw * 0.04, base - bh - roof_h * 0.9,
+                            cx + bw * 0.04, base - bh - roof_h * 0.45],
+                           fill=pal["rock_dark"], outline=pal["outline"])
+    # Tree/lamp/foliage foreground.
+    for i in range(int(rng.integers(2, 5))):
+        x = rng.uniform(0.05, 0.95) * width
+        th = height * rng.uniform(0.14, 0.28)
+        _conifer(draw, x, ground_y + 0.03 * height, th, th * 0.4, pal, rng)
+    _grass_blades(draw, width, ground_y, height, pal, rng,
+                  int(rng.integers(180, 360)), s)
+    return _finish_stylized(image, width, height, rng), None
+
+
+def scene_stylized_foliage(width, height, t, rng):
+    pal = _stylized_palette(rng)
+    s = height / 720.0
+    base = np.zeros((height, width, 3), dtype=np.float32)
+    base[:] = np.asarray(pal["grass_dark"], dtype=np.float32) / 255.0
+    image = rgb_image(base)
+    draw = ImageDraw.Draw(image)
+    # Large background leaves.
+    def leaf(cx, cy, length, width_, angle, color, outline=False):
+        ca, sa = math.cos(angle), math.sin(angle)
+        pts = []
+        for u, v in ((0.0, 0.0), (0.3, -0.55), (0.7, -0.35),
+                     (1.0, 0.0), (0.7, 0.35), (0.3, 0.55)):
+            px = cx + ca * length * u - sa * width_ * v
+            py = cy + sa * length * u + ca * width_ * v
+            pts.append((px, py))
+        draw.polygon(pts, fill=color,
+                     outline=pal["outline"] if outline else None)
+        # Mid vein.
+        ex, ey = cx + ca * length, cy + sa * length
+        draw.line([(cx, cy), (ex, ey)], fill=pal["grass_light"],
+                  width=max(1, int(2 * s)))
+    colors = [pal["leaf"], pal["leaf_bright"], pal["grass"], pal["tree_light"]]
+    for i in range(int(rng.integers(90, 160))):
+        x = rng.uniform(-0.05, 1.05) * width
+        y = rng.uniform(-0.08, 1.08) * height
+        length = rng.uniform(0.05, 0.19) * height
+        width_ = length * rng.uniform(0.20, 0.38)
+        angle = rng.uniform(0, 2 * math.pi)
+        leaf(x, y, length, width_, angle, colors[int(rng.integers(len(colors)))],
+             outline=(rng.random() < 0.45))
+    # Bright small foreground grass and droplets.
+    _grass_blades(draw, width, height * 0.55, height * 1.02, pal, rng,
+                  int(rng.integers(220, 420)), s)
+    for _ in range(int(rng.integers(25, 70))):
+        x = rng.uniform(0, width); y = rng.uniform(0, height)
+        r = rng.uniform(1.5, 4.5) * s
+        draw.ellipse([x - r, y - r, x + r, y + r],
+                     fill=pal["accent"] if rng.random() < 0.4 else pal["snow"])
+    return _finish_stylized(image, width, height, rng), None
+
+
+def _stylized_hud_overlay(image, width, height, t):
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    mask = Image.new("L", (width, height), 0)
+    mdraw = ImageDraw.Draw(mask)
+    s = height / 720.0
+    lw = max(2, int(round(3 * s)))
+
+    def panel(box, alpha=170):
+        odraw.rectangle(box, fill=(6, 8, 14, alpha))
+        mdraw.rectangle(box, fill=255)
+
+    def text(xy, value, size, fill):
+        draw = ImageDraw.Draw(image)
+        draw.text(xy, value, font=load_font(size), fill=fill)
+        bbox = mdraw.textbbox(xy, value, font=load_font(size))
+        mdraw.rectangle(bbox, fill=255)
+
+    x0, y0 = int(0.035 * width), int(0.055 * height)
+    w0, h0 = int(0.26 * width), int(0.045 * height)
+    panel([x0, y0, x0 + w0, y0 + h0])
+    fill_w = int((0.55 + 0.25 * math.sin(t * 2.2)) * (w0 - 8 * s))
+    odraw.rectangle([x0 + 4 * s, y0 + 4 * s, x0 + 4 * s + fill_w,
+                     y0 + h0 - 4 * s], fill=(66, 205, 116, 240))
+    mdraw.rectangle([x0 + 4 * s, y0 + 4 * s, x0 + 4 * s + fill_w,
+                     y0 + h0 - 4 * s], fill=255)
+    # Minimap.
+    mx, my = int(0.83 * width), int(0.055 * height)
+    ms = int(0.15 * min(width, height))
+    panel([mx, my, mx + ms, my + ms], alpha=185)
+    odraw.ellipse([mx + ms * 0.14, my + ms * 0.14, mx + ms * 0.86,
+                   my + ms * 0.86], outline=(235, 235, 240, 230), width=lw)
+    mdraw.ellipse([mx + ms * 0.14, my + ms * 0.14, mx + ms * 0.86,
+                   my + ms * 0.86], outline=255, width=max(1, lw // 2))
+    for i in range(5):
+        a = i * 1.3 + t * 1.2
+        px = mx + ms * (0.5 + 0.27 * math.cos(a))
+        py = my + ms * (0.5 + 0.27 * math.sin(a))
+        odraw.ellipse([px - 2 * s, py - 2 * s, px + 2 * s, py + 2 * s],
+                      fill=(255, 214, 90, 255))
+        mdraw.rectangle([px - 2 * s, py - 2 * s, px + 2 * s, py + 2 * s],
+                        fill=255)
+    # Score / subtitle.
+    text((int(0.045 * width), int(0.81 * height)), "GEMS 1287",
+         0.042 * height, (255, 235, 150))
+    panel([int(0.04 * width), int(0.86 * height),
+           int(0.54 * width), int(0.94 * height)], alpha=155)
+    text((int(0.055 * width), int(0.875 * height)),
+         "Objective: reach the portal", 0.035 * height, (245, 245, 250))
+    # Health text over panel.
+    text((x0 + 8 * s, y0 - int(0.032 * height)), "HP 100", 0.03 * height,
+         (235, 240, 250))
+    return composite_overlay(image, overlay), mask
+
+
+def scene_stylized_hud(width, height, t, rng):
+    high, _ = scene_stylized_meadow(width, height, t, rng)
+    image = rgb_image(high)
+    image, mask = _stylized_hud_overlay(image, width, height, t)
+    return _finish_stylized(image, width, height, rng), mask
+
+
 NEW_RENDERERS = {
     "text": scene_text,
     "glyph_grid": scene_glyph_grid,
@@ -626,6 +1280,13 @@ NEW_RENDERERS = {
         w, h, t, rng, cols=8, rows=5),
     "hud_b": scene_hud,
     "text_b": scene_text,
+    "stylized_meadow": scene_stylized_meadow,
+    "stylized_rocks": scene_stylized_rocks,
+    "stylized_forest": scene_stylized_forest,
+    "stylized_dusk": scene_stylized_dusk,
+    "stylized_town": scene_stylized_town,
+    "stylized_foliage": scene_stylized_foliage,
+    "stylized_hud": scene_stylized_hud,
 }
 
 
@@ -699,6 +1360,8 @@ def main():
                         help="Optional comma-separated subset of scenes.")
     parser.add_argument("--gate-extra", action="store_true",
                         help="Generate the gate-abstention training variants.")
+    parser.add_argument("--stylized", action="store_true",
+                        help="Include the procedural stylized training scenes.")
     args = parser.parse_args()
     if args.frames < 1:
         raise SystemExit("--frames must be positive")
@@ -709,6 +1372,8 @@ def main():
     if high_w % args.scale or high_h % args.scale:
         raise SystemExit("--high dimensions must be divisible by --scale")
     scenes = EXTRA_SCENES if args.gate_extra else SCENES
+    if args.stylized:
+        scenes = tuple(scenes) + STYLIZED_SCENES
     if args.scenes:
         requested = tuple(part.strip() for part in args.scenes.split(",")
                           if part.strip())
@@ -761,7 +1426,8 @@ def main():
               + (" + mask" if has_mask else ""), flush=True)
 
     manifest = {
-        "name": "synthetic-scaler-lab-v2",
+        "name": "synthetic-scaler-lab-v3" if args.stylized
+                else "synthetic-scaler-lab-v2",
         "license": "MIT (procedural generator and generated pixels)",
         "scale": 2,
         "high": f"{high_w}x{high_h}",

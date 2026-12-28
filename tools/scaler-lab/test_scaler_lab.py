@@ -121,6 +121,32 @@ class SyntheticGeneratorTest(unittest.TestCase):
             self.assertEqual(mask.size, (640, 360))
             self.assertIsNotNone(mask.getbbox())
 
+    def test_stylized_scenes(self):
+        scenes = ("stylized_meadow", "stylized_rocks", "stylized_forest",
+                  "stylized_dusk", "stylized_town", "stylized_foliage",
+                  "stylized_hud")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run([
+                sys.executable,
+                str(Path(__file__).resolve().parent / "gen_synthetic.py"),
+                "--out", str(root), "--frames", "1", "--high", "320x180",
+                "--scenes", ",".join(scenes),
+            ], check=True, capture_output=True, text=True)
+            manifest = json.loads((root / "dataset.json").read_text(
+                encoding="utf-8"))
+            items = {item["scene"]: item for item in manifest["items"]}
+            self.assertEqual(set(items), set(scenes))
+            for scene in scenes:
+                high = Image.open(root / items[scene]["high"])
+                low = Image.open(root / items[scene]["low"])
+                self.assertEqual(high.size, (320, 180))
+                self.assertEqual(low.size, (160, 90))
+                pixels = np.asarray(high.convert("RGB"), dtype=np.float32)
+                self.assertGreater(float(pixels.std()), 5.0)
+            self.assertIn("ui_mask", items["stylized_hud"])
+            self.assertNotIn("ui_mask", items["stylized_meadow"])
+
 
 if __name__ == "__main__":
     unittest.main()

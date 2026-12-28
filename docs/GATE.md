@@ -141,22 +141,22 @@ leave the EASU/RCAS baseline in place. The existing `passthrough`, `easu`,
 
 The public package ships `gate-frame-abstain.json`, a six-feature logistic
 model over the tile-gate score statistics. It was trained on the expanded
-procedural synthetic corpus (the 14 original scenes plus 11 gate-abstention
-variants generated with `gen_synthetic.py --gate-extra`: 25 scenes, 400 frames,
-6,000 tiles), using only that corpus's train split; the target is frame mean
-tile LPIPS delta > 0. At the packaged threshold 0.25, on the held-out synthetic
-test split it accepts 16/16 `ghost` frames and rejects 16/16 `blocks` frames
-(accuracy 1.0); the val split (`glyph_grid`, `static`) is accepted 16/16
-(training-split accuracy 0.964). With the frame gate and the 40% budget,
-synthetic test LPIPS is `0.23146` vs EASU `0.23517`; the default tile-gate
-`--gate-min-score 0.8` floor already reaches the same result without the frame
-gate, since all `blocks` tiles are below 0.8.
+procedural synthetic corpus for v3 (21 v3 scenes plus 11 gate-abstention
+variants generated with `gen_synthetic.py --gate-extra`: 32 scenes, 512
+frames, 7,680 tiles), using only that corpus's train split; the target is frame
+mean tile LPIPS delta > 0. At the packaged threshold 0.25, val (`glyph_grid`,
+`static`) is accepted 32/32 (accuracy 1.0), test is accepted 21/32 (accuracy
+0.75; `ghost` 16/16, `blocks` 5/16), and train-split accuracy is 0.991. On the
+v3 model many `blocks` frames are net LPIPS wins too, so the default tile-gate
+`--gate-min-score 0.8` floor is the primary synthetic blocks safeguard (all
+`blocks` tiles score at most 0.52 and are skipped); the frame gate remains an
+optional extra abstention aid.
 
-The frame gate is synthetic-only and optional. Its packaged threshold is 0.25
-rather than 0.5 because a private local real-game runtime check had 0.5 reject
-17/30 frames while 0.25 accepted 30/30, with synthetic `blocks` still 0/16
-accepted. Even so, it can reject useful frames on other games; keep it opt-in
-and validate it per game before using it in a real capture path.
+The frame gate is synthetic-only and optional. Threshold 0.25 was chosen to
+avoid over-rejecting real game frames on the private local runtime check while
+preserving synthetic separation; even so, it can reject useful frames on other
+games. Keep it opt-in and validate it per game before using it in a real
+capture path.
 
 Measured on the deterministic 1280x720 -> 2560x1440 test pattern (60 frames,
 RX 7900 XT, headless, zero selected-tile confidence floor):
@@ -186,21 +186,18 @@ is the neural tile pass plus mask/composite in the present command buffer.
   acceptance matches the neural/hybrid path; skips when local model/gate is
   absent.
 
-Known gate caveat: the q0 tile scores for harmful held-out synthetic `blocks`
-tiles are 0.24-0.59, while useful `ghost` tiles are 0.74-0.99 and
-`glyph_grid`/`static` are mostly 0.8-0.99. The default `--gate-min-score 0.8`
-floor therefore skips every `blocks` tile and gives the same synthetic test
-result as frame-gate abstention (`0.23146` LPIPS vs EASU `0.23517` at 40%),
-while preserving `glyph_grid`/`static` val results. The old `0.05` floor let
-`blocks` tiles through and produced `0.23978`. Raising the floor also reduces
-harmful selections on real game content, but the synthetic gate is still not a
-universal real-game gate: it is near parity on a private local stylized-game
-check and improved on local HD2 frames, while the game-trained v1 gate remains
-better on game footage. Retraining the tile features with a q50 target is not a
-drop-in fix: it suppresses `blocks` (0.016-0.089) but also suppresses
-`glyph_grid` text tiles (0.000-0.010). Mixed game-like data or a gate trained
-on game data is still needed for a stronger real-game gate; the runtime floor,
-optional frame gate and fallback path already exist to support it.
+Known gate caveat: the v3 tile gate is trained on 7,680 expanded synthetic
+tiles (test AUROC `0.828`, Spearman `0.693`, tile win-rate `0.858`). Its default
+`--gate-min-score 0.8` floor skips low-confidence tiles and all held-out
+synthetic `blocks` tiles (scores `0.14-0.52`); synthetic test gate @40% reaches
+`0.20643` LPIPS vs EASU `0.23517`, and val gate @40% reaches `0.15355` vs EASU
+`0.20434`. On private local game-content checks v3 improved LPIPS over EASU on
+two capture sets but still regressed on a third high-sharpness benchmark-style
+capture; PSNR/SSIM trade-offs remain and the local game-trained v1 gate remains
+better on game footage. The synthetic gate is not a universal real-game gate;
+mixed game-like data or a gate trained on game data is still needed for a
+stronger real-game gate. The runtime floor, optional frame gate and fallback
+path already exist to support it.
 
 The v1 gate model, local gate labels and `spatial-2x-v1` weights are
 game-derived and stay local. The code is MIT.

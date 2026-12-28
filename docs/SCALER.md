@@ -291,10 +291,12 @@ explicit and avoids doing Vulkan work on the PipeWire data thread.
 The first training-lane package is a 20-channel, 3-residual-block CNN with a
 PixelShuffle 2x head and 24,452 parameters. It is SDR sRGB, fully
 convolutional, and clamped to `[0,1]`. The v1 proxy weights are local-only
-because they were trained on game footage. A public synthetic-only candidate
-and portable gate live under `../openfg-models/spatial-2x-v2-synthetic/`
-(`0.2.0-synthetic-v2`, 20x3); see its model card for synthetic metrics and
-limits. It is an integration/pretraining candidate, not a real-game claim.
+because they were trained on game footage. The current public synthetic-only
+candidate and portable gates live under
+`../openfg-models/spatial-2x-v3-synthetic/` (`0.3.0-synthetic-v3`, 20x3,
+procedural stylized scenes + LPIPS loss); see its model card for synthetic
+metrics and limits. It is an integration/pretraining candidate, not a real-game
+claim.
 
 The quality evidence on the held-out Wilds proxy set is:
 LPIPS `0.1168` vs Lanczos `0.1340`, DISTS `0.01114` vs `0.01141`,

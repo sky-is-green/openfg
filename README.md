@@ -403,10 +403,13 @@ is `0.1250` / `32.788` / `0.9453`. The neural model's defensible claim is
 sharpening/fidelity trade-off needs real-game judgement.
 
 The v1 weights are **local-only** because they were trained on game footage.
-The public synthetic/permissive-only candidate is
-`../openfg-models/spatial-2x-v2-synthetic/` (20x3, 0.2.0-synthetic-v2) with a
-portable synthetic gate; it is an integration/pretraining candidate with
-honest synthetic-only limits, not a real-game quality claim. The model is 2x:
+The current public synthetic/permissive-only candidate is
+`../openfg-models/spatial-2x-v3-synthetic/` (20x3, 0.3.0-synthetic-v3), trained
+on procedural scenes including stylized scenes with LPIPS perceptual loss and
+shipped with portable synthetic tile/frame gates; it is an
+integration/pretraining candidate with honest synthetic-only limits, not a
+real-game quality claim. The v2 synthetic package remains alongside it for
+comparison. The model is 2x:
 
 - 720p -> 1440p is the intended performance point.
 - 1080p -> 4K is 2x.
