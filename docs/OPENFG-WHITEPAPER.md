@@ -6,9 +6,9 @@
 Project: <https://github.com/sky-is-green/openfg> · License: MIT
 
 The FidelityFX backend, static-UI mask, activation gate and companion scaler
-are measured; the final fast-pan HUD confirmation is synthetic, the scaler has
-not yet been run against a real game window, and broader GPU validation and
-distribution packages are open.
+are measured; the final fast-pan HUD confirmation is synthetic, the scaler
+has had an initial live-game (Spyro) validation in addition to GravityMark,
+and broader GPU/game validation and distribution packages are open.
 
 This is the paper: the architecture, the two optical-flow backends, the exact
 interpolation and HUD-mask math, the pacing and activation protocols, the
@@ -64,7 +64,11 @@ upscaler (20 channels, 3 residual blocks, 24,452 parameters) beats Lanczos on
 LPIPS/DISTS on the held-out game with PSNR/SSIM at parity. Its zero-copy
 Vulkan runtime records the inference in the present command buffer and
 measured 7.0 ms p50 of GPU compute at 720p -> 1440p on the RX 7900 XT, still
-about 3x the PyTorch/MIOpen proxy. This paper documents the layer
+about 3x the PyTorch/MIOpen proxy. A v6 EASU-anchored residual hybrid refines
+only detail tiles chosen by a fine-grid DCT detector and motion schedule; on
+a live Spyro 720p -> 1440p session it sustained 151.5 fps (EASU baseline
+143.8 fps) with 1.95 ms prepare and 0.84 ms GPU p50, with 84.3% neural frames
+and no visual issues reported in a 310 s clean pass. This paper documents the layer
 hooks and present protocol, both flow pipelines, the interpolation and mask
 math, pacing, activation, the scaler interfaces and DMA-BUF handshake,
 cross-GPU and HDR paths, the evaluation methodology, and the limits of the
@@ -84,6 +88,7 @@ evidence.
 | The overlay can pass input | A background window received a mouse click through the empty Wayland input region of the fullscreen overlay |
 | The neural v0 beats Lanczos perceptually | Wilds held-out: LPIPS 0.1168 vs 0.1340, DISTS 0.01114 vs 0.01141, PSNR/SSIM parity; HUD SSIM 0.9331 vs 0.9345 |
 | The neural v0 runs without a CPU round trip | The Vulkan backend records prepare, convolution, residual and PixelShuffle passes in the present command buffer; 7.0 ms p50 at 720p -> 1440p, 1 LSB against the training model |
+| The v6 residual hybrid is fast enough for live play | Spyro 720p -> 1440p clean pass: 151.5 fps vs 143.8 EASU, prepare p50 1.95 ms, GPU p50 0.84 ms, 84.3% neural frames, 129.9/3,600 tiles avg; no issues reported |
 
 Three layer results carry the paper:
 
@@ -107,9 +112,11 @@ not a quality upscaler and does not replace native rendering.
 What is not claimed: frame generation improves motion smoothness and the
 presented rate; it adds display latency and does not raise the application's
 render rate. The UI mask covers static text only, HDR is interpolated in code
-values, and mixed-vendor cross-GPU is unsupported. The companion scaler is a
-performance path, not a quality path, and has not yet been validated on a real
-game window. These limits are stated again, with the evidence, in §12.
+values, and mixed-vendor cross-GPU is unsupported. The companion scaler's
+EASU mode is a performance path, not a quality path; its v6 residual hybrid
+is a local synthetic candidate validated initially on Spyro and GravityMark,
+not a universal game-quality backend. These limits are stated again, with
+the evidence, in §12.
 
 ---
 
@@ -1020,7 +1027,7 @@ minimum.
 | **Performance** | 1080p -> 1440p (1.33×) | Playable; still a spatial upscale, not native quality |
 | **Ultra performance** | 720p -> 1440p (4× pixels) | Visibly soft/noisy on high-detail scenes |
 | **Native reference** | source = output, `--filter passthrough` | No spatial upscale; A/B and latency baseline |
-| **Quality** | native 1440p or neural | Native is not a scaler mode; the v0 neural runtime is a local proxy, not a shipping quality backend |
+| **Quality** | native 1440p or neural | Native is not a scaler mode; the v6 residual hybrid is a local synthetic candidate, not a universal shipping model |
 
 On the 640×360 test pattern, the EASU+RCAS output matches `scaler-gpu` within
 1 LSB per channel on the same input. At 1280×720 -> 2560×1440, Vulkan
@@ -1040,41 +1047,101 @@ cleaner but softer; EASU without RCAS has the cleanest edges. The quality is
 source-limited: spatial upscaling cannot recover detail that was never
 rendered.
 
-A first neural 2x package is now available. It is a 20-channel, 3-residual-
-block CNN with a PixelShuffle head and 24,452 parameters, trained on
-synthetic pretrain plus a local proxy set. On the held-out Wilds proxy it
-beats Lanczos on LPIPS (0.1168 vs 0.1340) and DISTS (0.01114 vs 0.01141),
-with PSNR/SSIM at parity; the HUD/text crop also wins LPIPS/DISTS, but its
-SSIM is slightly below Lanczos (0.9331 vs 0.9345). The proxy weights are
-local-only because the training frames are game footage, and the data is
-compressed h264 from two games with mostly static scenes and approximate HUD
-masks. The app-lane EASU comparison is now measured on the same 340 held-out
-pairs. EASU+RCAS at maximum sharpening (0) has the lowest LPIPS (**0.0657**)
-but lower PSNR/SSIM (**31.627 dB / 0.9163**) than the neural v0
-(**33.455 dB / 0.9517**) and Lanczos (**33.432 dB / 0.9515**). That is the
-sharpening-versus-fidelity trade-off, not a clean quality win. The 40-pair
-default-sharpness subset gives EASU `0.1118` / `32.277` / `0.9375`,
-EASU+RCAS at 4 `0.1094` / `32.280` / `0.9377`, and the neural model
-`0.1250` / `32.788` / `0.9453` (LPIPS / PSNR / SSIM). The neural v0's claim
-remains "beats Lanczos on LPIPS/DISTS at PSNR/SSIM parity", not "beats EASU".
+EASU remains the source-limited baseline: the quality is bounded by detail
+never rendered at the lower resolution. Neural candidates are therefore a
+separate path rather than a replacement for EASU on every pixel. The first
+training package (`v0` proxy) was a 20-channel, 3-residual-block CNN with a
+PixelShuffle 2x head and 24,452 parameters; on the held-out Wilds proxy it beat
+Lanczos on LPIPS/DISTS at PSNR/SSIM parity (see the model card and §12 for its
+data limits). The current hybrid candidate is the v6 EASU-anchored residual
+model described in §10.4; earlier public synthetic packages remain useful as
+integration/pretraining baselines, not universal real-game claims.
 
-The production runtime is a zero-copy Vulkan backend. The converter writes a
-single `model.ofg` file; the runtime samples the captured frame, records
-prepare, convolution, residual and PixelShuffle passes in the presenter
-command buffer, and leaves the result on the GPU. No activation readback or
-upload occurs. On the deterministic test pattern the result matched the
-training model to 1 LSB (mean absolute difference 4.7e-5 in RGBA8). The
-720p -> 1440p path measured **7.0 ms p50 / 8.8 ms p95** of GPU compute
-(about 109 fps headless), and 1080p -> 4K measured 15.3 ms p50 (about 48 fps).
-The training lane's PyTorch/MIOpen proxy is 2.29 ms, so direct-convolution
-tuning (FP16 and register tiling) is still future work. The optional ncnn
-validation backend remains available for `.param` models and measures about
-32 ms p50 because it transfers through CPU memory.
+The spatial neural model is strictly 2x. The baseline EASU+RCAS path supports
+generic output ratios (`--scale 1..4` / `--output WxH`), while neural/hybrid
+rejects anything other than 2x. On the deterministic test pattern (RX 7900 XT,
+headless, 60 frames), EASU+RCAS GPU p50 was 0.351 ms at 720p -> 1440p (2x),
+0.661 ms at 720p -> 2160p (3x), 1.225 ms at 720p -> 2880p (4x) and 0.661 ms
+at 1080p -> 4K (2x). A two-stage x3/x4 prototype (2x hybrid followed by
+EASU/RCAS to the target ratio) is the next benchmark before adding runtime
+support; dedicated 3x/4x neural models would require new training heads.
 
-The v0 model is strictly 2x: 720p -> 1440p and 1080p -> 4K fit; 1080p ->
-1440p is 1.33x and stays on EASU.
+### 10.4 Neural spatial upscaler: v6 EASU-anchored residual hybrid
 
-### 10.4 Presentation, pacing and latency
+The current neural path, `--filter hybrid`, is designed around the observation
+that a full neural image can over-smooth detail while EASU is a strong,
+cheap baseline on the rest of the frame. The v6 model is a 2x **residual**
+refiner (`spatial-2x-v6-residual-synthetic`, local synthetic/permissive
+candidate): its input is six channels -- low-resolution RGB plus the 2x2
+box-downsampled quantized EASU baseline -- and its PixelShuffle output is a
+signed residual, clamped from below at -0.01 and added to the live EASU image.
+Because the residual anchors to EASU, pixels where the neural path does not run
+remain bit-exact EASU/RCAS.
+
+**Fine-grid attention.** Instead of a dense high-resolution learned gate, the
+active runtime uses a sparse 16-pixel low-resolution tile grid (3,600 tiles at
+720p, 8,160 at 4K). `prepare()` records EASU/RCAS plus one stage-1 attention
+submission:
+
+1. `gate_motion` operates on a 64px low-resolution motion grid with a full
+   +/-8 px integer block search, measuring changed-pixel fraction and
+   motion-compensated luma residual. Activity is held for 120 ms, needs three
+   settled frames, and falls back to EASU during sustained heavy pans
+   (median motion >= 4.5 px/frame for three coherent frames; alternating
+   motion does not trip the run).
+2. `gate_dct` computes a separable 16x16 orthonormal DCT per fine tile and
+   scores the outer radial band `u^2 + v^2 >= 13^2` as
+   `rms_hf * sqrt(hf_fraction)`. This classical CV feature came from an offline
+   oracle study over multi-scale high-pass/DoG, Laplacian/LoG, structure
+   tensor, Harris corners, entropy, Gabor, frequency-tuned and spectral
+   residual saliency: the DCT radial product captured 45.95% of positive
+   neural MSE gain at the top 6% of tiles on the 82-frame board oracle versus
+   42.01% for `hf1_max`, with fewer negative-gain tiles (10.87% vs 12.16%);
+   on 12 real GravityMark 2560x1440 reference pairs it captured 34.65% vs
+   30.20% at 6% and 14.87% vs 11.36% at 2%.
+3. Optional `gate_flicker` computes motion-compensated relative signed-HF
+   temporal change. Real GravityMark moving detail stayed around 0.88-0.95
+   while near-complete synthetic flicker approached 0.965-0.97, so
+   `--flicker-weight` applies a deadzone penalty only above 0.96 and defaults
+   to off; weight 8 suppressed 99.9% of an injected flicker patch's tiles while
+   preserving 99.8% stationary / 99.7% moving-camera GravityMark selections.
+
+Host selection ranks eligible fine tiles by DCT salience with previous-frame
+hysteresis and a bounded motion-residual boost, under the preset candidate
+fraction and a hard `--max-neural-area` cap (default 6%). `record()` executes
+the residual model on selected 8x8-block workgroups only and composites active
+blocks into a pre-filled EASU image with an inward low-resolution feather; the
+legacy 31-feature logistic gate, OOD/frame abstention and fixed-vector tests
+remain available via `--motion-threshold 0 --tile-size 128`.
+
+**Tuning controls.** The CLI exposes neutral-by-default neural/post controls:
+`--sharpness F` (baseline EASU RCAS, 0..20), `--detail-gain F` (neural
+residual scale, 0..4, default 1), `--neural-sharpen F` (masked 5-tap cross
+unsharp inside the neural blend only, 0..4, default 0), `--preset`/`--tile-budget`
+and `--max-neural-area`. On GravityMark reference pairs, `--detail-gain 1.25`
+improved LPIPS by about 0.0005 at -0.02 dB PSNR, and `--neural-sharpen 0.5`
+improved LPIPS by about 0.0008 with slightly better SSIM at roughly +0.02-0.03
+ms GPU p50; stronger sharpening traded PSNR. Defaults stay neutral until tuned
+per preference. Diagnostics include `--debug-tiles` (green selected, yellow
+active/moving, dark inactive), `--debug-csv`, `--debug-motion-csv` and
+`--debug-fine-csv`.
+
+**Validation.** The v6 residual candidate passed the earlier 82-frame local
+board targets with the legacy 40% gate (macro LPIPS improvement across boost
+categories, DISTS improvements, bounded PSNR/SSIM drops). With the newer
+fine-grid DCT path, live Spyro 1280x720 -> 2560x1440 was measured over 46,976
+frames (310 s, clean pass): **151.5 fps** versus ~143.8 fps for EASU, prepare
+p50 1.95 ms, GPU upscale p50 0.84 ms, 84.3% neural frames, 129.9/3,600
+selected tiles average, heavy-pan fallback 5.7% and no-settled-active 10.0%.
+A 98 s debug pass (14,139 frames, 143.5 fps) showed attention placement on
+detailed areas and heavy-pan suppression; the user reported no seams,
+ghosting, shimmer or HUD issues on the clean pass. GravityMark was used as the
+independent benchmark-content check for DCT/flicker/motion behavior and
+paired-reference oracle evaluation. Residual history was prototyped and
+rejected: motion-compensated residual blending with integer 64 px flow
+worsened PSNR/SSIM/LPIPS on real GravityMark pairs and was removed.
+
+### 10.5 Presentation, pacing and latency
 
 The presenter is an SDL3 Vulkan swapchain with aspect-fit letterboxing,
 windowed or fullscreen. It chooses FIFO by default, or immediate/mailbox with
@@ -1107,7 +1174,7 @@ The 720p ultra-performance mode is also about 60 fps on the same 60 Hz source,
 but the image is visibly softer. The 1080p performance mode is the better
 default when image quality matters.
 
-### 10.5 Overlay input and portal UX
+### 10.6 Overlay input and portal UX
 
 The fullscreen PipeWire overlay is hidden until capture starts, so it does not
 appear as a selectable window in the portal picker. On Wayland it is created
@@ -1126,7 +1193,7 @@ cropping 1280×720+0+28 gives the 720p client area. The source size is checked a
 the negotiated stream, and an invalid crop fails rather than silently
 presenting the wrong region.
 
-### 10.6 Validation and limits
+### 10.7 Validation and limits
 
 Validation used a deterministic test pattern and GravityMark as artificial
 game data; no GravityMark footage was retained or published, and its
@@ -1136,25 +1203,27 @@ recordings used for the visual check were deleted after inspection.
 
 The companion scaler is not finished:
 
-- No real-game window validation yet; the PipeWire path has only been exercised
-  with GravityMark and the test pattern.
+- Live-game validation is initial only: one Spyro scene was checked in debug
+  and clean passes; broader real-game capture, UI/HUD-heavy scenes and
+  automated coverage are still required.
 - Portal capture adds compositor overhead; a game can run slower while being
   captured, especially at 1080p.
-- The 1080p path is performance, not quality. Native 1440p and a future
-  production neural runtime remain the quality reference.
-- The v0 neural proxy is local-only, 2x, trained on compressed h264 from two
-  games with mostly static scenes and approximate HUD masks. Its HUD SSIM is
-  slightly below Lanczos, and its native runtime is 7.0 ms p50 at
-  720p -> 1440p, still about 3x the PyTorch/MIOpen proxy; 1080p -> 4K is
-  below 60 fps.
+- The 1080p EASU path is performance, not quality. Native resolution remains
+  the reference; the v6 residual hybrid is a local synthetic/permissive
+  candidate (2x only, no universal OOD/frame abstention) with 151.5 fps live
+  Spyro 720p -> 1440p performance.
+- The v0 full-neural evidence is a two-game h264 proxy at 7.0 ms p50 GPU for
+  720p -> 1440p; the hybrid path avoids full-frame neural cost. Neural x3/x4,
+  the two-stage hybrid -> EASU benchmark and a config/GUI tuning surface are
+  still open.
 - Click-through mouse input is Wayland-only; keyboard focus still needs a
-  real-game test.
-- No HDR, VRR, integer scaling or explicit sync-object wait.
+  dedicated real-game test.
+- No HDR, VRR or explicit sync-object wait.
 - The Gamescope-style nested compositor is still the recommended long-term
   backend for input, VRR/HDR and capture cost; the PipeWire path is the
   drop-in preview.
-- The neural runtime is wired to the first proxy package; real-capture v1
-  weights and a real-game quality gate are still missing.
+- Full-board LPIPS re-validation of the newer fine-grid DCT attention path is
+  still pending; residual history was rejected on GravityMark and removed.
 
 ## 11. The measured results
 
@@ -1263,10 +1332,11 @@ the claim would be most useful. This section separates the two.
 - **Input-to-photon latency is unmeasured.** Only present latency and
   generator cost are reported. A frame-generation layer cannot claim an input
   latency improvement without external hardware.
-- **The scaler's game evidence is synthetic.** The 1080p/720p results use
-  GravityMark 1.89, an evaluation/testing-only benchmark, not a real game
-  window. No GravityMark footage was retained or published. A real-game window
-  matrix is still required.
+- **Scaler game evidence is now live but narrow.** In addition to GravityMark
+  1.89 benchmark sequences, a live Spyro 720p -> 1440p session was reviewed
+  with the hybrid path (debug and clean passes). That is one game/scene, and a
+  broader real-game window matrix, HUD-heavy scenes and automated regression
+  coverage are still required.
 - **Portal capture is not free.** KDE's screen-cast path adds compositor
   work; the source can run slower while captured, especially at 1080p. The
   measured 60.25 fps is a best case on this system, not a guarantee.
@@ -1276,11 +1346,15 @@ the claim would be most useful. This section separates the two.
 - **Click-through evidence is mouse-only.** The empty Wayland input region was
   verified with a background window; keyboard focus was not verified against a
   real game.
-- **The neural v0 evidence is a proxy.** It uses compressed h264 from two
-  games, mostly static test scenes and approximate HUD masks. Its native
-  runtime is still about 3x slower than the PyTorch/MIOpen proxy, and the
-  gains over Lanczos are modest; the HUD SSIM is slightly lower. It is not a
-  real-capture v1 result.
+- **Neural evidence has model and content limits.** The v0 evidence is a
+  two-game h264 proxy; the current v6 residual candidate is synthetic/
+  permissive-only and has no universal OOD/frame abstention, and full-board
+  LPIPS re-validation with the fine-grid DCT attention path is still pending.
+  The hybrid was validated on Spyro and GravityMark sequences, not across all
+  games; x3/x4 neural and HDR/10-bit remain unsupported. The flicker cue stays
+  opt-in off because real moving detail and synthetic flicker remain
+  close in relative HF response. Hand-tuned residual history was rejected on
+  GravityMark pairs and removed.
 
 ### 12.2 What is not claimed
 
@@ -1297,11 +1371,14 @@ the claim would be most useful. This section separates the two.
   questions, not shipped behaviour.
 - **Not that a single run generalises.** The numbers are a reference system,
   not a specification.
-- **Not that the companion scaler is a quality upscaler.** 1080p -> 1440p is
-  a performance mode; 720p -> 1440p is ultra performance. Native 1440p or a
-  production neural backend is the quality reference.
-- **Not that the scaler is ready for every game.** Real-game window capture,
-  focus, HDR/VRR, explicit sync and the Gamescope backend are open.
+- **Not that the companion scaler is universal quality upscaling.** EASU is a
+  performance-mode baseline (1080p -> 1440p and 720p -> 1440p are soft); the
+  v6 residual hybrid is a local synthetic candidate that improves detail on
+  validated 2x paths but is not a universal real-game model. Native resolution
+  remains the reference.
+- **Not that the scaler is ready for every game.** Broader real-game capture,
+  HUD coverage, HDR/VRR, explicit sync, neural x3/x4 and the Gamescope backend
+  remain open.
 
 ---
 
@@ -1392,6 +1469,10 @@ python3 tools/model-ofg.py /path/to/model-package
 ./build/openfg-scaler --headless --source test --filter neural \
   --model /path/to/model-package/model.ofg \
   --input 1280x720 --output 2560x1440 --frames 3
+./build/openfg-scaler --headless --source test --filter hybrid \
+  --preset balanced --model /path/to/model.ofg --gate /path/to/gate.json \
+  --input 1280x720 --output 2560x1440 --frames 3 \
+  --detail-gain 1.25 --neural-sharpen 0.5
 
 # Regenerate the figures in this paper
 python3 tools/make_paper_figures.py
@@ -1413,7 +1494,8 @@ Source-of-truth implementation files:
 | Interpolation and mask | `src/openfg/shaders/interpolate_body.glsl`, `ui_mask*.comp` |
 | FidelityFX | `src/openfg/shaders/ffx/`, `src/openfg/openfg.cpp` |
 | Config and profiles | `src/config/`, `gui/openfg-gui.py`, `gui/openfg-tray.py` |
-| Companion scaler | `src/scaler/`, `docs/SCALER.md` |
+| Companion scaler | `src/scaler/`, `docs/SCALER.md`, `docs/GATE.md` |
+| Neural hybrid attention | `src/scaler/gate/gate_features.*`, `src/openfg/shaders/gate_dct.comp`, `gate_motion.comp`, `gate_flicker.comp`, `hybrid_composite_active.comp` |
 | Model contract | `docs/MODEL-CONTRACT.md`, `tools/model-contract.py` |
 | Evaluation | `tools/bench.py`, `tools/ghost_bench.py`, `tools/hud_bench.py`, `tools/hud_alpha_bench.py`, `tools/openfg-report.py` |
 

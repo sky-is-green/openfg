@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MIT
+// Per-fine-tile 16x16 orthonormal DCT high-frequency detail score.
+// The offline board geometry oracle study found that outer radial DCT energy
+// (u^2+v^2 >= 13^2) combined with its high-frequency energy fraction beats a
+// simple max high-pass detector: capture@6% 45.96% vs 42.01% with fewer
+// negative-gain tiles (10.83% vs 12.16%). Score = RMS_hf * sqrt(frac_hf),
+// scaled for the host's salience/flicker ratio.
+
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) readonly buffer LowLuma { float values[]; } lowLuma;
+layout(set = 0, binding = 1) writeonly buffer Fine { float values[]; } fineOut;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint tile;
+    uint pad;
+} pc;
+
+shared float luma[256];
+shared float rowDct[256];
+shared float cosTable[256];
+shared float partialHf[256];
+shared float partialTotal[256];
+
+void main()
+{
+    const uint tileIndex = gl_WorkGroupID.x;
+    const uint tilesX = (pc.width + 15u) / 16u;
+    const uint tileX = tileIndex % tilesX;
+    const uint tileY = tileIndex / tilesX;
+    const uint x0 = tileX * 16u;
+    const uint y0 = tileY * 16u;
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+    const uint local = ly * 16u + lx;
+
+    const uint sx = min(x0 + lx, pc.width - 1u);
+    const uint sy = min(y0 + ly, pc.height - 1u);
+    luma[local] = lowLuma.values[sy * pc.width + sx];
+    // Row index = frequency, column index = sample position.
+    cosTable[local] = cos(3.14159265358979323846 *
+        float((2 * int(lx) + 1) * int(ly)) / 32.0);
+    barrier();
+
+    // First separable pass: each thread computes one (row, frequency) term.
+    float rowSum = 0.0;
+    for (uint x = 0u; x < 16u; ++x)
+        rowSum += luma[ly * 16u + x] * cosTable[lx * 16u + x];
+    rowDct[ly * 16u + lx] = rowSum;
+    barrier();
+
+    // Second pass: each thread computes one 2D coefficient (u=lx, v=ly).
+    float columnSum = 0.0;
+    for (uint r = 0u; r < 16u; ++r)
+        columnSum += rowDct[r * 16u + lx] * cosTable[ly * 16u + r];
+    const float normU = lx == 0u ? 0.25f : 0.3535533905932738f;
+    const float normV = ly == 0u ? 0.25f : 0.3535533905932738f;
+    const float coefficient = columnSum * normU * normV;
+    const float energy = coefficient * coefficient;
+    const bool highFrequency = (lx * lx + ly * ly) >= 169u;
+    partialHf[local] = highFrequency ? energy : 0.0;
+    partialTotal[local] = energy;
+    barrier();
+
+    if (local == 0u) {
+        float hf = 0.0;
+        float total = 0.0;
+        for (uint i = 0u; i < 256u; ++i) {
+            hf += partialHf[i];
+            total += partialTotal[i];
+        }
+        // There are 114 integer DCT bins with u^2 + v^2 >= 169.
+        const float score = hf / sqrt(114.0 * total + 1.0e-20);
+        fineOut.values[tileIndex] = score * 20.0;
+    }
+}

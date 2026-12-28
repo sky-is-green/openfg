@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT
+// Composite only the active selected high-resolution blocks. The destination
+// image is pre-filled with EASU, so unselected pixels are already correct.
+// Supports scaling the neural residual (detail gain) and an optional
+// neural-only unsharp mask (neural sharpen) inside the feathered mask.
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D EasuImage;
+layout(set = 0, binding = 1) uniform sampler2D NeuralImage;
+layout(set = 0, binding = 2) readonly buffer Alpha {
+    float values[];
+} alpha;
+layout(set = 0, binding = 3, rgba32f) uniform writeonly image2D OutputImage;
+layout(set = 0, binding = 4) readonly buffer ActiveBlocks {
+    uint values[];
+} activeBlocks;
+
+layout(push_constant) uniform Push {
+    uint highWidth;
+    uint highHeight;
+    uint lowWidth;
+    uint lowHeight;
+    uint blocksX;
+    uint activeOffset;
+    float detailGain;
+    float neuralSharpen;
+} pc;
+
+float blendAt(ivec2 pixel)
+{
+    const vec2 coord = clamp(
+        (vec2(pixel) + 0.5) * 0.5 - 0.5,
+        vec2(0.0),
+        vec2(float(pc.lowWidth - 1u), float(pc.lowHeight - 1u)));
+    const ivec2 p0 = ivec2(floor(coord));
+    const ivec2 p1 = min(p0 + ivec2(1), ivec2(
+        int(pc.lowWidth - 1u), int(pc.lowHeight - 1u)));
+    const vec2 f = coord - vec2(p0);
+    const uint lw = pc.lowWidth;
+    const float b00 = alpha.values[uint(p0.y) * lw + uint(p0.x)];
+    const float b10 = alpha.values[uint(p0.y) * lw + uint(p1.x)];
+    const float b01 = alpha.values[uint(p1.y) * lw + uint(p0.x)];
+    const float b11 = alpha.values[uint(p1.y) * lw + uint(p1.x)];
+    return clamp(
+        mix(mix(b00, b10, f.x), mix(b01, b11, f.x), f.y),
+        0.0, 1.0);
+}
+
+vec3 colorAt(ivec2 pixel)
+{
+    const ivec2 p = clamp(pixel, ivec2(0),
+        ivec2(int(pc.highWidth) - 1, int(pc.highHeight) - 1));
+    const vec3 easu = texelFetch(EasuImage, p, 0).rgb;
+    const float blend = blendAt(p);
+    if (blend <= 0.0)
+        return easu;
+    const vec3 neural = texelFetch(NeuralImage, p, 0).rgb;
+    return clamp(easu + blend * (neural - easu) * pc.detailGain,
+        0.0, 1.0);
+}
+
+void main()
+{
+    const uint blockIndex = activeBlocks.values[
+        pc.activeOffset + gl_WorkGroupID.x];
+    const ivec2 lowOrigin = ivec2(
+        int(blockIndex % pc.blocksX), int(blockIndex / pc.blocksX)) * 8;
+    const ivec2 low = lowOrigin + ivec2(gl_LocalInvocationID.xy);
+    if (low.x >= int(pc.lowWidth) || low.y >= int(pc.lowHeight))
+        return;
+
+    for (uint sy = 0u; sy < 2u; ++sy) {
+        for (uint sx = 0u; sx < 2u; ++sx) {
+            const ivec2 pixel = low * 2 + ivec2(sx, sy);
+            if (pixel.x >= int(pc.highWidth) ||
+                pixel.y >= int(pc.highHeight))
+                continue;
+            const float blend = blendAt(pixel);
+            const vec3 easu = texelFetch(EasuImage, pixel, 0).rgb;
+            vec3 color = colorAt(pixel);
+            if (pc.neuralSharpen > 0.0 && blend > 0.0) {
+                const vec3 north = colorAt(pixel + ivec2(0, -1));
+                const vec3 south = colorAt(pixel + ivec2(0, 1));
+                const vec3 east = colorAt(pixel + ivec2(1, 0));
+                const vec3 west = colorAt(pixel + ivec2(-1, 0));
+                const vec3 blurred =
+                    (color + north + south + east + west) * 0.2;
+                const vec3 sharpened =
+                    color + pc.neuralSharpen * (color - blurred);
+                color = mix(easu, clamp(sharpened, 0.0, 1.0), blend);
+            }
+            imageStore(OutputImage, pixel,
+                vec4(clamp(color, 0.0, 1.0), 1.0));
+        }
+    }
+}

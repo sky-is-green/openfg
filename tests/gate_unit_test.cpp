@@ -283,6 +283,29 @@ void testSelector()
         expect(selected.size() == 1 && selected[0] == 0,
             "hysteresis keeps the previous tile on a small swap");
     }
+
+    // Motion gating excludes static tiles and treats the budget as a cap.
+    {
+        GateSelectorConfig config;
+        config.budget = 0.40F;
+        config.smoothingWindow = 1;
+        config.minScore = 0.0F;
+        config.hysteresis = 0.0F;
+        config.sceneCutThreshold = 1.0F;
+        config.motionMin = 0.01F;
+        GateSelector selector(config);
+        const std::vector<float> scores{0.9F, 0.8F, 0.7F, 0.6F, 0.5F};
+        const std::vector<float> motion{0.0F, 0.02F, 0.005F, 0.03F, 0.0F};
+        auto selected = selector.select(scores, false, &motion);
+        expect(selected.size() == 2,
+            "motion gate selects only moving tiles below budget");
+        expect(selected.size() == 2 && selected[0] == 1 && selected[1] == 3,
+            "motion gate keeps the highest-scoring moving tiles");
+        const std::vector<float> still{0.0F, 0.0F, 0.005F, 0.009F, 0.0F};
+        selected = selector.select(scores, false, &still);
+        expect(selected.empty(),
+            "motion gate falls back when no tile moves");
+    }
 }
 
 

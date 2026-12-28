@@ -1,215 +1,161 @@
 # EASU + selective neural hybrid
 
-The companion scaler keeps EASU/RCAS as the full-screen baseline and runs the
-2x neural model only on selected 128x128 low-resolution tiles. A Vulkan
-31-feature gate scores every tile, a causal selector chooses a tile budget, and
-a feathered composite seams the neural tiles into the EASU image.
-
-The 31-feature pass is the same feature order as the training lane's reference
-(`tools/scaler-lab/GATE.md` / `gate_common.FEATURE_NAMES`).
+`openfg-scaler --filter hybrid` keeps EASU/RCAS as the full-screen baseline
+and runs the neural residual model only on fine low-resolution tiles where it
+adds worthwhile detail. The current production path uses a cheap geometric
+detail detector on a 16-pixel fine grid plus temporal motion scheduling. The
+older 31-feature logistic gate remains available for the legacy
+`--motion-threshold 0` mode and for optional OOD/frame-level abstention.
 
 **Design intent:** EASU/RCAS stays the full-screen baseline. The neural model
 is not meant to replace EASU everywhere; it is routed only to tiles where it
-helps a lot. Full-neural vs EASU numbers are diagnostic, not the product
-metric. The product metric is the hybrid: a gate that both selects beneficial
-tiles and abstains on harmful ones. If neural loses on a tile/frame, the
-correct hybrid result is EASU, not a neural regression.
+improves detail, and falls back to EASU on unsupported input, heavy motion or
+missing detail. The product metric is the hybrid, not full-neural.
 
 ## Inputs and outputs
 
 - Low input: captured RGBA8/BGRA8 image (view already channel-swizzled to RGB).
-- EASU input: the EASU/RCAS `RGBA32F` output image; the pass quantizes it to
-  8-bit before luma to match the fixed test vector.
-- Tile: 128x128 low-res / 256x256 high-res.
-- Output: 31 floats per tile, row-major in `kGateFeatureNames` order, plus the
-  portable logistic score from a gate JSON.
-- Standalone inputs (`openfg-gate-test`): tightly packed RGBA8 low/EASU
-  buffers uploaded once; the pass itself is the same cached implementation.
+- EASU input: the EASU/RCAS `RGBA32F` output image; the feature pass quantizes
+  it to 8-bit before luma when the legacy 31-feature gate is used.
+- Fine grid: `16x16` low-resolution tiles by default (3,600 tiles at 720p,
+  8,160 at 4K). `--tile-size` accepts 8..256 in multiples of 8.
+- Motion grid: `64x64` low-resolution tiles (240 tiles at 720p).
+- Output: `fineBuffer` one salience float per fine tile, `flickerBuffer` two
+  floats per fine tile (peak/mean relative signed-HF temporal change), and
+  `motionBuffer` six floats per motion tile (mean absolute luma difference,
+  changed-pixel fraction, dx, dy, motion-compensated residual, reserved).
+  The legacy 31-feature buffer remains available for `--motion-threshold 0`.
 
-The two ratio features (`easu_grad_ratio`, `easu_hf_ratio`) and `mask_frac`
-are not part of the 31-feature portable gate.
+## Active path (`--motion-threshold > 0`)
 
-## Passes
+`prepare()` records EASU/RCAS plus the stage-1 attention passes in one compute
+submission and waits once:
 
-1. `gate_fuse_low`: one shared-memory pass from the low image -> luma, Gaussian
-   blur (sigma 1.0) + high frequency, 8x8 box local variance, Sobel/Laplacian,
-   colour spread and saturation.
-2. `gate_fuse_high`: one shared-memory pass from the EASU image -> quantized
-   luma, Gaussian blur (sigma 1.5) + high frequency, Sobel/Laplacian.
-3. `gate_bicubic_diff`: Catmull-Rom 2x luma comparison.
-4. `gate_diff_grad`: Sobel gradient of the EASU-vs-bicubic difference.
-5. `gate_reduce_stats`: per-tile means/variances/fractions/anisotropy with a
-   parallel two-level workgroup reduction.
-6. `gate_reduce_pct`: per-tile p10/p90 percentiles with two-stage 128-bin
-   histograms; all six arrays are histogrammed together and the prefix scan is
-   a parallel Hillis-Steele scan instead of a serial bin loop.
+1. `gate_fuse_low`: shared-memory pass from the low image to luma, Gaussian
+   high-frequency, local variance, Sobel/Laplacian, colour spread and
+   saturation. Also writes the signed high-frequency map used by flicker.
+2. `gate_motion`: per 64px motion tile, full +/-8 px integer block-motion
+   search on a 4x4 sample grid, changed-pixel fraction and motion-compensated
+   luma residual. The previous luma map is double-buffered so workgroups do
+   not race while reading neighbours.
+3. `gate_dct` (fine tile 16): separable 16x16 orthonormal DCT per fine tile,
+   scoring the outer radial band `u^2 + v^2 >= 13^2` as
+   `rms_hf * sqrt(hf_fraction)` (scaled for the host scoring domain). An
+   offline CV/oracle study found this beats a simple max high-pass detector:
+   on the 82-frame board oracle the DCT score captured 45.95% of positive
+   neural MSE gain at the top 6% of tiles vs 42.01% for `hf1_max`, with fewer
+   negative-gain tiles (10.87% vs 12.16%); on real GravityMark 1440p reference
+   pairs it captured 34.65% vs 30.20% at 6% and 14.87% vs 11.36% at 2%.
+   Non-16 fine tile sizes use `gate_fine` (max high-frequency fallback).
+4. `gate_flicker` (optional): motion-compensated signed-HF temporal
+   derivative normalized as `abs(hf - hf_prev) /
+   (abs(hf) + abs(hf_prev) + 0.03)`. GravityMark calibration showed normal
+   moving render detail stays below about 0.95 while near-complete synthetic
+   flicker approaches 0.965-0.97. `--flicker-weight F` therefore applies a
+   deadzone penalty only above 0.96 (`excess = (peak - 0.96) / 0.04`,
+   multiplier `max(0.02, 1 - F * excess)`); default is 0 (off). The stage is
+   skipped unless the weight is non-zero or a debug CSV is open.
 
-Pipelines, descriptor sets and intermediate buffers are created once per
-extent in `GateFeaturePass` and reused every frame. The standalone
-`extractGateFeatures` wrapper is a one-shot convenience around the same class.
+Host `prepare()` then schedules attention:
 
-The shader semantics follow `tools/scaler-lab/gate-cpp/gate_features.cpp`:
-reflect borders for Sobel/Laplacian/Gaussian/box, clamp borders and normalized
-weights for the Catmull-Rom comparison, population standard deviations and the
-same 4-pixel sample grid for percentiles.
+- Activity: a motion tile is armed when its changed fraction reaches
+  `--motion-threshold` (default 0.005) and stays active for
+  `--activity-ms` (default 120 ms). `--settle-frames` requires consecutive
+  non-heavy frames before a tile is eligible.
+- Heavy pan: the median motion flow of moving tiles is compared against
+  `--heavy-pan-speed` (default 4.5 px/frame) for `--heavy-pan-frames` (default
+  3) coherent frames; while heavy, the frame falls back to EASU and history
+  resets. Alternating/direction-reversing motion resets the run, so shake is
+  not mistaken for a sustained pan.
+- Candidate fine tiles are those whose containing motion tile is eligible and
+  whose DCT salience is positive. Score = salience, optionally multiplied by
+  the flicker deadzone factor, `1.15x` previous-selection hysteresis, and a
+  bounded `1 + min(1, 8 * motion_residual)` boost.
+- Budget: `--preset balanced|quality|low-cost` maps to tile fraction
+  40/50/25% of candidates (`--tile-budget` overrides), capped by
+  `--max-neural-area` (default 0.06 = 6% of fine tiles, 216 tiles at 720p).
 
-## Validation
+`record()` runs the sparse tiled neural backend only on selected fine tiles
+(further sparse inside the convolution via per-8x8-block active lists), builds
+the feathered low-resolution mask, and composites only active 8x8 blocks into
+the RGBA32F output that was pre-filled from EASU. Pixels outside selected tiles
+copy EASU bit-for-bit. The active composite supports:
 
-Fixed test vector (`openfg-models/gate-v1/test-vector/`, game-derived local):
+- `--detail-gain F` (default 1.0, range 0..4): scales the neural residual
+  `EASU + alpha * F * (neural - EASU)` before blending.
+- `--neural-sharpen F` (default 0.0, range 0..4): optional 5-tap cross unsharp
+  mask applied inside the feathered neural region after detail gain; EASU-only
+  pixels are untouched.
+- `--sharpness F` (default 4, range 0..20): existing RCAS sharpness on the
+  EASU baseline before neural compositing.
 
-- Feature max abs error: `0.001754` (acceptance <= `0.002`)
-- Feature mean abs error: `0.000085`
-- C++ gate-q0 score delta: `0.001206` (acceptance <= `0.01`)
+GravityMark reference-pair tuning showed `detail-gain 1.25` improves LPIPS by
+about `0.0005` at a small PSNR cost (`-0.02 dB`), and `neural-sharpen 0.5`
+improves LPIPS by about `0.0008` while slightly improving SSIM, with roughly
++0.02-0.03 ms GPU p50 at 1440p. Defaults remain neutral (`1.0 / 0.0`).
 
-Full 720p C++ parity (60 tiles, HD2 frame, private local reference):
+## Legacy 31-feature gate (`--motion-threshold 0`)
 
-- Feature max abs error: `0.000244`
-- Feature mean abs error: `1.84e-5`
+The original gate path is kept for compatibility, unit/vector tests and
+optional OOD/frame-level abstention:
 
-## Try it
+1. `gate_fuse_low` and `gate_fuse_high`: low and EASU luma/feature maps.
+2. `gate_bicubic_diff` and `gate_diff_grad`: Catmull-Rom 2x comparison.
+3. `gate_reduce_stats` and `gate_reduce_pct`: 31 per-tile features
+   (means/variances/fractions/anisotropy and p10/p90 histograms).
+4. Portable logistic gate JSON scoring, optional Mahalanobis `ood` config,
+   optional `--frame-gate PATH.json` abstention over q0 score statistics, and
+   `GateSelector` causal smoothing/hysteresis/scene-cut reset.
 
-```sh
-openfg-gate-test \
-  --low ../openfg-models/gate-v1/test-vector/low.rgba \
-  --easu ../openfg-models/gate-v1/test-vector/easu.rgba \
-  --width 128 --height 128 --out-width 256 --out-height 256 \
-  --tile 128 --repeat 100 --out /tmp/gate.csv
+Legacy mode requires `--tile-size 128` and uses the cached `GateFeaturePass`
+for 128px tiles. The fixed test vector remains in
+`openfg-models/gate-v1/test-vector/` (game-derived, local only). The high-res
+feature stage is skipped in the active motion path unless OOD/frame-gate
+checks are enabled.
 
-python3 tools/gate-compare.py --csv /tmp/gate.csv \
-  --expected ../openfg-models/gate-v1/test-vector/expected.json \
-  --gate ../openfg-models/gate-v1/gate-q0.json
-```
+## Fallbacks and limits
 
-`--gate gate.json` also appends the C++ portable score as a `gate` column.
-For a full frame:
+- Unsupported output scale (neural/hybrid currently strict 2x), unsupported
+  frame format (SDR RGBA8/BGRA8 only), no eligible/active detail tiles, heavy
+  pan, missing neural budget, model/gate errors or record failure leave the
+  EASU/RCAS baseline in place.
+- Optional OOD/frame-gate rejection is bit-exact EASU and resets selection
+  history.
+- The v6 residual model is trained on synthetic/permissive data; there is no
+  bundled universal OOD/frame abstention. Keep the legacy gate's optional
+  `min_score`/frame-gate settings opt-in and validate per game.
+- Residual history was prototyped and rejected: on 40 real GravityMark paired
+  frames, motion-compensated residual blending with integer 64px flow
+  consistently worsened PSNR/SSIM/LPIPS; it was removed rather than kept as
+  dead complexity.
+- HDR/10-bit remains on EASU/RCAS fallback; spatial x3/x4 neural is not
+  implemented yet.
 
-```sh
-openfg-gate-test --low low.rgba --easu easu.rgba \
-  --width 1280 --height 720 --out-width 2560 --out-height 1440 \
-  --tile 128 --repeat 100 --out /tmp/gate.csv
-```
+## Validation and measurements
 
-## Performance
+Runtime checks (`tools/test_gate_vector.py`, `tools/test_hybrid_runtime.py`)
+cover fixed-vector parity, OOD/frame-gate fallback, bit-exact EASU fallback and
+sparse budget isolation.
 
-On the RX 7900 XT (720p low / 1440p EASU, 60 tiles):
+Live Spyro 1280x720 -> 2560x1440 (RX 7900 XT, 46,976 frames over 310 s, clean
+non-debug pass):
 
-| Path | GPU | Wall / iteration |
-|---|---:|---:|
-| Old one-shot pass (docs baseline) | ~11.5 ms | 16.6 ms |
-| Cached + parallel percentile (before fusion) | 1.06 ms avg | 1.22 ms |
-| Cached + parallel percentile + fused maps | **0.67-0.72 ms avg** | **0.83-0.96 ms** |
+| Metric | Value |
+|---|---:|
+| Rate | **151.5 fps** (EASU baseline ~143.8 fps) |
+| Hybrid prepare | 1.95 ms p50 |
+| GPU upscale | 0.84 ms p50 |
+| Neural frames | 84.3% |
+| Selected tiles | 129.9 / 3,600 avg |
+| Fallbacks | heavy pan 5.7%, no settled active 10.0% |
 
-Final numbers are three 100-warm-iteration runs (0.718/0.669/0.680 ms GPU
-average, 0.964/0.829/0.927 ms wall). Setup (pipelines and buffers) is ~4-6 ms once. Fixed-vector one-tile iterations are ~0.20 ms GPU / 0.27 ms wall.
+A 98 s debug pass (14,139 frames, 143.5 fps) showed active/moving attention
+placement on detailed areas and heavy-pan suppression; the clean pass was
+reviewed by the user with no seams, ghosting, shimmer or HUD issues reported.
 
-## Runtime hybrid
-
-`openfg-scaler --filter hybrid` wires the gate into the scaler:
-
-- Loads the portable gate JSON (31 named features, scaler mean/scale, logistic
-  coefficients, optional `min_score` and optional Mahalanobis OOD model) with a
-  dependency-free JSON reader; feature names are mapped onto the canonical
-  feature order.
-- Runs EASU+RCAS and the gate pass in `prepare()`, reads the 31 features/tile,
-  scores each tile, then selects a tile budget with `GateSelector`.
-- `GateSelector` applies a causal moving average (`--gate-smoothing`, default
-  3), previous-selection hysteresis (`--gate-hysteresis`, 0.02), a high-
-  confidence score floor (`--gate-min-score`, default: the gate JSON's
-  optional top-level `min_score` if present, otherwise 0.8), and resets history
-  on a scene cut (`--gate-scene-cut`, 0.35 mean absolute score jump). An
-  explicit `--gate-min-score` always overrides the JSON default. The v6
-  residual candidate ships `"min_score": 0.0` because its residual refiner
-  wins nearly every tile and the gate ranks gain magnitude rather than win
-  probability.
-- Optional `--frame-gate PATH.json` loads a six-feature logistic abstention
-  model over the per-tile q0 score statistics (`q0_mean`, `q0_std`, `q0_p10`,
-  `q0_p50`, `q0_p90`, `q0_max`). If the frame probability is below the
-  threshold stored in the JSON (or `--frame-gate-threshold F`), the frame is
-  left entirely on EASU/RCAS and the selector history is reset.
-- Gate JSON may carry an optional `"ood"` object with feature-space
-  mean/scale, a Mahalanobis precision matrix and `frame_threshold`. The runtime
-  computes the distance for each tile and rejects the frame to EASU when the
-  median tile distance exceeds the threshold. The v3 public gate uses this to
-  abstain on strongly out-of-distribution dark UI content while keeping
-  synthetic/game frames that resemble its training distribution.
-- `NeuralTileRenderer` runs the same `.ofg` weights as the full neural path,
-  but each convolution workgroup exits early when its 8x8 block is outside the
-  selected tiles expanded by the remaining receptive-field halo. The full-frame
-  prepare/shuffle passes remain; the output is exact full-neural within every
-  selected tile.
-- The feathered mask erodes the selected union by 16 low-res pixels, blurs it
-  with sigma 4 at low resolution, and bilinearly upsamples it in the composite.
-  Pixels outside selected tiles copy the EASU result bit-for-bit.
-- Budget presets: `--preset balanced` = 40%, `quality` = 50%, `low-cost` = 25%;
-  `--tile-budget 0..1` overrides the preset.
-
-Fallback rules: unsupported output scale (not 2x), unsupported frame format
-(SDR RGBA8/BGRA8 only), gate/model errors, a non-finite score, OOD-gate or
-frame-gate abstention, no selected tiles (low confidence), or a neural
-recording failure leave the EASU/RCAS baseline in place. The existing `passthrough`, `easu`,
-`easu+rcas`, `neural` and `ncnn` paths are unchanged.
-
-### Optional frame abstention gate
-
-The public package ships `gate-frame-abstain.json`, a six-feature logistic
-model over the tile-gate score statistics. It was trained on the expanded
-procedural synthetic corpus for v3 (21 v3 scenes plus 11 gate-abstention
-variants generated with `gen_synthetic.py --gate-extra`: 32 scenes, 512
-frames, 7,680 tiles), using only that corpus's train split; the target is frame
-mean tile LPIPS delta > 0. At the packaged threshold 0.25, val (`glyph_grid`,
-`static`) is accepted 32/32 (accuracy 1.0), test is accepted 21/32 (accuracy
-0.75; `ghost` 16/16, `blocks` 5/16), and train-split accuracy is 0.991. On the
-v3 model many `blocks` frames are net LPIPS wins too, so the default tile-gate
-`--gate-min-score 0.8` floor is the primary synthetic blocks safeguard (all
-`blocks` tiles score at most 0.52 and are skipped); the frame gate remains an
-optional extra abstention aid.
-
-The frame gate is synthetic-only and optional. Threshold 0.25 was chosen to
-avoid over-rejecting real game frames on the private local runtime check while
-preserving synthetic separation; even so, it can reject useful frames on other
-games. Keep it opt-in and validate it per game before using it in a real
-capture path.
-
-Measured on the deterministic 1280x720 -> 2560x1440 test pattern (60 frames,
-RX 7900 XT, headless, zero selected-tile confidence floor):
-
-| Mode | prepare p50 | GPU record p50 | Total p50 |
-|---|---:|---:|---:|
-| EASU+RCAS4 | — | 0.32 ms | 0.32 ms |
-| Full neural | — | 7.80 ms | 7.80 ms |
-| Hybrid 10% (6 tiles) | 1.26 ms | 2.25 ms | 3.51 ms |
-| Hybrid 25% (15 tiles) | 1.27 ms | 2.73 ms | 4.00 ms |
-| Hybrid 40% (24 tiles) | 1.23 ms | 3.45 ms | 4.68 ms |
-| Hybrid 50% (30 tiles) | 1.23 ms | 4.28 ms | 5.51 ms |
-
-`prepare` is wall time around EASU + gate + CPU readback/selection; `GPU record`
-is the neural tile pass plus mask/composite in the present command buffer.
-
-## Tests
-
-- `tests/gate_unit_test.cpp`: portable JSON loader/scorer, selector
-  budget/smoothing/hysteresis/scene-cut/low-confidence checks, optional OOD
-  parsing/distance and frame-gate model parsing/scoring (always built).
-- `tools/test_gate_vector.py`: local GPU fixed-vector parity; skips when the
-  game-derived vector is absent.
-- `tools/test_hybrid_runtime.py`: local GPU runtime checks: fallback is
-  bit-exact EASU, all-tile hybrid matches full neural, 25% budget leaves
-  unselected tiles bit-exact EASU, frame-gate rejection is bit-exact EASU and
-  acceptance matches the neural/hybrid path; skips when local model/gate is
-  absent.
-
-Known gate caveat: the v3 tile gate is trained on 7,680 expanded synthetic
-tiles (test AUROC `0.828`, Spearman `0.693`, tile win-rate `0.858`). Its default
-`--gate-min-score 0.8` floor skips low-confidence tiles and all held-out
-synthetic `blocks` tiles (scores `0.14-0.52`); synthetic test gate @40% reaches
-`0.20643` LPIPS vs EASU `0.23517`, and val gate @40% reaches `0.15355` vs EASU
-`0.20434`. On private local game-content checks v3 improved LPIPS over EASU on
-two capture sets but still regressed on a third high-sharpness benchmark-style
-capture; PSNR/SSIM trade-offs remain and the local game-trained v1 gate remains
-better on game footage. The synthetic gate is not a universal real-game gate;
-mixed game-like data or a gate trained on game data is still needed for a
-stronger real-game gate. The runtime floor, optional frame gate and fallback
-path already exist to support it.
-
-The v1 gate model, local gate labels and `spatial-2x-v1` weights are
-game-derived and stay local. The code is MIT.
+GravityMark 1.89 was also used as an independent benchmark-content check:
+real 720p sequences for motion/flicker/fallback behavior and 2560x1440
+reference frames for tile-gain oracle evaluation. The calibrated flicker cue
+at weight `8` suppressed 99.9% of an injected synthetic flicker patch's
+selected tiles (`68.8 -> 7.6` per frame) while keeping 99.8% of stationary and
+99.7% of moving-camera GravityMark selections identical.

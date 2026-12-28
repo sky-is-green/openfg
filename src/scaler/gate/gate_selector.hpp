@@ -18,6 +18,9 @@ struct GateSelectorConfig {
     float sceneCutThreshold{0.35F};
     /// Tiles below this smoothed probability are skipped (EASU fallback).
     float minScore{0.80F};
+    /// Minimum fraction of changed pixels per tile required for selection
+    /// (0 disables motion gating). The budget acts as a maximum, not a target.
+    float motionMin{0.0F};
 };
 
 /// Causal top-k tile selector with moving-average smoothing, selection
@@ -31,10 +34,13 @@ public:
 
     /// Feed one frame of per-tile probabilities and return the selected tile
     /// indices, best first. `sceneCut` forces a history reset; otherwise the
-    /// selector detects a large mean score change itself.
+    /// selector detects a large mean score change itself. If `motion` is
+    /// supplied, its entries are per-tile changed-pixel fractions; tiles
+    /// below config().motionMin are excluded. The budget is a maximum.
     std::vector<uint32_t> select(
         const std::vector<float>& scores,
-        bool sceneCut = false
+        bool sceneCut = false,
+        const std::vector<float>* motion = nullptr
     );
 
     const GateSelectorConfig& config() const { return config_; }

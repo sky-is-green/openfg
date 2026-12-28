@@ -185,7 +185,9 @@ public:
             error = "neural input extent changed";
             return false;
         }
-        swapRedBlue_ = frame.format == vk::Format::eB8G8R8A8Unorm;
+        // Both RGBA8 and BGRA8 image formats sample as logical RGB in
+        // shaders, so the captured view needs no channel swap here.
+        swapRedBlue_ = false;
         return true;
     }
 

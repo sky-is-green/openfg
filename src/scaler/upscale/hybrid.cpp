@@ -14,6 +14,8 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -21,8 +23,6 @@
 
 namespace openfg::scaler {
 namespace {
-
-constexpr uint32_t kMaskTiles = 512;
 
 bool isSdrFormat(vk::Format format)
 {
@@ -33,9 +33,8 @@ bool isSdrFormat(vk::Format format)
 struct MaskPush {
     uint32_t width;
     uint32_t height;
-    uint32_t tileSize;
-    uint32_t tilesX;
-    uint32_t mask[16];
+    uint32_t blocksX;
+    uint32_t activeOffset;
 };
 
 struct CompositePush {
@@ -44,8 +43,23 @@ struct CompositePush {
     uint32_t lowWidth;
     uint32_t lowHeight;
     uint32_t tileSize;
-    uint32_t tilesX;
-    uint32_t mask[16];
+    uint32_t blocksX;
+    uint32_t blocksY;
+    uint32_t yellowWordOffset;
+    uint32_t debugTiles;
+    float detailGain;
+    float neuralSharpen;
+};
+
+struct CompositeActivePush {
+    uint32_t highWidth;
+    uint32_t highHeight;
+    uint32_t lowWidth;
+    uint32_t lowHeight;
+    uint32_t blocksX;
+    uint32_t activeOffset;
+    float detailGain;
+    float neuralSharpen;
 };
 
 vk::UniquePipeline makePipeline(
@@ -150,15 +164,18 @@ public:
             vk::CompareOp::eNever, false);
         auto core = vkutil::createLayout(
             runtime_.dld, *runtime_.device,
-            { storageBinding(0) }, sizeof(MaskPush));
+            { storageBinding(0), storageBinding(1), storageBinding(2) },
+            sizeof(MaskPush));
         coreLayout_ = std::move(core.first);
         corePipelineLayout_ = std::move(core.second);
         auto blur = vkutil::createLayout(
             runtime_.dld, *runtime_.device,
-            { storageBinding(0), storageBinding(1) }, sizeof(MaskPush));
+            { storageBinding(0), storageBinding(1), storageBinding(2),
+                storageBinding(3) },
+            sizeof(MaskPush));
         blurLayout_ = std::move(blur.first);
         blurPipelineLayout_ = std::move(blur.second);
-        const std::array<vk::DescriptorSetLayoutBinding, 4> compositeBindings{{
+        const std::array<vk::DescriptorSetLayoutBinding, 5> compositeBindings{{
             { .binding = 0,
                 .descriptorType = vk::DescriptorType::eCombinedImageSampler, .descriptorCount = 1,
 
@@ -174,37 +191,49 @@ public:
             { .binding = 3,
                 .descriptorType = vk::DescriptorType::eStorageImage, .descriptorCount = 1,
 
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 4,
+                .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
+
                 .stageFlags = vk::ShaderStageFlagBits::eCompute }
         }};
-        auto composite = vkutil::createLayout(
+        auto compositeFull = vkutil::createLayout(
             runtime_.dld, *runtime_.device,
             { compositeBindings.begin(), compositeBindings.end() },
             sizeof(CompositePush));
-        compositeLayout_ = std::move(composite.first);
-        compositePipelineLayout_ = std::move(composite.second);
-
+        compositeLayout_ = std::move(compositeFull.first);
+        compositePipelineLayout_ = std::move(compositeFull.second);
+        auto compositeActive = vkutil::createLayout(
+            runtime_.dld, *runtime_.device,
+            { compositeBindings.begin(), compositeBindings.end() },
+            sizeof(CompositeActivePush));
+        compositeActiveLayout_ = std::move(compositeActive.first);
+        compositeActivePipelineLayout_ = std::move(compositeActive.second);
         corePipeline_ = makePipeline(
             runtime_, *corePipelineLayout_, "hybrid_mask_core");
         blurPipeline_ = makePipeline(
             runtime_, *blurPipelineLayout_, "hybrid_mask_blur");
         compositePipeline_ = makePipeline(
             runtime_, *compositePipelineLayout_, "hybrid_composite");
-
+        compositeActivePipeline_ = makePipeline(
+            runtime_, *compositeActivePipelineLayout_,
+            "hybrid_composite_active");
         const std::array<vk::DescriptorPoolSize, 3> sizes{{
             { .type = vk::DescriptorType::eStorageBuffer,
-                .descriptorCount = 4 },
+                .descriptorCount = 16 },
             { .type = vk::DescriptorType::eCombinedImageSampler,
-                .descriptorCount = 4 },
+                .descriptorCount = 6 },
             { .type = vk::DescriptorType::eStorageImage,
-                .descriptorCount = 1 }
+                .descriptorCount = 2 }
         }};
         pool_ = runtime_.device->createDescriptorPoolUnique({
-            .maxSets = 4,
+            .maxSets = 6,
             .poolSizeCount = static_cast<uint32_t>(sizes.size()),
             .pPoolSizes = sizes.data()
         }, nullptr, runtime_.dld);
-        const std::array<vk::DescriptorSetLayout, 3> layouts{{
-            *coreLayout_, *blurLayout_, *compositeLayout_
+        const std::array<vk::DescriptorSetLayout, 4> layouts{{
+            *coreLayout_, *blurLayout_, *compositeLayout_,
+            *compositeActiveLayout_
         }};
         const auto sets = runtime_.device->allocateDescriptorSets({
             .descriptorPool = *pool_,
@@ -214,6 +243,7 @@ public:
         coreSet_ = sets[0];
         blurSet_ = sets[1];
         compositeSet_ = sets[2];
+        compositeActiveSet_ = sets[3];
     }
 
     ~MaskRenderer()
@@ -230,6 +260,49 @@ public:
         destroyResources();
         lowExtent_ = low;
         highExtent_ = high;
+        blocksX_ = (low.width + 7) / 8;
+        blocksY_ = (low.height + 7) / 8;
+        blockCount_ = blocksX_ * blocksY_;
+        maskWords_ = (blockCount_ + 31) / 32;
+        const auto maskSize = static_cast<vk::DeviceSize>(maskWords_ * 2) *
+            sizeof(uint32_t);
+        auto mask = vkutil::createBuffer(runtime_.dld, *runtime_.device,
+            runtime_.physical, vk::BufferUsageFlagBits::eStorageBuffer,
+            nullptr, static_cast<size_t>(maskSize));
+        maskBuffer_ = std::move(mask.first);
+        maskMemory_ = std::move(mask.second);
+        maskBufferSize_ = maskSize;
+
+        activeBufferSize_ = static_cast<vk::DeviceSize>(blockCount_ * 2) *
+            sizeof(uint32_t);
+        auto active = vkutil::createBuffer(runtime_.dld, *runtime_.device,
+            runtime_.physical, vk::BufferUsageFlagBits::eStorageBuffer,
+            nullptr, static_cast<size_t>(activeBufferSize_));
+        activeBuffer_ = std::move(active.first);
+        activeMemory_ = std::move(active.second);
+        if (runtime_.device->mapMemory(*activeMemory_, 0, activeBufferSize_,
+                {}, &activeMapped_, runtime_.dld) != vk::Result::eSuccess)
+            throw std::runtime_error("cannot map hybrid active block buffer");
+        auto baseCmd = vkutil::createBuffer(runtime_.dld, *runtime_.device,
+            runtime_.physical, vk::BufferUsageFlagBits::eIndirectBuffer,
+            nullptr, 3 * sizeof(uint32_t));
+        indirectBaseBuffer_ = std::move(baseCmd.first);
+        indirectBaseMemory_ = std::move(baseCmd.second);
+        if (runtime_.device->mapMemory(*indirectBaseMemory_, 0,
+                3 * sizeof(uint32_t), {}, &indirectBaseMapped_,
+                runtime_.dld) != vk::Result::eSuccess)
+            throw std::runtime_error("cannot map hybrid base dispatch buffer");
+        auto expandedCmd = vkutil::createBuffer(runtime_.dld, *runtime_.device,
+            runtime_.physical, vk::BufferUsageFlagBits::eIndirectBuffer,
+            nullptr, 3 * sizeof(uint32_t));
+        indirectExpandedBuffer_ = std::move(expandedCmd.first);
+        indirectExpandedMemory_ = std::move(expandedCmd.second);
+        if (runtime_.device->mapMemory(*indirectExpandedMemory_, 0,
+                3 * sizeof(uint32_t), {}, &indirectExpandedMapped_,
+                runtime_.dld) != vk::Result::eSuccess)
+            throw std::runtime_error(
+                "cannot map hybrid expanded dispatch buffer");
+
         const auto lowSize = static_cast<vk::DeviceSize>(
             static_cast<size_t>(low.width) * low.height * sizeof(float));
         auto core = createStorageBuffer(runtime_, lowSize);
@@ -242,7 +315,8 @@ public:
         auto output = createStorageImage(runtime_, high,
             vk::Format::eR32G32B32A32Sfloat,
             vk::ImageUsageFlagBits::eStorage |
-            vk::ImageUsageFlagBits::eSampled);
+            vk::ImageUsageFlagBits::eSampled |
+            vk::ImageUsageFlagBits::eTransferDst);
         finalImage_ = std::move(output.first);
         finalMemory_ = std::move(output.second);
         finalView_ = vkutil::createImageView(runtime_.dld, *runtime_.device,
@@ -254,15 +328,29 @@ public:
         const vk::DescriptorBufferInfo alphaInfo{
             .buffer = *alphaBuffer_, .offset = 0, .range = VK_WHOLE_SIZE
         };
+        const vk::DescriptorBufferInfo maskInfo{
+            .buffer = *maskBuffer_, .offset = 0, .range = VK_WHOLE_SIZE
+        };
+        const vk::DescriptorBufferInfo activeInfo{
+            .buffer = *activeBuffer_, .offset = 0, .range = VK_WHOLE_SIZE
+        };
         const vk::DescriptorImageInfo outputInfo{
             .imageView = *finalView_,
             .imageLayout = vk::ImageLayout::eGeneral
         };
-        const std::array<vk::WriteDescriptorSet, 4> writes{{
+        const std::array<vk::WriteDescriptorSet, 13> writes{{
             { .dstSet = coreSet_, .dstBinding = 0,
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,
                 .pBufferInfo = &coreInfo },
+            { .dstSet = coreSet_, .dstBinding = 1,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &maskInfo },
+            { .dstSet = coreSet_, .dstBinding = 2,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &activeInfo },
             { .dstSet = blurSet_, .dstBinding = 0,
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,
@@ -271,23 +359,42 @@ public:
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,
                 .pBufferInfo = &alphaInfo },
+            { .dstSet = blurSet_, .dstBinding = 2,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &maskInfo },
+            { .dstSet = blurSet_, .dstBinding = 3,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &activeInfo },
             { .dstSet = compositeSet_, .dstBinding = 2,
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,
-                .pBufferInfo = &alphaInfo }
+                .pBufferInfo = &alphaInfo },
+            { .dstSet = compositeSet_, .dstBinding = 3,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageImage,
+                .pImageInfo = &outputInfo },
+            { .dstSet = compositeSet_, .dstBinding = 4,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &maskInfo },
+            { .dstSet = compositeActiveSet_, .dstBinding = 2,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &alphaInfo },
+            { .dstSet = compositeActiveSet_, .dstBinding = 3,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageImage,
+                .pImageInfo = &outputInfo },
+            { .dstSet = compositeActiveSet_, .dstBinding = 4,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &activeInfo }
         }};
         runtime_.device->updateDescriptorSets(
-            static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr,
-            runtime_.dld);
-        const vk::WriteDescriptorSet outputWrite{
-            .dstSet = compositeSet_,
-            .dstBinding = 3,
-            .descriptorCount = 1,
-            .descriptorType = vk::DescriptorType::eStorageImage,
-            .pImageInfo = &outputInfo
-        };
-        runtime_.device->updateDescriptorSets(
-            1, &outputWrite, 0, nullptr, runtime_.dld);
+            static_cast<uint32_t>(writes.size()), writes.data(),
+            0, nullptr, runtime_.dld);
         initialized_ = false;
         resourcesReady_ = true;
     }
@@ -295,39 +402,104 @@ public:
     void record(
         vk::CommandBuffer command,
         const std::vector<uint32_t>& selected,
+        vk::Image easuImage,
         vk::ImageView easuView,
-        vk::ImageView neuralView
+        vk::ImageView neuralView,
+        bool debugTiles,
+        const std::vector<uint32_t>* debugMoving = nullptr,
+        float detailGain = 1.0F,
+        float neuralSharpen = 0.0F
     ) {
-        MaskPush push{};
-        push.width = lowExtent_.width;
-        push.height = lowExtent_.height;
-        push.tileSize = tileSize_;
-        push.tilesX = (lowExtent_.width + tileSize_ - 1) / tileSize_;
-        for (const uint32_t index : selected) {
-            if (index < kMaskTiles)
-                push.mask[index / 32] |= 1U << (index % 32);
-        }
-        const uint32_t groupsX = (lowExtent_.width + 7) / 8;
-        const uint32_t groupsY = (lowExtent_.height + 7) / 8;
-
-        auto dispatch = [&](const vk::Pipeline& pipeline,
-                            const vk::PipelineLayout& layout,
-                            vk::DescriptorSet set) {
-            command.bindPipeline(
-                vk::PipelineBindPoint::eCompute, pipeline, runtime_.dld);
-            command.bindDescriptorSets(
-                vk::PipelineBindPoint::eCompute, layout, 0, { set }, {},
-                runtime_.dld);
-            command.pushConstants(layout, vk::ShaderStageFlagBits::eCompute,
-                0, sizeof(push), &push, runtime_.dld);
-            command.dispatch(groupsX, groupsY, 1, runtime_.dld);
-            memoryBarrier(runtime_, command,
-                vk::AccessFlagBits::eShaderWrite,
-                vk::AccessFlagBits::eShaderRead |
-                    vk::AccessFlagBits::eShaderWrite);
+        std::vector<uint32_t> maskWords(maskWords_ * 2, 0U);
+        const uint32_t tilesX = (lowExtent_.width + tileSize_ - 1) / tileSize_;
+        const uint32_t tilesY = (lowExtent_.height + tileSize_ - 1) / tileSize_;
+        const auto markTiles = [&](const std::vector<uint32_t>& tiles,
+                                   uint32_t wordOffset) {
+            for (const uint32_t index : tiles) {
+                const uint32_t tx = index % tilesX;
+                const uint32_t ty = index / tilesX;
+                if (ty >= tilesY)
+                    continue;
+                const uint32_t x0 = tx * tileSize_;
+                const uint32_t y0 = ty * tileSize_;
+                const uint32_t x1 = std::min(lowExtent_.width, x0 + tileSize_);
+                const uint32_t y1 = std::min(lowExtent_.height, y0 + tileSize_);
+                const uint32_t bx0 = x0 / 8;
+                const uint32_t by0 = y0 / 8;
+                const uint32_t bx1 = std::min(blocksX_, (x1 + 7) / 8);
+                const uint32_t by1 = std::min(blocksY_, (y1 + 7) / 8);
+                for (uint32_t by = by0; by < by1; ++by) {
+                    for (uint32_t bx = bx0; bx < bx1; ++bx) {
+                        const uint32_t block = by * blocksX_ + bx;
+                        maskWords[wordOffset + (block >> 5)] |=
+                            1U << (block & 31U);
+                    }
+                }
+            }
         };
-        dispatch(*corePipeline_, *corePipelineLayout_, coreSet_);
-        dispatch(*blurPipeline_, *blurPipelineLayout_, blurSet_);
+        markTiles(selected, 0U);
+        if (debugMoving)
+            markTiles(*debugMoving, maskWords_);
+        void* maskMapped{};
+        if (runtime_.device->mapMemory(*maskMemory_, 0, maskBufferSize_, {},
+                &maskMapped, runtime_.dld) != vk::Result::eSuccess)
+            throw std::runtime_error("cannot map hybrid mask buffer");
+        std::memcpy(maskMapped, maskWords.data(), maskBufferSize_);
+        runtime_.device->unmapMemory(*maskMemory_, runtime_.dld);
+
+        std::vector<uint8_t> baseMask(blockCount_, 0U);
+        for (uint32_t i = 0; i < maskWords_; ++i)
+            for (uint32_t bit = 0; bit < 32U; ++bit) {
+                const uint32_t block = i * 32U + bit;
+                if (block < blockCount_ &&
+                    (maskWords[i] & (1U << bit)))
+                    baseMask[block] = 1U;
+            }
+        std::vector<uint8_t> expandedMask = baseMask;
+        std::vector<uint32_t> baseList;
+        std::vector<uint32_t> expandedList;
+        baseList.reserve(blockCount_);
+        for (uint32_t by = 0; by < blocksY_; ++by) {
+            for (uint32_t bx = 0; bx < blocksX_; ++bx) {
+                const uint32_t block = by * blocksX_ + bx;
+                if (!baseMask[block])
+                    continue;
+                baseList.push_back(block);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = int(bx) + dx;
+                        const int ny = int(by) + dy;
+                        if (nx < 0 || ny < 0 ||
+                            nx >= int(blocksX_) || ny >= int(blocksY_))
+                            continue;
+                        expandedMask[uint32_t(ny) * blocksX_ +
+                            uint32_t(nx)] = 1U;
+                    }
+                }
+            }
+        }
+        for (uint32_t by = 0; by < blocksY_; ++by)
+            for (uint32_t bx = 0; bx < blocksX_; ++bx) {
+                const uint32_t block = by * blocksX_ + bx;
+                if (expandedMask[block])
+                    expandedList.push_back(block);
+            }
+        auto* active = static_cast<uint32_t*>(activeMapped_);
+        if (!baseList.empty()) {
+            std::memcpy(active, baseList.data(),
+                baseList.size() * sizeof(uint32_t));
+            std::memcpy(active + blockCount_, expandedList.data(),
+                expandedList.size() * sizeof(uint32_t));
+        }
+        auto* baseCmd = static_cast<uint32_t*>(indirectBaseMapped_);
+        baseCmd[0] = static_cast<uint32_t>(baseList.size());
+        baseCmd[1] = 1U;
+        baseCmd[2] = 1U;
+        auto* expandedCmd =
+            static_cast<uint32_t*>(indirectExpandedMapped_);
+        expandedCmd[0] = static_cast<uint32_t>(expandedList.size());
+        expandedCmd[1] = 1U;
+        expandedCmd[2] = 1U;
 
         const vk::DescriptorImageInfo easuInfo{
             .sampler = *sampler_,
@@ -339,7 +511,7 @@ public:
             .imageView = neuralView,
             .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
         };
-        const std::array<vk::WriteDescriptorSet, 2> imageWrites{{
+        const std::array<vk::WriteDescriptorSet, 4> imageWrites{{
             { .dstSet = compositeSet_, .dstBinding = 0,
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eCombinedImageSampler,
@@ -347,42 +519,172 @@ public:
             { .dstSet = compositeSet_, .dstBinding = 1,
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                .pImageInfo = &neuralInfo },
+            { .dstSet = compositeActiveSet_, .dstBinding = 0,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+                .pImageInfo = &easuInfo },
+            { .dstSet = compositeActiveSet_, .dstBinding = 1,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eCombinedImageSampler,
                 .pImageInfo = &neuralInfo }
         }};
         runtime_.device->updateDescriptorSets(
             static_cast<uint32_t>(imageWrites.size()), imageWrites.data(),
             0, nullptr, runtime_.dld);
-
-        const vk::ImageMemoryBarrier begin{
-            .srcAccessMask = initialized_
-                ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
-                : vk::AccessFlags{},
-            .dstAccessMask = vk::AccessFlagBits::eShaderWrite,
-            .oldLayout = initialized_
-                ? vk::ImageLayout::eShaderReadOnlyOptimal
-                : vk::ImageLayout::eUndefined,
-            .newLayout = vk::ImageLayout::eGeneral,
-            .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
-            .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-            .image = *finalImage_,
-            .subresourceRange = {
-                .aspectMask = vk::ImageAspectFlagBits::eColor,
-                .levelCount = 1,
-                .layerCount = 1
-            }
+        const auto barrier = [&](vk::Image image, vk::ImageLayout oldLayout,
+                                 vk::ImageLayout newLayout,
+                                 vk::AccessFlags srcAccess,
+                                 vk::AccessFlags dstAccess,
+                                 vk::PipelineStageFlags srcStage,
+                                 vk::PipelineStageFlags dstStage) {
+            const vk::ImageMemoryBarrier info{
+                .srcAccessMask = srcAccess,
+                .dstAccessMask = dstAccess,
+                .oldLayout = oldLayout,
+                .newLayout = newLayout,
+                .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
+                .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
+                .image = image,
+                .subresourceRange = {
+                    .aspectMask = vk::ImageAspectFlagBits::eColor,
+                    .levelCount = 1,
+                    .layerCount = 1
+                }
+            };
+            command.pipelineBarrier(
+                srcStage, dstStage, {}, {}, {}, { info }, runtime_.dld);
         };
-        command.pipelineBarrier(
+
+        const auto dispatchCoreBlur = [&]() {
+            const MaskPush push{
+                lowExtent_.width, lowExtent_.height, blocksX_, blockCount_
+            };
+            const auto dispatch = [&](const vk::Pipeline& pipeline,
+                                      const vk::PipelineLayout& layout,
+                                      vk::DescriptorSet set) {
+                command.bindPipeline(vk::PipelineBindPoint::eCompute,
+                    pipeline, runtime_.dld);
+                command.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
+                    layout, 0, { set }, {}, runtime_.dld);
+                command.pushConstants(layout,
+                    vk::ShaderStageFlagBits::eCompute, 0, sizeof(push),
+                    &push, runtime_.dld);
+                command.dispatchIndirect(*indirectExpandedBuffer_, 0,
+                    runtime_.dld);
+                memoryBarrier(runtime_, command,
+                    vk::AccessFlagBits::eShaderWrite,
+                    vk::AccessFlagBits::eShaderRead |
+                        vk::AccessFlagBits::eShaderWrite);
+            };
+            dispatch(*corePipeline_, *corePipelineLayout_, coreSet_);
+            dispatch(*blurPipeline_, *blurPipelineLayout_, blurSet_);
+        };
+
+        const bool fullDebug = debugTiles;
+        if (!fullDebug && !baseList.empty()) {
+            barrier(easuImage,
+                vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::ImageLayout::eTransferSrcOptimal,
+                vk::AccessFlagBits::eShaderRead,
+                vk::AccessFlagBits::eTransferRead,
+                vk::PipelineStageFlagBits::eComputeShader,
+                vk::PipelineStageFlagBits::eTransfer);
+            barrier(*finalImage_,
+                initialized_ ? vk::ImageLayout::eShaderReadOnlyOptimal
+                             : vk::ImageLayout::eUndefined,
+                vk::ImageLayout::eTransferDstOptimal,
+                initialized_ ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
+                             : vk::AccessFlags{},
+                vk::AccessFlagBits::eTransferWrite,
+                initialized_ ? vk::PipelineStageFlagBits::eFragmentShader
+                             : vk::PipelineStageFlagBits::eTopOfPipe,
+                vk::PipelineStageFlagBits::eTransfer);
+            const vk::ImageCopy region{
+                .srcSubresource = {
+                    .aspectMask = vk::ImageAspectFlagBits::eColor,
+                    .mipLevel = 0,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1
+                },
+                .srcOffset = {},
+                .dstSubresource = {
+                    .aspectMask = vk::ImageAspectFlagBits::eColor,
+                    .mipLevel = 0,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1
+                },
+                .dstOffset = {},
+                .extent = { highExtent_.width, highExtent_.height, 1 }
+            };
+            command.copyImage(easuImage,
+                vk::ImageLayout::eTransferSrcOptimal,
+                *finalImage_, vk::ImageLayout::eTransferDstOptimal,
+                { region }, runtime_.dld);
+            barrier(easuImage,
+                vk::ImageLayout::eTransferSrcOptimal,
+                vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::AccessFlagBits::eTransferRead,
+                vk::AccessFlagBits::eShaderRead,
+                vk::PipelineStageFlagBits::eTransfer,
+                vk::PipelineStageFlagBits::eComputeShader);
+            barrier(*finalImage_,
+                vk::ImageLayout::eTransferDstOptimal,
+                vk::ImageLayout::eGeneral,
+                vk::AccessFlagBits::eTransferWrite,
+                vk::AccessFlagBits::eShaderWrite,
+                vk::PipelineStageFlagBits::eTransfer,
+                vk::PipelineStageFlagBits::eComputeShader);
+            dispatchCoreBlur();
+            const CompositeActivePush compositePush{
+                highExtent_.width, highExtent_.height,
+                lowExtent_.width, lowExtent_.height,
+                blocksX_, 0U, detailGain, neuralSharpen
+            };
+            command.bindPipeline(vk::PipelineBindPoint::eCompute,
+                *compositeActivePipeline_, runtime_.dld);
+            command.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
+                *compositeActivePipelineLayout_, 0,
+                { compositeActiveSet_ }, {}, runtime_.dld);
+            command.pushConstants(*compositeActivePipelineLayout_,
+                vk::ShaderStageFlagBits::eCompute, 0, sizeof(compositePush),
+                &compositePush, runtime_.dld);
+            command.dispatchIndirect(*indirectBaseBuffer_, 0, runtime_.dld);
+            barrier(*finalImage_,
+                vk::ImageLayout::eGeneral,
+                vk::ImageLayout::eShaderReadOnlyOptimal,
+                vk::AccessFlagBits::eShaderWrite,
+                vk::AccessFlagBits::eShaderRead,
+                vk::PipelineStageFlagBits::eComputeShader,
+                vk::PipelineStageFlagBits::eFragmentShader);
+            initialized_ = true;
+            return;
+        }
+
+        barrier(*finalImage_,
+            initialized_ ? vk::ImageLayout::eShaderReadOnlyOptimal
+                         : vk::ImageLayout::eUndefined,
+            vk::ImageLayout::eGeneral,
+            initialized_ ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
+                         : vk::AccessFlags{},
+            vk::AccessFlagBits::eShaderWrite,
             initialized_ ? vk::PipelineStageFlagBits::eFragmentShader
                          : vk::PipelineStageFlagBits::eTopOfPipe,
-            vk::PipelineStageFlagBits::eComputeShader,
-            {}, {}, {}, { begin }, runtime_.dld);
-
-        CompositePush compositePush{
-            highExtent_.width, highExtent_.height,
-            lowExtent_.width, lowExtent_.height,
-            tileSize_, push.tilesX, {}
-        };
-        std::memcpy(compositePush.mask, push.mask, sizeof(compositePush.mask));
+            vk::PipelineStageFlagBits::eComputeShader);
+        if (!baseList.empty())
+            dispatchCoreBlur();
+        CompositePush compositePush{};
+        compositePush.highWidth = highExtent_.width;
+        compositePush.highHeight = highExtent_.height;
+        compositePush.lowWidth = lowExtent_.width;
+        compositePush.lowHeight = lowExtent_.height;
+        compositePush.tileSize = tileSize_;
+        compositePush.blocksX = blocksX_;
+        compositePush.blocksY = blocksY_;
+        compositePush.yellowWordOffset = maskWords_;
+        compositePush.debugTiles = debugTiles ? 1U : 0U;
+        compositePush.detailGain = detailGain;
+        compositePush.neuralSharpen = neuralSharpen;
         command.bindPipeline(vk::PipelineBindPoint::eCompute,
             *compositePipeline_, runtime_.dld);
         command.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -393,25 +695,13 @@ public:
             &compositePush, runtime_.dld);
         command.dispatch((highExtent_.width + 7) / 8,
             (highExtent_.height + 7) / 8, 1, runtime_.dld);
-
-        const vk::ImageMemoryBarrier end{
-            .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
-            .dstAccessMask = vk::AccessFlagBits::eShaderRead,
-            .oldLayout = vk::ImageLayout::eGeneral,
-            .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
-            .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
-            .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
-            .image = *finalImage_,
-            .subresourceRange = {
-                .aspectMask = vk::ImageAspectFlagBits::eColor,
-                .levelCount = 1,
-                .layerCount = 1
-            }
-        };
-        command.pipelineBarrier(
+        barrier(*finalImage_,
+            vk::ImageLayout::eGeneral,
+            vk::ImageLayout::eShaderReadOnlyOptimal,
+            vk::AccessFlagBits::eShaderWrite,
+            vk::AccessFlagBits::eShaderRead,
             vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eFragmentShader,
-            {}, {}, {}, { end }, runtime_.dld);
+            vk::PipelineStageFlagBits::eFragmentShader);
         initialized_ = true;
     }
 
@@ -423,6 +713,13 @@ public:
 private:
     void destroyResources()
     {
+        if (activeMapped_ && activeMemory_)
+            runtime_.device->unmapMemory(*activeMemory_, runtime_.dld);
+        if (indirectBaseMapped_ && indirectBaseMemory_)
+            runtime_.device->unmapMemory(*indirectBaseMemory_, runtime_.dld);
+        if (indirectExpandedMapped_ && indirectExpandedMemory_)
+            runtime_.device->unmapMemory(*indirectExpandedMemory_,
+                runtime_.dld);
         resourcesReady_ = false;
         initialized_ = false;
         finalView_ = {};
@@ -432,12 +729,33 @@ private:
         alphaMemory_ = {};
         coreBuffer_ = {};
         coreMemory_ = {};
+        maskBuffer_ = {};
+        maskMemory_ = {};
+        maskBufferSize_ = 0;
+        activeBuffer_ = {};
+        activeMemory_ = {};
+        activeBufferSize_ = 0;
+        activeMapped_ = nullptr;
+        indirectBaseBuffer_ = {};
+        indirectBaseMemory_ = {};
+        indirectBaseMapped_ = nullptr;
+        indirectExpandedBuffer_ = {};
+        indirectExpandedMemory_ = {};
+        indirectExpandedMapped_ = nullptr;
+        blocksX_ = 0;
+        blocksY_ = 0;
+        blockCount_ = 0;
+        maskWords_ = 0;
     }
 
     Runtime& runtime_;
     uint32_t tileSize_{};
     vk::Extent2D lowExtent_{};
     vk::Extent2D highExtent_{};
+    uint32_t blocksX_{};
+    uint32_t blocksY_{};
+    uint32_t blockCount_{};
+    uint32_t maskWords_{};
     vk::UniqueSampler sampler_;
     vk::UniqueDescriptorSetLayout coreLayout_;
     vk::UniquePipelineLayout corePipelineLayout_;
@@ -445,24 +763,40 @@ private:
     vk::UniquePipelineLayout blurPipelineLayout_;
     vk::UniqueDescriptorSetLayout compositeLayout_;
     vk::UniquePipelineLayout compositePipelineLayout_;
+    vk::UniqueDescriptorSetLayout compositeActiveLayout_;
+    vk::UniquePipelineLayout compositeActivePipelineLayout_;
     vk::UniqueDescriptorPool pool_;
     vk::DescriptorSet coreSet_{};
     vk::DescriptorSet blurSet_{};
     vk::DescriptorSet compositeSet_{};
+    vk::DescriptorSet compositeActiveSet_{};
     vk::UniquePipeline corePipeline_;
     vk::UniquePipeline blurPipeline_;
     vk::UniquePipeline compositePipeline_;
+    vk::UniquePipeline compositeActivePipeline_;
     vk::UniqueBuffer coreBuffer_;
     vk::UniqueDeviceMemory coreMemory_;
     vk::UniqueBuffer alphaBuffer_;
     vk::UniqueDeviceMemory alphaMemory_;
+    vk::UniqueBuffer maskBuffer_;
+    vk::UniqueDeviceMemory maskMemory_;
+    vk::DeviceSize maskBufferSize_{};
+    vk::UniqueBuffer activeBuffer_;
+    vk::UniqueDeviceMemory activeMemory_;
+    vk::DeviceSize activeBufferSize_{};
+    void* activeMapped_{};
+    vk::UniqueBuffer indirectBaseBuffer_;
+    vk::UniqueDeviceMemory indirectBaseMemory_;
+    void* indirectBaseMapped_{};
+    vk::UniqueBuffer indirectExpandedBuffer_;
+    vk::UniqueDeviceMemory indirectExpandedMemory_;
+    void* indirectExpandedMapped_{};
     vk::UniqueImage finalImage_;
     vk::UniqueDeviceMemory finalMemory_;
     vk::UniqueImageView finalView_;
     bool initialized_{};
     bool resourcesReady_{};
 };
-
 } // namespace
 
 std::vector<float> frameGateStats(
@@ -528,7 +862,27 @@ struct HybridUpscaler::Impl {
     std::unique_ptr<NeuralTileRenderer> neural;
     MaskRenderer mask;
     std::vector<uint32_t> selected;
+    std::vector<uint32_t> lastMoving;
+    std::vector<uint64_t> activeUntilNs;
+    std::vector<uint32_t> settledFrames;
+    std::vector<uint8_t> previousFineSelected;
     std::vector<float> features;
+    bool debugFallback{};
+    std::ofstream debugCsv;
+    std::ofstream debugMotionCsv;
+    std::ofstream debugFineCsv;
+    uint64_t debugFrame{};
+    std::chrono::steady_clock::time_point debugStart;
+    uint32_t heavyPanRun{};
+    float prevGlobalDx{};
+    float prevGlobalDy{};
+    uint32_t fineTilesX{};
+    uint32_t fineTilesY{};
+    uint32_t fineCount{};
+    uint32_t motionTilesX{};
+    uint32_t motionTilesY{};
+    uint32_t gateTilesX{};
+    uint32_t gateTilesY{};
 
     vk::UniqueCommandPool preparePool;
     vk::UniqueCommandBuffer prepareCommand;
@@ -545,6 +899,32 @@ struct HybridUpscaler::Impl {
           easu(runtime_, input, output, options.sharpening, options.sharpness),
           mask(runtime_, options.tileSize)
     {
+        debugStart = std::chrono::steady_clock::now();
+        if (!options.debugCsvPath.empty()) {
+            debugCsv.open(options.debugCsvPath, std::ios::trunc);
+            if (debugCsv) {
+                debugCsv << "frame,time_s,prepare_ms,wait_ms,read_ms,"
+                    "select_ms,global_dx,global_dy,global_speed,"
+                    "heavy_pan_run,heavy_pan,mean_changed,max_changed,"
+                    "mean_residual,max_residual,active_motion,eligible_motion,"
+                    "active_fine,selected_fine,mean_flicker,max_flicker,"
+                    "selected_flicker,selected_salience,fallback,reason\n";
+            }
+        }
+        if (!options.debugMotionCsvPath.empty()) {
+            debugMotionCsv.open(options.debugMotionCsvPath, std::ios::trunc);
+            if (debugMotionCsv) {
+                debugMotionCsv << "frame,tile,tx,ty,mean_abs,changed,dx,dy,"
+                    "residual\n";
+            }
+        }
+        if (!options.debugFineCsvPath.empty()) {
+            debugFineCsv.open(options.debugFineCsvPath, std::ios::trunc);
+            if (debugFineCsv) {
+                debugFineCsv << "frame,tile,tx,ty,salience,flicker_max,"
+                    "flicker_mean,eligible,selected\n";
+            }
+        }
         std::string error;
         gateModel = loadGateModel(options.gatePath, error);
         if (!gateModel.valid)
@@ -583,7 +963,7 @@ struct HybridUpscaler::Impl {
             modelPath /= "model.ofg";
         neural = std::make_unique<NeuralTileRenderer>(runtime, modelPath.string());
         gatePass = std::make_unique<GateFeaturePass>(
-            runtime, input.width, input.height, options.tileSize);
+            runtime, input.width, input.height, 128, options.tileSize);
         preparePool = vkutil::createCommandPool(
             runtime.dld, *runtime.device, runtime.queueFamily, true);
         prepareCommand = vkutil::createCommandBuffer(
@@ -601,26 +981,42 @@ struct HybridUpscaler::Impl {
         inputExtent = input;
         outputExtent = output;
         if (input.width != 0 && input.height != 0)
-            gatePass->resize(input.width, input.height, options.tileSize);
+            gatePass->resize(input.width, input.height, 128, options.tileSize);
         supported = input.width != 0 && input.height != 0 &&
             output.width == input.width * 2 &&
-            output.height == input.height * 2 &&
-            gatePass->tileCount() <= kMaskTiles;
+            output.height == input.height * 2;
         if (supported) {
             neural->resize(input, output, options.tileSize);
             mask.resize(input, output);
+            fineTilesX = (input.width + options.tileSize - 1) / options.tileSize;
+            fineTilesY = (input.height + options.tileSize - 1) / options.tileSize;
+            fineCount = fineTilesX * fineTilesY;
+            motionTilesX = (input.width + 63) / 64;
+            motionTilesY = (input.height + 63) / 64;
+            gateTilesX = (input.width + 127) / 128;
+            gateTilesY = (input.height + 127) / 128;
         }
         selector.reset();
         selected.clear();
+        lastMoving.clear();
+        activeUntilNs.clear();
+        settledFrames.clear();
+        previousFineSelected.clear();
+        heavyPanRun = 0;
+        prevGlobalDx = 0.0F;
+        prevGlobalDy = 0.0F;
         gateAttempted = false;
         useHybrid = false;
+        debugFallback = false;
     }
 
     bool prepare(Runtime&, const Frame& frame, std::string& error)
     {
         gateAttempted = false;
         useHybrid = false;
+        debugFallback = false;
         selected.clear();
+        lastMoving.clear();
         fallbackReason.clear();
         if (!supported) {
             fallbackReason = "unsupported output scale or tile count";
@@ -634,7 +1030,44 @@ struct HybridUpscaler::Impl {
             fallbackReason = "unsupported frame format (SDR required)";
             return true;
         }
+        const uint64_t nowNs = frame.timestampNs != 0
+            ? frame.timestampNs
+            : static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch())
+                    .count());
+        const auto prepareStartTime = std::chrono::steady_clock::now();
+        double waitMs = 0.0;
+        double readMs = 0.0;
+        const bool motionEnabled = options.selector.motionMin > 0.0F;
+        const uint32_t tiles = gatePass->tileCount();
+        const uint32_t motionCount = gatePass->motionTileCount();
+        const GateFeatureInputs inputs{
+            .low = frame.view,
+            .easu = easu.view(),
+            .swapRedBlue = false
+        };
 
+        const auto submitAndWait = [&](std::string& failure) -> bool {
+            prepareCommand->end(runtime.dld);
+            const auto submitTime = std::chrono::steady_clock::now();
+            runtime.device->resetFences(*prepareFence, runtime.dld);
+            runtime.queue.submit({{
+                .commandBufferCount = 1,
+                .pCommandBuffers = &*prepareCommand
+            }}, *prepareFence, runtime.dld);
+            if (runtime.device->waitForFences(
+                    *prepareFence, true, UINT64_MAX, runtime.dld) !=
+                vk::Result::eSuccess) {
+                failure = "gate fence wait failed";
+                return false;
+            }
+            waitMs += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - submitTime).count();
+            return true;
+        };
+
+        std::string gateError;
         prepareCommand->reset({}, runtime.dld);
         prepareCommand->begin(
             { .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit },
@@ -643,25 +1076,19 @@ struct HybridUpscaler::Impl {
         memoryBarrier(runtime, *prepareCommand,
             vk::AccessFlagBits::eShaderWrite,
             vk::AccessFlagBits::eShaderRead);
-        GateFeatureInputs inputs{
-            .low = frame.view,
-            .easu = easu.view(),
-            .swapRedBlue = false
-        };
-        std::string gateError;
-        const bool gateRecorded =
-            gatePass->record(*prepareCommand, inputs, gateError);
-        prepareCommand->end(runtime.dld);
-
-        runtime.device->resetFences(*prepareFence, runtime.dld);
-        runtime.queue.submit({{
-            .commandBufferCount = 1,
-            .pCommandBuffers = &*prepareCommand
-        }}, *prepareFence, runtime.dld);
-        if (runtime.device->waitForFences(
-                *prepareFence, true, UINT64_MAX, runtime.dld) !=
-            vk::Result::eSuccess) {
-            fallbackReason = "gate fence wait failed";
+        const bool flickerComputed = options.flickerWeight > 0.0F ||
+            static_cast<bool>(debugCsv) || static_cast<bool>(debugFineCsv);
+        bool gateRecorded = false;
+        if (motionEnabled) {
+            gateRecorded = gatePass->recordMotionStage(
+                *prepareCommand, inputs, gateError, flickerComputed);
+        } else {
+            gateRecorded = gatePass->record(
+                *prepareCommand, inputs, gateError);
+        }
+        std::string submitFailure;
+        if (!submitAndWait(submitFailure)) {
+            fallbackReason = submitFailure;
             return true;
         }
         gateAttempted = true;
@@ -670,64 +1097,443 @@ struct HybridUpscaler::Impl {
                 ? "gate feature pass failed" : gateError;
             return true;
         }
+
         std::string readError;
-        if (!gatePass->read(features, readError)) {
+        const auto readTimed = [&](auto&& reader, std::vector<float>& out) {
+            const auto start = std::chrono::steady_clock::now();
+            const bool ok = reader(out, readError);
+            readMs += std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            return ok;
+        };
+
+        std::vector<float> scores(tiles, 0.0F);
+        const auto scoreAndCheckGates = [&]() -> bool {
+            for (uint32_t i = 0; i < tiles; ++i) {
+                scores[i] = gateModel.score(
+                    &features[static_cast<size_t>(i) * 31]);
+                if (!std::isfinite(scores[i])) {
+                    fallbackReason = "non-finite gate score";
+                    return false;
+                }
+            }
+            if (gateModel.hasOod) {
+                std::vector<float> distances(tiles);
+                for (uint32_t i = 0; i < tiles; ++i) {
+                    distances[i] = gateModel.oodDistance(
+                        &features[static_cast<size_t>(i) * 31]);
+                    if (!std::isfinite(distances[i])) {
+                        fallbackReason = "non-finite gate OOD distance";
+                        return false;
+                    }
+                }
+                const size_t middle = distances.size() / 2;
+                std::nth_element(distances.begin(),
+                    distances.begin() + static_cast<std::ptrdiff_t>(middle),
+                    distances.end());
+                const float median = distances[middle];
+                if (median > gateModel.oodFrameThreshold) {
+                    fallbackReason = "gate OOD abstained";
+                    selector.reset();
+                    return false;
+                }
+            }
+            if (frameGateEnabled) {
+                const std::vector<float> stats =
+                    frameGateStats(scores, frameGate.featureNames);
+                const float probability = frameGate.score(stats);
+                const float threshold = options.frameGateThreshold.value_or(
+                    frameGate.threshold);
+                if (!std::isfinite(probability) || probability < threshold) {
+                    fallbackReason = "frame gate abstained";
+                    selector.reset();
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        if (!motionEnabled) {
+            if (!readTimed([&](std::vector<float>& out, std::string& err) {
+                    return gatePass->read(out, err);
+                }, features)) {
+                fallbackReason = readError;
+                return true;
+            }
+            if (features.size() < static_cast<size_t>(tiles) * 31) {
+                fallbackReason = "gate feature buffer is short";
+                return true;
+            }
+            if (!scoreAndCheckGates())
+                return true;
+            selected = selector.select(scores, false, nullptr);
+            useHybrid = !selected.empty();
+            if (!useHybrid)
+                fallbackReason = "gate selected no tiles";
+            return true;
+        }
+
+        std::vector<float> motion;
+        if (!readTimed([&](std::vector<float>& out, std::string& err) {
+                return gatePass->readMotion(out, err);
+            }, motion)) {
             fallbackReason = readError;
             return true;
         }
-        const uint32_t tiles = gatePass->tileCount();
-        if (features.size() < static_cast<size_t>(tiles) * 31) {
-            fallbackReason = "gate feature buffer is short";
+        if (motion.size() < static_cast<size_t>(motionCount) * 6) {
+            fallbackReason = "gate motion buffer is short";
             return true;
         }
-        std::vector<float> scores(tiles, 0.0F);
-        for (uint32_t i = 0; i < tiles; ++i) {
-            scores[i] = gateModel.score(&features[static_cast<size_t>(i) * 31]);
-            if (!std::isfinite(scores[i])) {
-                fallbackReason = "non-finite gate score";
-                return true;
+        if (debugMotionCsv) {
+            for (uint32_t i = 0; i < motionCount; ++i) {
+                const size_t base = static_cast<size_t>(i) * 6;
+                const uint32_t tx = i % motionTilesX;
+                const uint32_t ty = i / motionTilesX;
+                debugMotionCsv << debugFrame << ',' << i << ',' << tx << ','
+                    << ty << ',' << motion[base + 0] << ','
+                    << motion[base + 1] << ',' << motion[base + 2] << ','
+                    << motion[base + 3] << ',' << motion[base + 4] << '\n';
             }
         }
-        if (gateModel.hasOod) {
-            std::vector<float> distances(tiles);
-            for (uint32_t i = 0; i < tiles; ++i) {
-                distances[i] = gateModel.oodDistance(
-                    &features[static_cast<size_t>(i) * 31]);
-                if (!std::isfinite(distances[i])) {
-                    fallbackReason = "non-finite gate OOD distance";
-                    return true;
+
+        if (activeUntilNs.size() != motionCount) {
+            activeUntilNs.assign(motionCount, 0);
+            settledFrames.assign(motionCount, 0);
+        }
+        if (previousFineSelected.size() != fineCount)
+            previousFineSelected.assign(fineCount, 0);
+        const uint64_t activityNs = static_cast<uint64_t>(
+            std::max(0.0F, options.activityMs) * 1.0e6F);
+        std::vector<float> motionFrac(motionCount, 0.0F);
+        std::vector<float> motionResidual(motionCount, 0.0F);
+        std::vector<float> flowX;
+        std::vector<float> flowY;
+        flowX.reserve(motionCount);
+        flowY.reserve(motionCount);
+        for (uint32_t i = 0; i < motionCount; ++i) {
+            const size_t base = static_cast<size_t>(i) * 6;
+            motionFrac[i] = motion[base + 1];
+            motionResidual[i] = motion[base + 4];
+            if (motionFrac[i] >= options.selector.motionMin) {
+                flowX.push_back(motion[base + 2]);
+                flowY.push_back(motion[base + 3]);
+            }
+        }
+        const auto medianOf = [](std::vector<float>& values) {
+            if (values.empty())
+                return 0.0F;
+            const size_t mid = values.size() / 2;
+            std::nth_element(values.begin(),
+                values.begin() + static_cast<std::ptrdiff_t>(mid),
+                values.end());
+            return values[mid];
+        };
+        const float globalDx = medianOf(flowX);
+        const float globalDy = medianOf(flowY);
+        const float globalSpeed = std::hypot(globalDx, globalDy);
+        if (globalSpeed >= options.heavyPanSpeed) {
+            if (heavyPanRun > 0) {
+                const float prevSpeed = std::hypot(prevGlobalDx, prevGlobalDy);
+                const float dot = globalDx * prevGlobalDx +
+                    globalDy * prevGlobalDy;
+                if (prevSpeed <= 1e-6F ||
+                    dot < 0.25F * globalSpeed * prevSpeed) {
+                    heavyPanRun = 0;
                 }
             }
-            const size_t middle = distances.size() / 2;
-            std::nth_element(distances.begin(),
-                distances.begin() + static_cast<std::ptrdiff_t>(middle),
-                distances.end());
-            const float median = distances[middle];
-            if (median > gateModel.oodFrameThreshold) {
-                fallbackReason = "gate OOD abstained";
-                selector.reset();
+            heavyPanRun++;
+        } else {
+            heavyPanRun = 0;
+        }
+        prevGlobalDx = globalDx;
+        prevGlobalDy = globalDy;
+        const bool globalHeavyPan = options.heavyPanFrames == 0
+            ? globalSpeed >= options.heavyPanSpeed
+            : heavyPanRun >= options.heavyPanFrames;
+        if (globalHeavyPan)
+            std::fill(previousFineSelected.begin(),
+                previousFineSelected.end(), 0U);
+
+        std::vector<uint8_t> eligibleMotion(motionCount, 0U);
+        std::vector<uint8_t> activeMotion(motionCount, 0U);
+        for (uint32_t m = 0; m < motionCount; ++m) {
+            const bool moving = motionFrac[m] >= options.selector.motionMin;
+            if (moving)
+                activeUntilNs[m] = nowNs + activityNs;
+            const bool active = activeUntilNs[m] > nowNs;
+            if (globalHeavyPan) {
+                settledFrames[m] = 0;
+            } else if (active && settledFrames[m] < 255) {
+                settledFrames[m]++;
+            }
+            eligibleMotion[m] = (!globalHeavyPan && active &&
+                settledFrames[m] >= options.settleFrames) ? 1U : 0U;
+            activeMotion[m] = (moving || active) ? 1U : 0U;
+        }
+        uint32_t eligibleMotionCount = 0;
+        for (uint32_t m = 0; m < motionCount; ++m) {
+            if (eligibleMotion[m])
+                eligibleMotionCount++;
+        }
+        for (uint32_t fy = 0; fy < fineTilesY; ++fy) {
+            for (uint32_t fx = 0; fx < fineTilesX; ++fx) {
+                const uint32_t ft = fy * fineTilesX + fx;
+                if (ft >= fineCount)
+                    continue;
+                const uint32_t centerX = fx * options.tileSize +
+                    options.tileSize / 2;
+                const uint32_t centerY = fy * options.tileSize +
+                    options.tileSize / 2;
+                const uint32_t mx = std::min(motionTilesX - 1, centerX / 64);
+                const uint32_t my = std::min(motionTilesY - 1, centerY / 64);
+                if (activeMotion[my * motionTilesX + mx])
+                    lastMoving.push_back(ft);
+            }
+        }
+
+        std::vector<float> fine;
+        std::vector<float> flicker;
+        double debugFlickerMaxSum = 0.0;
+        float debugFlickerMax = 0.0F;
+        double debugSelectedFlicker = 0.0;
+        double debugSelectedSalience = 0.0;
+        const auto selectStartTime = std::chrono::steady_clock::now();
+        const auto writeDebugRow = [&](bool fallback) {
+            const uint64_t rowFrame = debugFrame++;
+            if (!debugCsv)
+                return;
+            double changedSum = 0.0;
+            float changedMax = 0.0F;
+            double residualSum = 0.0;
+            float residualMax = 0.0F;
+            uint32_t activeMotionCount = 0;
+            uint32_t eligibleCount = 0;
+            for (uint32_t m = 0; m < motionCount; ++m) {
+                changedSum += motionFrac[m];
+                changedMax = std::max(changedMax, motionFrac[m]);
+                residualSum += motionResidual[m];
+                residualMax = std::max(residualMax, motionResidual[m]);
+                activeMotionCount += activeMotion[m];
+                eligibleCount += eligibleMotion[m];
+            }
+            const auto nowTime = std::chrono::steady_clock::now();
+            const double seconds = std::chrono::duration<double>(
+                nowTime - debugStart).count();
+            const double prepareMs = std::chrono::duration<double, std::milli>(
+                nowTime - prepareStartTime).count();
+            const double selectMs = std::chrono::duration<double, std::milli>(
+                nowTime - selectStartTime).count();
+            const double inv = motionCount > 0 ? 1.0 / motionCount : 0.0;
+            debugCsv << rowFrame << ',' << seconds << ',' << prepareMs << ','
+                << waitMs << ',' << readMs << ',' << selectMs << ','
+                << globalDx << ',' << globalDy << ',' << globalSpeed << ','
+                << heavyPanRun << ',' << (globalHeavyPan ? 1 : 0) << ','
+                << (changedSum * inv) << ',' << changedMax << ','
+                << (residualSum * inv) << ',' << residualMax << ','
+                << activeMotionCount << ',' << eligibleCount << ','
+                << lastMoving.size() << ',' << selected.size() << ','
+                << (fineCount > 0 ? debugFlickerMaxSum / fineCount : 0.0)
+                << ',' << debugFlickerMax << ','
+                << debugSelectedFlicker << ',' << debugSelectedSalience << ','
+                << (fallback ? 1 : 0) << ',' << fallbackReason << '\n';
+            debugCsv.flush();
+        };
+
+        if (eligibleMotionCount == 0) {
+            selected.clear();
+            useHybrid = false;
+            fallbackReason = globalHeavyPan
+                ? "heavy pan fallback" : "no settled active tiles";
+            writeDebugRow(true);
+            return true;
+        }
+
+        if (!readTimed([&](std::vector<float>& out, std::string& err) {
+                return gatePass->readFine(out, err);
+            }, fine)) {
+            fallbackReason = readError;
+            writeDebugRow(true);
+            return true;
+        }
+        if (fine.size() < fineCount) {
+            fallbackReason = "gate fine buffer is short";
+            writeDebugRow(true);
+            return true;
+        }
+        if (flickerComputed) {
+            if (!readTimed([&](std::vector<float>& out, std::string& err) {
+                    return gatePass->readFlicker(out, err);
+                }, flicker)) {
+                fallbackReason = readError;
+                writeDebugRow(true);
+                return true;
+            }
+            if (flicker.size() < static_cast<size_t>(fineCount) * 2) {
+                fallbackReason = "gate flicker buffer is short";
+                writeDebugRow(true);
+                return true;
+            }
+            for (uint32_t ft = 0; ft < fineCount; ++ft) {
+                const float peak = flicker[static_cast<size_t>(ft) * 2];
+                if (std::isfinite(peak)) {
+                    debugFlickerMaxSum += peak;
+                    debugFlickerMax = std::max(debugFlickerMax, peak);
+                }
+            }
+        }
+        if (frameGateEnabled || gateModel.hasOod) {
+            prepareCommand->reset({}, runtime.dld);
+            prepareCommand->begin(
+                { .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit },
+                runtime.dld);
+            gateRecorded = gatePass->recordFeatureStage(
+                *prepareCommand, gateError);
+            if (!submitAndWait(submitFailure)) {
+                fallbackReason = submitFailure;
+                writeDebugRow(true);
+                return true;
+            }
+            if (!gateRecorded) {
+                fallbackReason = gateError.empty()
+                    ? "gate feature pass failed" : gateError;
+                writeDebugRow(true);
+                return true;
+            }
+            if (!readTimed([&](std::vector<float>& out, std::string& err) {
+                    return gatePass->read(out, err);
+                }, features)) {
+                fallbackReason = readError;
+                writeDebugRow(true);
+                return true;
+            }
+            if (features.size() < static_cast<size_t>(tiles) * 31) {
+                fallbackReason = "gate feature buffer is short";
+                writeDebugRow(true);
+                return true;
+            }
+            if (!scoreAndCheckGates()) {
+                selected.clear();
+                useHybrid = false;
+                writeDebugRow(true);
                 return true;
             }
         }
-        if (frameGateEnabled) {
-            const std::vector<float> stats =
-                frameGateStats(scores, frameGate.featureNames);
-            const float probability = frameGate.score(stats);
-            const float threshold = options.frameGateThreshold.value_or(
-                frameGate.threshold);
-            if (!std::isfinite(probability) || probability < threshold) {
-                fallbackReason = "frame gate abstained";
-                selector.reset();
-                return true;
+
+        struct FineCandidate {
+            uint32_t index;
+            float value;
+        };
+        std::vector<FineCandidate> candidates;
+        candidates.reserve(fineCount);
+        for (uint32_t fy = 0; fy < fineTilesY; ++fy) {
+            for (uint32_t fx = 0; fx < fineTilesX; ++fx) {
+                const uint32_t ft = fy * fineTilesX + fx;
+                if (ft >= fineCount)
+                    continue;
+                const uint32_t centerX = fx * options.tileSize +
+                    options.tileSize / 2;
+                const uint32_t centerY = fy * options.tileSize +
+                    options.tileSize / 2;
+                const uint32_t mx = std::min(motionTilesX - 1, centerX / 64);
+                const uint32_t my = std::min(motionTilesY - 1, centerY / 64);
+                const uint32_t m = my * motionTilesX + mx;
+                if (!eligibleMotion[m])
+                    continue;
+                const float salience = fine[ft];
+                if (!(salience > 0.0F) || !std::isfinite(salience))
+                    continue;
+                float value = salience + 1e-6F;
+                if (options.flickerWeight > 0.0F && flickerComputed) {
+                    const float flickerPeak =
+                        flicker[static_cast<size_t>(ft) * 2];
+                    // GravityMark calibration: normal moving render detail
+                    // stays below ~0.95 relative HF change; near-complete
+                    // flicker approaches 0.965-0.97. Only penalise the
+                    // deadzone above 0.96 so real motion is left untouched.
+                    constexpr float kFlickerThreshold = 0.96F;
+                    if (std::isfinite(flickerPeak) &&
+                        flickerPeak > kFlickerThreshold) {
+                        const float excess = std::min(1.0F,
+                            (flickerPeak - kFlickerThreshold) / 0.04F);
+                        const float suppress = std::max(0.02F,
+                            1.0F - options.flickerWeight * excess);
+                        value *= suppress;
+                    }
+                }
+                if (previousFineSelected[ft] != 0)
+                    value *= 1.15F;
+                value *= 1.0F + std::min(1.0F, motionResidual[m] * 8.0F);
+                candidates.push_back({ft, value});
             }
         }
-        selected = selector.select(scores, false);
+        std::sort(candidates.begin(), candidates.end(),
+            [](const FineCandidate& a, const FineCandidate& b) {
+                if (a.value != b.value)
+                    return a.value > b.value;
+                return a.index < b.index;
+            });
+        size_t wanted = static_cast<size_t>(std::llround(
+            static_cast<double>(options.selector.budget) *
+            static_cast<double>(candidates.size())));
+        const size_t areaCap = static_cast<size_t>(std::llround(
+            static_cast<double>(options.maxNeuralArea) *
+            static_cast<double>(fineCount)));
+        wanted = std::min(wanted, areaCap);
+        if (wanted > candidates.size())
+            wanted = candidates.size();
+        selected.clear();
+        selected.reserve(wanted);
+        std::fill(previousFineSelected.begin(),
+            previousFineSelected.end(), 0U);
+        for (size_t i = 0; i < wanted; ++i) {
+            selected.push_back(candidates[i].index);
+            previousFineSelected[candidates[i].index] = 1U;
+        }
         useHybrid = !selected.empty();
-        if (!useHybrid)
-            fallbackReason = "gate selected no tiles";
+        if (!useHybrid) {
+            fallbackReason = globalHeavyPan
+                ? "heavy pan fallback"
+                : (candidates.empty() ? "no settled active tiles"
+                                      : "no neural budget");
+        }
+        for (const uint32_t ft : selected) {
+            if (flickerComputed)
+                debugSelectedFlicker +=
+                    flicker[static_cast<size_t>(ft) * 2];
+            debugSelectedSalience += fine[ft];
+        }
+        if (debugFineCsv) {
+            for (uint32_t fy = 0; fy < fineTilesY; ++fy) {
+                for (uint32_t fx = 0; fx < fineTilesX; ++fx) {
+                    const uint32_t ft = fy * fineTilesX + fx;
+                    if (ft >= fineCount)
+                        continue;
+                    const uint32_t centerX = fx * options.tileSize +
+                        options.tileSize / 2;
+                    const uint32_t centerY = fy * options.tileSize +
+                        options.tileSize / 2;
+                    const uint32_t mx = std::min(motionTilesX - 1,
+                        centerX / 64);
+                    const uint32_t my = std::min(motionTilesY - 1,
+                        centerY / 64);
+                    const float flickerPeak = flickerComputed
+                        ? flicker[static_cast<size_t>(ft) * 2] : 0.0F;
+                    const float flickerMean = flickerComputed
+                        ? flicker[static_cast<size_t>(ft) * 2 + 1] : 0.0F;
+                    debugFineCsv << debugFrame << ',' << ft << ',' << fx
+                        << ',' << fy << ',' << fine[ft] << ','
+                        << flickerPeak << ',' << flickerMean << ','
+                        << static_cast<uint32_t>(
+                            eligibleMotion[my * motionTilesX + mx])
+                        << ',' << static_cast<uint32_t>(
+                            previousFineSelected[ft]) << '\n';
+                }
+            }
+            debugFineCsv.flush();
+        }
+        writeDebugRow(!useHybrid);
         return true;
     }
-
     void record(
         vk::CommandBuffer command,
         vk::ImageView input,
@@ -738,12 +1544,20 @@ struct HybridUpscaler::Impl {
             std::string error;
             if (neural->record(command, input, inputExtent_, selected,
                     easu.view(), false, error)) {
-                mask.record(command, selected, easu.view(), neural->view());
+                mask.record(command, selected, easu.image(), easu.view(),
+                    neural->view(), options.debugTiles, &lastMoving,
+                    options.detailGain, options.neuralSharpen);
                 return;
             }
             fallbackReason = error;
             useHybrid = false;
             selected.clear();
+        }
+        if (options.debugTiles && gateAttempted) {
+            mask.record(command, {}, easu.image(), easu.view(), easu.view(), true,
+                &lastMoving, options.detailGain, options.neuralSharpen);
+            debugFallback = true;
+            return;
         }
         if (!gateAttempted)
             easu.record(command, input, inputExtent_);
@@ -751,7 +1565,7 @@ struct HybridUpscaler::Impl {
 
     vk::ImageView view() const
     {
-        return useHybrid ? mask.view() : easu.view();
+        return (useHybrid || debugFallback) ? mask.view() : easu.view();
     }
 };
 
@@ -810,6 +1624,11 @@ uint32_t HybridUpscaler::selectedTiles() const
     return static_cast<uint32_t>(impl_->selected.size());
 }
 
+uint32_t HybridUpscaler::movingTiles() const
+{
+    return static_cast<uint32_t>(impl_->lastMoving.size());
+}
+
 bool HybridUpscaler::lastSceneCut() const
 {
     return impl_->selector.lastSceneCut();
@@ -817,7 +1636,7 @@ bool HybridUpscaler::lastSceneCut() const
 
 uint32_t HybridUpscaler::tileCount() const
 {
-    return impl_->gatePass ? impl_->gatePass->tileCount() : 0;
+    return impl_->fineCount;
 }
 
 const char* HybridUpscaler::fallbackReason() const

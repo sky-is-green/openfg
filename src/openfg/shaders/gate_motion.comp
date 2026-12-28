@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT
+// Coarse temporal analysis per motion tile:
+//   - mean absolute luma difference and changed-pixel fraction
+//   - best integer block-motion vector (+/-8 px full search)
+//   - motion-compensated mean absolute residual
+// The previous luma map is double-buffered: this pass reads the previous
+// frame's buffer and writes the current luma into the next buffer, so
+// neighbouring workgroups cannot race on the update.
+
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) readonly buffer Current {
+    float values[];
+} currentLuma;
+layout(set = 0, binding = 1) readonly buffer Previous {
+    float values[];
+} previousLuma;
+layout(set = 0, binding = 2) writeonly buffer Motion {
+    float values[];
+} motionOut;
+layout(set = 0, binding = 3) writeonly buffer NextPrevious {
+    float values[];
+} nextLuma;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint tile;
+    uint tilesX;
+    uint prime;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} pc;
+
+shared float partialSum[256];
+shared float partialChanged[256];
+shared float sadValues[289];
+shared float bestShift[2];
+shared float bestCompSad;
+
+float sampleLuma(uint x, uint y)
+{
+    const uint cx = min(x, pc.width - 1u);
+    const uint cy = min(y, pc.height - 1u);
+    return currentLuma.values[cy * pc.width + cx];
+}
+
+float samplePrev(int x, int y)
+{
+    const int cx = clamp(x, 0, int(pc.width) - 1);
+    const int cy = clamp(y, 0, int(pc.height) - 1);
+    return previousLuma.values[uint(cy) * pc.width + uint(cx)];
+}
+
+float sadForShift(int dx, int dy, uint x0, uint y0, uint x1, uint y1)
+{
+    const uint stepX = max(1u, (x1 - x0) / 4u);
+    const uint stepY = max(1u, (y1 - y0) / 4u);
+    float sad = 0.0;
+    for (uint sy = 0u; sy < 4u; ++sy) {
+        const uint y = min(y0 + sy * stepY + stepY / 2u, y1 - 1u);
+        for (uint sx = 0u; sx < 4u; ++sx) {
+            const uint x = min(x0 + sx * stepX + stepX / 2u, x1 - 1u);
+            sad += abs(sampleLuma(x, y) -
+                samplePrev(int(x) + dx, int(y) + dy));
+        }
+    }
+    return sad;
+}
+
+void main()
+{
+    const uint tileIndex = gl_WorkGroupID.x;
+    const uint tileX = tileIndex % pc.tilesX;
+    const uint tileY = tileIndex / pc.tilesX;
+    const uint x0 = tileX * pc.tile;
+    const uint y0 = tileY * pc.tile;
+    const uint x1 = min(x0 + pc.tile, pc.width);
+    const uint y1 = min(y0 + pc.tile, pc.height);
+
+    const uint local = gl_LocalInvocationIndex;
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+
+    float diffSum = 0.0;
+    float changed = 0.0;
+    if (pc.prime == 0u) {
+        for (uint y = y0 + ly; y < y1; y += 16u) {
+            for (uint x = x0 + lx; x < x1; x += 16u) {
+                const uint index = y * pc.width + x;
+                const float diff = abs(
+                    currentLuma.values[index] - previousLuma.values[index]);
+                diffSum += diff;
+                if (diff > 0.04)
+                    changed += 1.0;
+            }
+        }
+    }
+    partialSum[local] = diffSum;
+    partialChanged[local] = changed;
+
+    if (pc.prime == 0u) {
+        // Full integer search +/-8 px. A 2-px coarse grid can pick a wrong
+        // local minimum on odd subpixel/high-frequency camera pans, so the
+        // refinement misses the exact flow.
+        for (uint candidate = local; candidate < 289u; candidate += 256u) {
+            const int dx = int(candidate % 17u) - 8;
+            const int dy = int(candidate / 17u) - 8;
+            const float sad = sadForShift(dx, dy, x0, y0, x1, y1) +
+                1.0e-4 * float(dx * dx + dy * dy);
+            sadValues[candidate] = sad;
+        }
+        barrier();
+        if (local == 0u) {
+            uint best = 0u;
+            float bestSad = sadValues[0];
+            for (uint i = 1u; i < 289u; ++i) {
+                if (sadValues[i] < bestSad) {
+                    bestSad = sadValues[i];
+                    best = i;
+                }
+            }
+            const int dx = int(best % 17u) - 8;
+            const int dy = int(best / 17u) - 8;
+            bestShift[0] = float(dx);
+            bestShift[1] = float(dy);
+            bestCompSad = sadForShift(dx, dy, x0, y0, x1, y1);
+        }
+        barrier();
+    }
+
+    // Publish this frame's luma for the next frame without overwriting the
+    // buffer that other workgroups may still be reading.
+    for (uint y = y0 + ly; y < y1; y += 16u) {
+        for (uint x = x0 + lx; x < x1; x += 16u) {
+            const uint index = y * pc.width + x;
+            nextLuma.values[index] = currentLuma.values[index];
+        }
+    }
+
+    if (local == 0u) {
+        float sum = 0.0;
+        float changedTotal = 0.0;
+        for (uint i = 0u; i < 256u; ++i) {
+            sum += partialSum[i];
+            changedTotal += partialChanged[i];
+        }
+        const float pixels = float((x1 - x0) * (y1 - y0));
+        const float inverse = pixels > 0.0 ? 1.0 / pixels : 0.0;
+        const uint baseOut = tileIndex * 6u;
+        if (pc.prime != 0u) {
+            motionOut.values[baseOut + 0u] = 0.0;
+            motionOut.values[baseOut + 1u] = 0.0;
+            motionOut.values[baseOut + 2u] = 0.0;
+            motionOut.values[baseOut + 3u] = 0.0;
+            motionOut.values[baseOut + 4u] = 0.0;
+            motionOut.values[baseOut + 5u] = 0.0;
+        } else {
+            motionOut.values[baseOut + 0u] = sum * inverse;
+            motionOut.values[baseOut + 1u] = changedTotal * inverse;
+            motionOut.values[baseOut + 2u] = bestShift[0];
+            motionOut.values[baseOut + 3u] = bestShift[1];
+            motionOut.values[baseOut + 4u] = bestCompSad / 16.0;
+            motionOut.values[baseOut + 5u] = 0.0;
+        }
+    }
+}

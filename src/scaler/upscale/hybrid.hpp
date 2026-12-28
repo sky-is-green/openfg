@@ -21,7 +21,19 @@ struct HybridOptions {
     std::optional<float> frameGateThreshold;
     std::optional<float> gateMinScoreOverride;
     GateSelectorConfig selector;
-    uint32_t tileSize{128};
+    float heavyPanSpeed{4.5F};
+    uint32_t heavyPanFrames{3};
+    uint32_t settleFrames{3};
+    float activityMs{120.0F};
+    uint32_t tileSize{16};
+    float maxNeuralArea{0.06F};
+    float flickerWeight{0.0F};
+    float detailGain{1.0F};
+    float neuralSharpen{0.0F};
+    bool debugTiles{false};
+    std::string debugCsvPath;
+    std::string debugMotionCsvPath;
+    std::string debugFineCsvPath;
 };
 
 /// EASU/RCAS baseline plus selective neural refinement on the tiles chosen by
@@ -55,6 +67,7 @@ public:
     /// Diagnostics for tests and logs.
     bool hybridActive() const;
     uint32_t selectedTiles() const;
+    uint32_t movingTiles() const;
     bool lastSceneCut() const;
     uint32_t tileCount() const;
     const char* fallbackReason() const;

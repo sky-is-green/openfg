@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //
-// One 3x3 convolution layer for the selective-neural hybrid. Workgroups whose
-// 8x8 output block does not intersect any selected tile (expanded by the
-// remaining receptive-field halo for this layer) exit before touching shared
-// memory. Otherwise it is the same convolution as neural_conv.comp.
+// One 3x3 convolution layer for the selective-neural hybrid. Each workgroup
+// consumes one entry of the sparse active-block list produced by the caller,
+// so only blocks intersecting the selected fine tiles (plus the one-block
+// receptive-field halo for non-tail layers) are dispatched at all.
 
 #version 450
 
@@ -21,6 +21,9 @@ layout(set = 0, binding = 2) writeonly buffer OutputPlanes {
 layout(set = 0, binding = 3) readonly buffer ResidualPlanes {
     float values[];
 } residualPlanes;
+layout(set = 0, binding = 4) readonly buffer ActiveBlocks {
+    uint values[];
+} activeBlocks;
 
 layout(push_constant) uniform Push {
     uint width;
@@ -30,10 +33,11 @@ layout(push_constant) uniform Push {
     uint weightOffset;
     uint biasOffset;
     uint flags;
-    uint tileSize;
-    uint expand;
-    uint tilesX;
-    uint mask[16];
+    uint blocksX;
+    uint activeOffset;
+    uint pad0;
+    uint pad1;
+    uint pad2;
 } pc;
 
 const uint kReLU = 1u;
@@ -43,38 +47,14 @@ const uint kMaxChannels = 20u;
 
 shared float tile[kMaxChannels * kTile * kTile];
 
-bool workgroupActive()
-{
-    const ivec2 origin = ivec2(gl_WorkGroupID.xy) * 8;
-    const int expand = int(pc.expand);
-    for (uint word = 0u; word < 16u; ++word) {
-        uint bits = pc.mask[word];
-        while (bits != 0u) {
-            const uint bit = findLSB(bits);
-            bits &= bits - 1u;
-            const uint index = word * 32u + bit;
-            const uint tileX = index % pc.tilesX;
-            const uint tileY = index / pc.tilesX;
-            const ivec2 low = ivec2(
-                int(tileX * pc.tileSize) - expand,
-                int(tileY * pc.tileSize) - expand);
-            const ivec2 high = ivec2(
-                int(tileX * pc.tileSize + pc.tileSize) + expand,
-                int(tileY * pc.tileSize + pc.tileSize) + expand);
-            if (origin.x < high.x && origin.x + 8 > low.x &&
-                origin.y < high.y && origin.y + 8 > low.y)
-                return true;
-        }
-    }
-    return false;
-}
-
 void main()
 {
-    if (!workgroupActive())
-        return;
-
-    const ivec2 base = ivec2(gl_WorkGroupID.xy) * 8 - ivec2(1);
+    const uint activeIndex = gl_WorkGroupID.x;
+    const uint blockIndex =
+        activeBlocks.values[pc.activeOffset + activeIndex];
+    const ivec2 blockOrigin = ivec2(
+        int(blockIndex % pc.blocksX), int(blockIndex / pc.blocksX)) * 8;
+    const ivec2 base = blockOrigin - ivec2(1);
     const uint local = gl_LocalInvocationIndex;
 
     for (uint channel = 0u; channel < pc.inChannels; ++channel) {
@@ -92,7 +72,7 @@ void main()
     }
     barrier();
 
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 pixel = blockOrigin + ivec2(gl_LocalInvocationID.xy);
     if (pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
         return;
 

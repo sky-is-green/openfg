@@ -43,7 +43,8 @@ void GateSelector::reset()
 
 std::vector<uint32_t> GateSelector::select(
     const std::vector<float>& scores,
-    bool sceneCut
+    bool sceneCut,
+    const std::vector<float>* motion
 ) {
     lastSceneCut_ = false;
     lastSelected_.clear();
@@ -87,11 +88,17 @@ std::vector<uint32_t> GateSelector::select(
         return {};
     }
 
+    const bool gateMotion = config_.motionMin > 0.0F;
+    const bool haveMotion = motion && motion->size() == count;
     std::vector<uint32_t> candidates;
     candidates.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
-        if (std::isfinite(smoothed[i]) && smoothed[i] >= config_.minScore)
-            candidates.push_back(i);
+        if (!std::isfinite(smoothed[i]) ||
+            smoothed[i] < config_.minScore)
+            continue;
+        if (gateMotion && (!haveMotion || (*motion)[i] < config_.motionMin))
+            continue;
+        candidates.push_back(i);
     }
     std::stable_sort(candidates.begin(), candidates.end(),
         [&](uint32_t a, uint32_t b) {

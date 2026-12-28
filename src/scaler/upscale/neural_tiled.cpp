@@ -51,10 +51,11 @@ struct ConvPushTile {
     uint32_t weightOffset;
     uint32_t biasOffset;
     uint32_t flags;
-    uint32_t tileSize;
-    uint32_t expand;
-    uint32_t tilesX;
-    uint32_t mask[16];
+    uint32_t blocksX;
+    uint32_t activeOffset;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
 };
 
 struct PreparePush {
@@ -62,6 +63,10 @@ struct PreparePush {
     uint32_t height;
     uint32_t swapRedBlue;
     uint32_t easuInput;
+    uint32_t blocksX;
+    uint32_t activeOffset;
+    uint32_t pad0;
+    uint32_t pad1;
 };
 
 struct ShufflePush {
@@ -71,8 +76,8 @@ struct ShufflePush {
     uint32_t outHeight;
     uint32_t scale;
     uint32_t addBaseline;
-    uint32_t pad1;
-    uint32_t pad2;
+    uint32_t blocksX;
+    uint32_t activeOffset;
 };
 
 vk::UniquePipeline makePipeline(
@@ -108,9 +113,10 @@ void writeConvSet(
     const vk::DescriptorBufferInfo& weights,
     const vk::DescriptorBufferInfo& input,
     const vk::DescriptorBufferInfo& output,
-    const vk::DescriptorBufferInfo& residual
+    const vk::DescriptorBufferInfo& residual,
+    const vk::DescriptorBufferInfo& mask
 ) {
-    const std::array<vk::WriteDescriptorSet, 4> writes{{
+    const std::array<vk::WriteDescriptorSet, 5> writes{{
         { .dstSet = set, .dstBinding = 0, .descriptorCount = 1,
             .descriptorType = vk::DescriptorType::eStorageBuffer,
             .pBufferInfo = &weights },
@@ -122,10 +128,13 @@ void writeConvSet(
             .pBufferInfo = &output },
         { .dstSet = set, .dstBinding = 3, .descriptorCount = 1,
             .descriptorType = vk::DescriptorType::eStorageBuffer,
-            .pBufferInfo = &residual }
+            .pBufferInfo = &residual },
+        { .dstSet = set, .dstBinding = 4, .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &mask }
     }};
     runtime.device->updateDescriptorSets(
-        4, writes.data(), 0, nullptr, runtime.dld);
+        5, writes.data(), 0, nullptr, runtime.dld);
 }
 
 } // namespace
@@ -167,6 +176,19 @@ struct NeuralTileRenderer::Impl {
     vk::UniqueDeviceMemory planesBMemory;
     vk::UniqueBuffer planesC;
     vk::UniqueDeviceMemory planesCMemory;
+    vk::UniqueBuffer activeBuffer;
+    vk::UniqueDeviceMemory activeMemory;
+    vk::DeviceSize activeBufferSize{};
+    void* activeMapped{};
+    vk::UniqueBuffer indirectBaseBuffer;
+    vk::UniqueDeviceMemory indirectBaseMemory;
+    void* indirectBaseMapped{};
+    vk::UniqueBuffer indirectExpandedBuffer;
+    vk::UniqueDeviceMemory indirectExpandedMemory;
+    void* indirectExpandedMapped{};
+    uint32_t blocksX{};
+    uint32_t blocksY{};
+    uint32_t blockCount{};
 
     vk::UniqueImage outputImage;
     vk::UniqueDeviceMemory outputMemory;
@@ -268,7 +290,7 @@ struct NeuralTileRenderer::Impl {
 
     void createLayouts()
     {
-        const std::array<vk::DescriptorSetLayoutBinding, 5> prepareBindings{{
+        const std::array<vk::DescriptorSetLayoutBinding, 6> prepareBindings{{
             { .binding = 0, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
@@ -283,6 +305,9 @@ struct NeuralTileRenderer::Impl {
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
             { .binding = 4, .descriptorType = vk::DescriptorType::eSampler, .descriptorCount = 1,
 
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 5, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
+
                 .stageFlags = vk::ShaderStageFlagBits::eCompute }
         }};
         auto prepare = vkutil::createLayout(runtime.dld, *runtime.device,
@@ -291,7 +316,7 @@ struct NeuralTileRenderer::Impl {
         prepareLayout = std::move(prepare.first);
         preparePipelineLayout = std::move(prepare.second);
 
-        const std::array<vk::DescriptorSetLayoutBinding, 4> convBindings{{
+        const std::array<vk::DescriptorSetLayoutBinding, 5> convBindings{{
             { .binding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
@@ -303,6 +328,9 @@ struct NeuralTileRenderer::Impl {
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
             { .binding = 3, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
 
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 4, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
+
                 .stageFlags = vk::ShaderStageFlagBits::eCompute }
         }};
         auto conv = vkutil::createLayout(runtime.dld, *runtime.device,
@@ -311,7 +339,7 @@ struct NeuralTileRenderer::Impl {
         convLayout = std::move(conv.first);
         convPipelineLayout = std::move(conv.second);
 
-        const std::array<vk::DescriptorSetLayoutBinding, 4> shuffleBindings{{
+        const std::array<vk::DescriptorSetLayoutBinding, 5> shuffleBindings{{
             { .binding = 0, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
@@ -322,6 +350,9 @@ struct NeuralTileRenderer::Impl {
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute },
             { .binding = 3, .descriptorType = vk::DescriptorType::eSampler, .descriptorCount = 1,
+
+                .stageFlags = vk::ShaderStageFlagBits::eCompute },
+            { .binding = 4, .descriptorType = vk::DescriptorType::eStorageBuffer, .descriptorCount = 1,
 
                 .stageFlags = vk::ShaderStageFlagBits::eCompute }
         }};
@@ -335,7 +366,7 @@ struct NeuralTileRenderer::Impl {
     void createDescriptors()
     {
         const std::array<vk::DescriptorPoolSize, 4> sizes{{
-            { .type = vk::DescriptorType::eStorageBuffer, .descriptorCount = 24 },
+            { .type = vk::DescriptorType::eStorageBuffer, .descriptorCount = 40 },
             { .type = vk::DescriptorType::eSampler, .descriptorCount = 3 },
             { .type = vk::DescriptorType::eSampledImage, .descriptorCount = 3 },
             { .type = vk::DescriptorType::eStorageImage, .descriptorCount = 1 }
@@ -387,11 +418,11 @@ struct NeuralTileRenderer::Impl {
     void createPipelines()
     {
         preparePipeline = makePipeline(
-            runtime, *preparePipelineLayout, "neural_prepare");
+            runtime, *preparePipelineLayout, "neural_prepare_tiled");
         convPipeline = makePipeline(
             runtime, *convPipelineLayout, "neural_conv_tile");
         shufflePipeline = makePipeline(
-            runtime, *shufflePipelineLayout, "neural_shuffle");
+            runtime, *shufflePipelineLayout, "neural_shuffle_tiled");
     }
 
     std::pair<vk::UniqueBuffer, vk::UniqueDeviceMemory> createStorageBuffer(
@@ -431,6 +462,40 @@ struct NeuralTileRenderer::Impl {
         auto c = createStorageBuffer(size);
         planesC = std::move(c.first);
         planesCMemory = std::move(c.second);
+
+        blocksX = (inputExtent.width + 7) / 8;
+        blocksY = (inputExtent.height + 7) / 8;
+        blockCount = blocksX * blocksY;
+        activeBufferSize = static_cast<vk::DeviceSize>(blockCount * 2) *
+            sizeof(uint32_t);
+        auto active = vkutil::createBuffer(runtime.dld, *runtime.device,
+            runtime.physical, vk::BufferUsageFlagBits::eStorageBuffer,
+            nullptr, static_cast<size_t>(activeBufferSize));
+        activeBuffer = std::move(active.first);
+        activeMemory = std::move(active.second);
+        if (runtime.device->mapMemory(*activeMemory, 0, activeBufferSize, {},
+                &activeMapped, runtime.dld) != vk::Result::eSuccess)
+            throw std::runtime_error("cannot map neural active block buffer");
+        auto baseIndirect = vkutil::createBuffer(runtime.dld, *runtime.device,
+            runtime.physical, vk::BufferUsageFlagBits::eIndirectBuffer,
+            nullptr, 3 * sizeof(uint32_t));
+        indirectBaseBuffer = std::move(baseIndirect.first);
+        indirectBaseMemory = std::move(baseIndirect.second);
+        if (runtime.device->mapMemory(*indirectBaseMemory, 0,
+                3 * sizeof(uint32_t), {}, &indirectBaseMapped,
+                runtime.dld) != vk::Result::eSuccess)
+            throw std::runtime_error("cannot map neural base dispatch buffer");
+        auto expandedIndirect = vkutil::createBuffer(runtime.dld,
+            *runtime.device, runtime.physical,
+            vk::BufferUsageFlagBits::eIndirectBuffer, nullptr,
+            3 * sizeof(uint32_t));
+        indirectExpandedBuffer = std::move(expandedIndirect.first);
+        indirectExpandedMemory = std::move(expandedIndirect.second);
+        if (runtime.device->mapMemory(*indirectExpandedMemory, 0,
+                3 * sizeof(uint32_t), {}, &indirectExpandedMapped,
+                runtime.dld) != vk::Result::eSuccess)
+            throw std::runtime_error(
+                "cannot map neural expanded dispatch buffer");
 
         weightBufferSize =
             static_cast<vk::DeviceSize>(weights.size() * sizeof(float));
@@ -472,11 +537,14 @@ struct NeuralTileRenderer::Impl {
         const vk::DescriptorBufferInfo cInfo{
             .buffer = *planesC, .offset = 0, .range = VK_WHOLE_SIZE
         };
-        writeConvSet(runtime, convHead, weightInfo, aInfo, bInfo, bInfo);
-        writeConvSet(runtime, convBA, weightInfo, bInfo, aInfo, aInfo);
-        writeConvSet(runtime, convCA, weightInfo, cInfo, aInfo, aInfo);
-        writeConvSet(runtime, convAC, weightInfo, aInfo, cInfo, bInfo);
-        writeConvSet(runtime, convAB, weightInfo, aInfo, bInfo, cInfo);
+        const vk::DescriptorBufferInfo activeInfo{
+            .buffer = *activeBuffer, .offset = 0, .range = VK_WHOLE_SIZE
+        };
+        writeConvSet(runtime, convHead, weightInfo, aInfo, bInfo, bInfo, activeInfo);
+        writeConvSet(runtime, convBA, weightInfo, bInfo, aInfo, aInfo, activeInfo);
+        writeConvSet(runtime, convCA, weightInfo, cInfo, aInfo, aInfo, activeInfo);
+        writeConvSet(runtime, convAC, weightInfo, aInfo, cInfo, bInfo, activeInfo);
+        writeConvSet(runtime, convAB, weightInfo, aInfo, bInfo, cInfo, activeInfo);
         const vk::DescriptorBufferInfo prepareOutput{
             .buffer = *planesA, .offset = 0, .range = VK_WHOLE_SIZE
         };
@@ -487,8 +555,19 @@ struct NeuralTileRenderer::Impl {
             .descriptorType = vk::DescriptorType::eStorageBuffer,
             .pBufferInfo = &prepareOutput
         };
+        const vk::WriteDescriptorSet prepareActiveWrite{
+            .dstSet = prepareSet,
+            .dstBinding = 5,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .pBufferInfo = &activeInfo
+        };
+        const std::array<vk::WriteDescriptorSet, 2> prepareWrites{{
+            prepareWrite, prepareActiveWrite
+        }};
         runtime.device->updateDescriptorSets(
-            1, &prepareWrite, 0, nullptr, runtime.dld);
+            static_cast<uint32_t>(prepareWrites.size()),
+            prepareWrites.data(), 0, nullptr, runtime.dld);
         const vk::DescriptorBufferInfo shuffleInput{
             .buffer = *planesA, .offset = 0, .range = VK_WHOLE_SIZE
         };
@@ -496,7 +575,7 @@ struct NeuralTileRenderer::Impl {
             .imageView = *outputView,
             .imageLayout = vk::ImageLayout::eGeneral
         };
-        const std::array<vk::WriteDescriptorSet, 2> shuffleWrites{{
+        const std::array<vk::WriteDescriptorSet, 3> shuffleWrites{{
             { .dstSet = shuffleSet, .dstBinding = 0,
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eStorageBuffer,
@@ -504,7 +583,11 @@ struct NeuralTileRenderer::Impl {
             { .dstSet = shuffleSet, .dstBinding = 1,
                 .descriptorCount = 1,
                 .descriptorType = vk::DescriptorType::eStorageImage,
-                 .pImageInfo = &outputInfo }
+                 .pImageInfo = &outputInfo },
+            { .dstSet = shuffleSet, .dstBinding = 4,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &activeInfo }
         }};
         runtime.device->updateDescriptorSets(
             static_cast<uint32_t>(shuffleWrites.size()), shuffleWrites.data(),
@@ -587,6 +670,25 @@ struct NeuralTileRenderer::Impl {
         planesBMemory = {};
         planesA = {};
         planesAMemory = {};
+        if (activeMapped && activeMemory)
+            runtime.device->unmapMemory(*activeMemory, runtime.dld);
+        if (indirectBaseMapped && indirectBaseMemory)
+            runtime.device->unmapMemory(*indirectBaseMemory, runtime.dld);
+        if (indirectExpandedMapped && indirectExpandedMemory)
+            runtime.device->unmapMemory(*indirectExpandedMemory, runtime.dld);
+        activeBuffer = {};
+        activeMemory = {};
+        activeBufferSize = 0;
+        activeMapped = nullptr;
+        indirectBaseBuffer = {};
+        indirectBaseMemory = {};
+        indirectBaseMapped = nullptr;
+        indirectExpandedBuffer = {};
+        indirectExpandedMemory = {};
+        indirectExpandedMapped = nullptr;
+        blocksX = 0;
+        blocksY = 0;
+        blockCount = 0;
         weightBuffer = {};
         weightMemory = {};
         initialized = false;
@@ -644,21 +746,78 @@ struct NeuralTileRenderer::Impl {
             error = "neural tile input extent changed";
             return false;
         }
-        if (selected.size() > kMaxMaskTiles) {
-            error = "too many selected tiles for the neural mask";
-            return false;
-        }
         const uint32_t tilesX = (inputExtent.width + tileSize - 1) / tileSize;
         const uint32_t tilesY = (inputExtent.height + tileSize - 1) / tileSize;
         const uint32_t count = tilesX * tilesY;
-        std::array<uint32_t, 16> mask{};
+        std::vector<uint8_t> baseMask(blockCount, 0U);
         for (const uint32_t index : selected) {
             if (index >= count) {
                 error = "selected tile index is out of range";
                 return false;
             }
-            mask[index / 32] |= 1U << (index % 32);
+            const uint32_t tx = index % tilesX;
+            const uint32_t ty = index / tilesX;
+            const uint32_t x0 = tx * tileSize;
+            const uint32_t y0 = ty * tileSize;
+            const uint32_t x1 = std::min(inputExtent.width, x0 + tileSize);
+            const uint32_t y1 = std::min(inputExtent.height, y0 + tileSize);
+            const uint32_t bx0 = x0 / 8;
+            const uint32_t by0 = y0 / 8;
+            const uint32_t bx1 = std::min(blocksX, (x1 + 7) / 8);
+            const uint32_t by1 = std::min(blocksY, (y1 + 7) / 8);
+            for (uint32_t by = by0; by < by1; ++by) {
+                for (uint32_t bx = bx0; bx < bx1; ++bx) {
+                    baseMask[by * blocksX + bx] = 1U;
+                }
+            }
         }
+        std::vector<uint8_t> expandedMask = baseMask;
+        std::vector<uint32_t> baseList;
+        std::vector<uint32_t> expandedList;
+        baseList.reserve(blockCount);
+        for (uint32_t by = 0; by < blocksY; ++by) {
+            for (uint32_t bx = 0; bx < blocksX; ++bx) {
+                const uint32_t block = by * blocksX + bx;
+                if (!baseMask[block])
+                    continue;
+                baseList.push_back(block);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = int(bx) + dx;
+                        const int ny = int(by) + dy;
+                        if (nx < 0 || ny < 0 ||
+                            nx >= int(blocksX) || ny >= int(blocksY))
+                            continue;
+                        expandedMask[uint32_t(ny) * blocksX +
+                            uint32_t(nx)] = 1U;
+                    }
+                }
+            }
+        }
+        if (baseList.empty()) {
+            error = "no selected neural blocks";
+            return false;
+        }
+        for (uint32_t by = 0; by < blocksY; ++by) {
+            for (uint32_t bx = 0; bx < blocksX; ++bx) {
+                const uint32_t block = by * blocksX + bx;
+                if (expandedMask[block])
+                    expandedList.push_back(block);
+            }
+        }
+        auto* active = static_cast<uint32_t*>(activeMapped);
+        std::memcpy(active, baseList.data(),
+            baseList.size() * sizeof(uint32_t));
+        std::memcpy(active + blockCount, expandedList.data(),
+            expandedList.size() * sizeof(uint32_t));
+        auto* baseCmd = static_cast<uint32_t*>(indirectBaseMapped);
+        baseCmd[0] = static_cast<uint32_t>(baseList.size());
+        baseCmd[1] = 1U;
+        baseCmd[2] = 1U;
+        auto* expandedCmd = static_cast<uint32_t*>(indirectExpandedMapped);
+        expandedCmd[0] = static_cast<uint32_t>(expandedList.size());
+        expandedCmd[1] = 1U;
+        expandedCmd[2] = 1U;
         swapRedBlue = swap;
         updatePrepareImage(input);
         updatePrepareBaseline(baseline);
@@ -692,7 +851,11 @@ struct NeuralTileRenderer::Impl {
             .width = inputExtent.width,
             .height = inputExtent.height,
             .swapRedBlue = swapRedBlue ? 1U : 0U,
-            .easuInput = (residual && inputChannels == 6) ? 1U : 0U
+            .easuInput = (residual && inputChannels == 6) ? 1U : 0U,
+            .blocksX = blocksX,
+            .activeOffset = blockCount,
+            .pad0 = 0,
+            .pad1 = 0
         };
         command.bindPipeline(vk::PipelineBindPoint::eCompute,
             *preparePipeline, runtime.dld);
@@ -701,16 +864,14 @@ struct NeuralTileRenderer::Impl {
         command.pushConstants(*preparePipelineLayout,
             vk::ShaderStageFlagBits::eCompute, 0, sizeof(prepare), &prepare,
             runtime.dld);
-        command.dispatch(
-            (inputExtent.width + 7) / 8, (inputExtent.height + 7) / 8, 1,
-            runtime.dld);
+        command.dispatchIndirect(*indirectExpandedBuffer, 0, runtime.dld);
 
-        const uint32_t inputX = (inputExtent.width + 7) / 8;
-        const uint32_t inputY = (inputExtent.height + 7) / 8;
         const size_t layerCount = layers.size();
         auto convLayer = [&](size_t index, vk::DescriptorSet set) {
             const Layer& layer = layers[index];
             bufferBarrier(command);
+            const bool useExpanded = index + 1 < layerCount;
+            const uint32_t activeOffset = useExpanded ? blockCount : 0U;
             ConvPushTile push{
                 .width = inputExtent.width,
                 .height = inputExtent.height,
@@ -719,12 +880,12 @@ struct NeuralTileRenderer::Impl {
                 .weightOffset = layer.weightOffset,
                 .biasOffset = layer.biasOffset,
                 .flags = layer.flags,
-                .tileSize = tileSize,
-                .expand = static_cast<uint32_t>(layerCount - 1 - index),
-                .tilesX = tilesX,
-                .mask = {}
+                .blocksX = blocksX,
+                .activeOffset = activeOffset,
+                .pad0 = 0,
+                .pad1 = 0,
+                .pad2 = 0
             };
-            std::memcpy(push.mask, mask.data(), sizeof(push.mask));
             command.bindPipeline(vk::PipelineBindPoint::eCompute,
                 *convPipeline, runtime.dld);
             command.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
@@ -732,7 +893,9 @@ struct NeuralTileRenderer::Impl {
             command.pushConstants(*convPipelineLayout,
                 vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), &push,
                 runtime.dld);
-            command.dispatch(inputX, inputY, 1, runtime.dld);
+            command.dispatchIndirect(useExpanded
+                    ? *indirectExpandedBuffer : *indirectBaseBuffer,
+                0, runtime.dld);
         };
         convLayer(0, convHead);
         bool currentB = true;
@@ -752,8 +915,8 @@ struct NeuralTileRenderer::Impl {
             .outHeight = outputExtent.height,
             .scale = 2,
             .addBaseline = residual ? 1U : 0U,
-            .pad1 = 0,
-            .pad2 = 0
+            .blocksX = blocksX,
+            .activeOffset = 0U
         };
         command.bindPipeline(vk::PipelineBindPoint::eCompute,
             *shufflePipeline, runtime.dld);
@@ -762,9 +925,7 @@ struct NeuralTileRenderer::Impl {
         command.pushConstants(*shufflePipelineLayout,
             vk::ShaderStageFlagBits::eCompute, 0, sizeof(shuffle), &shuffle,
             runtime.dld);
-        command.dispatch(
-            (outputExtent.width + 7) / 8, (outputExtent.height + 7) / 8, 1,
-            runtime.dld);
+        command.dispatchIndirect(*indirectBaseBuffer, 0, runtime.dld);
 
         const vk::ImageMemoryBarrier end{
             .srcAccessMask = vk::AccessFlagBits::eShaderWrite,

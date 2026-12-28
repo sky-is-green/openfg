@@ -194,6 +194,7 @@ add_executable(openfg-scaler
   "src/scaler/main.cpp"
   "src/scaler/vulkan.cpp"
   "src/scaler/capture/test_pattern.cpp"
+  "src/scaler/capture/raw_file.cpp"
   "src/scaler/gate/gate_features.cpp"
   "src/scaler/gate/gate_model.cpp"
   "src/scaler/gate/gate_selector.cpp"

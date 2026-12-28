@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Binary core mask for the inward feather: the selected tile union eroded by
-// the 16-pixel low-res halo. One thread per low-res pixel; the blur pass reads
-// this buffer into shared memory.
+// Binary core mask for the inward feather, dispatched only over active 8x8
+// blocks (selected blocks plus their immediate neighbours). One workgroup
+// handles one 8x8 block.
 
 #version 450
 
@@ -10,30 +10,32 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) writeonly buffer Core {
     float values[];
 } core;
+layout(set = 0, binding = 1) readonly buffer MaskBits {
+    uint words[];
+} maskBits;
+layout(set = 0, binding = 2) readonly buffer ActiveBlocks {
+    uint values[];
+} activeBlocks;
 
 layout(push_constant) uniform Push {
     uint width;
     uint height;
-    uint tileSize;
-    uint tilesX;
-    uint mask[16];
+    uint blocksX;
+    uint activeOffset;
 } pc;
 
-const int kHalo = 16;
+const int kHalo = 2;
 
 bool selectedAt(ivec2 pixel)
 {
     if (pixel.x < 0 || pixel.y < 0 ||
         pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
         return false;
-    const uint tileX = uint(pixel.x) / pc.tileSize;
-    const uint tileY = uint(pixel.y) / pc.tileSize;
-    if (tileX >= pc.tilesX)
-        return false;
-    const uint index = tileY * pc.tilesX + tileX;
-    if (index >= 512u)
-        return false;
-    return (pc.mask[index / 32u] & (1u << (index % 32u))) != 0u;
+    const uint bx = uint(pixel.x) / 8u;
+    const uint by = uint(pixel.y) / 8u;
+    const uint block = by * pc.blocksX + bx;
+    return (maskBits.words[block >> 5u] &
+        (1u << (block & 31u))) != 0u;
 }
 
 bool selectedClamped(ivec2 pixel)
@@ -59,7 +61,11 @@ bool selectedCore(ivec2 pixel)
 
 void main()
 {
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const uint blockIndex = activeBlocks.values[
+        pc.activeOffset + gl_WorkGroupID.x];
+    const ivec2 origin = ivec2(
+        int(blockIndex % pc.blocksX), int(blockIndex / pc.blocksX)) * 8;
+    const ivec2 pixel = origin + ivec2(gl_LocalInvocationID.xy);
     if (pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
         return;
     core.values[uint(pixel.y) * pc.width + uint(pixel.x)] =

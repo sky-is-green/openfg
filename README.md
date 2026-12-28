@@ -38,7 +38,7 @@ design.
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
-| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model or EASU+selective-neural hybrid gate (40/50/25% presets), SDL3 fullscreen presenter, click-through overlay, headless dump |
+| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model or v6 EASU-anchored residual hybrid on a fine 16px grid (motion scheduling, DCT detail attention, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
 ## Quick start
@@ -353,7 +353,7 @@ Modes are deliberately labelled by cost, not by quality:
 | **Performance** | 1080p -> 1440p | EASU + RCAS; playable, but not a native-quality image |
 | **Ultra performance** | 720p -> 1440p | 4x pixel increase; visibly soft/noisy on high-detail scenes |
 | **Native reference** | source = output, `--filter passthrough` | No spatial upscale; for A/B and latency |
-| **Quality** | native 1440p or neural | Native is not a scaler mode; the v0 neural runtime is a local proxy, not a shipping quality backend |
+| **Quality** | native 1440p or neural | Native is not a scaler mode; the v6 residual hybrid is a local synthetic candidate, not a universal shipping model |
 
 The PipeWire path requests DMA-BUF, fixates the negotiated DRM modifier,
 announces a single buffer block, caches imported images and falls back to
@@ -381,9 +381,10 @@ Measured on the RX 7900 XT with GravityMark 1.89 as a 1080p window, upscaled to
 
 The current EASU result matches `scaler-gpu` within 1 LSB on the self-test
 vector. 1080p is the performance option; 720p is ultra performance. Neither is
-a quality mode. Native 1440p and a production neural upscaler remain the quality
-reference. See [docs/SCALER.md](docs/SCALER.md) for interfaces, validation and
-the remaining real-game/VRR/HDR work.
+a quality mode. Native 1440p remains the reference; the v6 EASU-anchored
+residual hybrid is the current neural candidate (2x only). See
+[docs/SCALER.md](docs/SCALER.md) for interfaces, validation and the remaining
+real-game/VRR/HDR work.
 
 ### Neural 2x v0 (optional)
 
@@ -437,18 +438,18 @@ The optional ncnn backend remains available for validation with a `.param`
 model, but it reads the frame back through CPU memory and measured about
 32 ms p50 at 720p -> 1440p. It is not the production path.
 
-### EASU + selective neural hybrid (optional)
+### Neural v6 EASU-anchored residual hybrid (current candidate)
+
+The current neural candidate is a local synthetic/permissive v6 residual model
+(`spatial-2x-v6-residual-synthetic`): six input channels (low RGB plus the
+2x2 box-downsampled quantized EASU baseline) and a PixelShuffle 2x signed
+residual, clamped from below and added to the live EASU baseline. It is 2x
+only and is consumed through `--filter hybrid`; plain `--filter neural`
+rejects residual `.ofg` models.
 
 `--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
-neural model only on gate-selected 128x128 low-res tiles. The neural model is
-not intended to replace EASU everywhere; the gate must select beneficial tiles
-and abstain on harmful ones, so full-neural metrics are diagnostic rather than
-the product metric. A cached Vulkan pass
-computes the 31 gate features from the live low/EASU images (0.67-0.72 ms GPU at
-720p/60 tiles), a portable logistic gate JSON scores tiles, and a causal
-selector applies smoothing, hysteresis and scene-cut reset under a tile budget.
-The composite feathers selected tiles inward over 16 low-res pixels; pixels
-outside selected tiles copy EASU exactly.
+residual model only on a fine **16-pixel low-resolution tile grid** (3,600
+tiles at 720p, 8,160 at 4K):
 
 ```sh
 openfg-scaler --source pipewire --capture window \
@@ -458,17 +459,68 @@ openfg-scaler --source pipewire --capture window \
   --output 2560x1440 --fullscreen
 ```
 
-Presets: `balanced` = 40% tiles, `quality` = 50%, `low-cost` = 25%;
-`--tile-budget`, `--gate-smoothing`, `--gate-hysteresis`, `--gate-min-score`
-(default: optional gate JSON `min_score`, else 0.8) and `--gate-scene-cut`
-override the defaults; v2 residual models are consumed through this hybrid
-path (plain `--filter neural` rejects them). The optional
-`--frame-gate PATH.json` applies a frame-level abstention model over the
-tile-score statistics; below its threshold (from the JSON, or
-`--frame-gate-threshold F`) the whole frame stays on EASU. Unsupported scale/format, gate or model errors,
-frame-gate abstention, low confidence and no selected tiles fall back to
-EASU/RCAS. See [docs/GATE.md](docs/GATE.md) for the pass details and
-measurements.
+Attention and scheduling on the active path (`--motion-threshold > 0`):
+
+- a 64px motion grid runs full +/-8 px block matching, measures changed-pixel
+  fraction and motion-compensated residual, arms activity for 120 ms, waits
+  for settle frames, and suppresses sustained heavy pans at 4.5 px/frame;
+- per-fine-tile **DCT high-frequency detail salience** (outer radial band
+  `u^2 + v^2 >= 13^2`, `rms_hf * sqrt(hf_fraction)`) ranks candidates,
+  replacing the expensive 31-feature high-res gate; on the 82-frame board
+  oracle it captured 45.95% of positive neural gain at 6% vs 42.01% for
+  `hf1_max`, and on real GravityMark 1440p reference pairs 34.65% vs 30.20%;
+- optional GravityMark-calibrated flicker suppression (`--flicker-weight 0` by
+  default; `0.96` deadzone; weight `8` tested) penalizes only near-complete
+  temporal HF flips;
+- the composite blends only selected fine tiles with an inward feather;
+  pixels outside selected tiles copy EASU bit-for-bit.
+
+The legacy 31-feature logistic gate, OOD/frame abstention, smoothing and
+scene-cut logic remain available for `--motion-threshold 0 --tile-size 128`
+and fixed-vector tests. See [docs/GATE.md](docs/GATE.md) for pass details and
+the full oracle/CV study.
+
+Neural output tuning (CLI, neutral defaults preserve the validated look):
+
+| Flag | Default | Effect |
+|---|---:|---|
+| `--sharpness F` | `4` | EASU baseline RCAS sharpness (`0..20`, `0` = max) |
+| `--detail-gain F` | `1.0` | Scales neural residual before alpha blending (`0..4`) |
+| `--neural-sharpen F` | `0.0` | Masked 5-tap unsharp inside the neural blend (`0..4`) |
+| `--flicker-weight F` | `0` | Temporal HF flicker deadzone penalty (`0` = off) |
+| `--preset balanced\|quality\|low-cost` | `balanced` | Candidate tile fraction 40/50/25% |
+| `--max-neural-area F` | `0.06` | Hard cap on neural-refined area fraction |
+| `--tile-budget F` | preset | Explicit candidate fraction override |
+
+On GravityMark 2560x1440 reference pairs, `--detail-gain 1.25` improved LPIPS
+by about 0.0005 at a small PSNR cost (`-0.02 dB`), and `--neural-sharpen 0.5`
+improved LPIPS by about 0.0008 with slightly better SSIM at roughly
++0.02-0.03 ms GPU p50; defaults remain off. `--debug-tiles` (green selected,
+yellow active/moving, dark inactive) and `--debug-csv`,
+`--debug-motion-csv`, `--debug-fine-csv` provide diagnostics.
+
+Measured on live Spyro 1280x720 -> 2560x1440 (RX 7900 XT, 46,976 frames over
+310 s, clean pass): **151.5 fps** (EASU baseline ~143.8 fps), prepare p50
+1.95 ms, GPU upscale p50 0.84 ms, 84.3% neural frames, 129.9/3,600 selected
+tiles avg, heavy-pan fallback 5.7%. A 98 s debug pass (143.5 fps) confirmed
+attention placement, and the clean pass was visually reviewed with no seams,
+ghosting, shimmer or HUD issues reported. Residual history was prototyped and
+rejected on real GravityMark pairs (it worsened PSNR/SSIM/LPIPS) and removed.
+
+The neural model is strictly 2x (720p -> 1440p, 1080p -> 4K); 1080p -> 1440p
+remains EASU/RCAS. EASU supports generic integer scaling; a two-stage
+hybrid -> EASU/RCAS path for x3/x4 is the planned next benchmark before any
+runtime support, while dedicated 3x/4x neural models would require new
+training. See [docs/SCALER.md](docs/SCALER.md) and the neural section of
+[docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
+
+### Legacy EASU + selective neural hybrid (31-feature gate)
+
+The earlier gate path uses 128x128 low-res tiles, the cached 31-feature
+`GateFeaturePass` over low and EASU images, a portable logistic gate JSON plus
+optional OOD/frame-abstention models, and causal smoothing/hysteresis/scene-cut
+selection. It remains available through `--motion-threshold 0 --tile-size 128`
+for compatibility and validation; see [docs/GATE.md](docs/GATE.md).
 
 ## How it works
 
@@ -708,10 +760,11 @@ Companion scaler:
 - [x] Vulkan 31-feature tile-gate pass, cached and optimized to 0.67-0.72 ms GPU
   at 720p/60 tiles; validated against the fixed vector and the 60-tile C++
   reference.
-- [x] Runtime hybrid: portable gate JSON loader/dot product, causal budget
-  selector (smoothing/hysteresis/scene-cut reset), selective neural tiles,
-  16-pixel feather composite and EASU fallbacks; `--filter hybrid` with
-  balanced/quality/low-cost presets.
+- [x] Runtime hybrid: legacy 31-feature gate path plus current fine-grid
+  v6 residual hybrid (16px tiles, DCT detail attention, motion/heavy-pan
+  scheduling, optional flicker deadzone, `--detail-gain`/`--neural-sharpen`
+  tuning and EASU bit-exact fallbacks); validated on live Spyro and
+  GravityMark sequences.
 - [ ] Faster direct-convolution kernels (FP16/register tiling) toward the
   2.29 ms PyTorch proxy, and a model plugin API.
 - [ ] Real-capture v1 model and broader game evaluation.

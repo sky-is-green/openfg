@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Feathered alpha mask: Gaussian blur of the inward core mask (sigma 4 at low
-// resolution), zeroed outside selected tiles so the neural image is never
-// sampled where it was not computed.
+// Feathered alpha mask for the fine neural grid: Gaussian blur of the inward
+// core mask dispatched over active 8x8 blocks.
 
 #version 450
 
@@ -15,22 +14,27 @@ layout(set = 0, binding = 0) readonly buffer Core {
 layout(set = 0, binding = 1) writeonly buffer Alpha {
     float values[];
 } alpha;
+layout(set = 0, binding = 2) readonly buffer MaskBits {
+    uint words[];
+} maskBits;
+layout(set = 0, binding = 3) readonly buffer ActiveBlocks {
+    uint values[];
+} activeBlocks;
 
 layout(push_constant) uniform Push {
     uint width;
     uint height;
-    uint tileSize;
-    uint tilesX;
-    uint mask[16];
+    uint blocksX;
+    uint activeOffset;
 } pc;
 
-const int kRadius = 16;
-const uint kMaskTile = 40u;
-const float kFeather = 4.0;
+const int kRadius = 2;
+const uint kMaskTile = 12u;
+const float kFeather = 1.0;
 
 shared float tile[kMaskTile * kMaskTile];
 shared float horizontal[kMaskTile * 8u];
-shared float weights[33];
+shared float weights[2 * kRadius + 1];
 shared float weightSum;
 
 bool selectedAt(ivec2 pixel)
@@ -38,33 +42,33 @@ bool selectedAt(ivec2 pixel)
     if (pixel.x < 0 || pixel.y < 0 ||
         pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
         return false;
-    const uint tileX = uint(pixel.x) / pc.tileSize;
-    const uint tileY = uint(pixel.y) / pc.tileSize;
-    if (tileX >= pc.tilesX)
-        return false;
-    const uint index = tileY * pc.tilesX + tileX;
-    if (index >= 512u)
-        return false;
-    return (pc.mask[index / 32u] & (1u << (index % 32u))) != 0u;
+    const uint bx = uint(pixel.x) / 8u;
+    const uint by = uint(pixel.y) / 8u;
+    const uint block = by * pc.blocksX + bx;
+    return (maskBits.words[block >> 5u] &
+        (1u << (block & 31u))) != 0u;
 }
 
 void main()
 {
     const uint local = gl_LocalInvocationIndex;
-    if (local < 33u) {
+    if (local < uint(2 * kRadius + 1)) {
         const float k = float(int(local) - kRadius);
         weights[local] = exp(-(k * k) / (2.0 * kFeather * kFeather));
     }
     barrier();
     if (local == 0u) {
         float sum = 0.0;
-        for (uint i = 0u; i < 33u; ++i)
+        for (uint i = 0u; i < uint(2 * kRadius + 1); ++i)
             sum += weights[i];
         weightSum = sum;
     }
     barrier();
 
-    const ivec2 block = ivec2(gl_WorkGroupID.xy) * 8;
+    const uint blockIndex = activeBlocks.values[
+        pc.activeOffset + gl_WorkGroupID.x];
+    const ivec2 block = ivec2(
+        int(blockIndex % pc.blocksX), int(blockIndex / pc.blocksX)) * 8;
     for (uint i = local; i < kMaskTile * kMaskTile; i += 64u) {
         const int ty = int(i / kMaskTile);
         const int tx = int(i % kMaskTile);
@@ -85,7 +89,7 @@ void main()
     }
     barrier();
 
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 pixel = block + ivec2(gl_LocalInvocationID.xy);
     if (pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
         return;
     if (!selectedAt(pixel)) {

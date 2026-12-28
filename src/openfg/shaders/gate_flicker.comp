@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT
+// Motion-compensated temporal high-frequency derivative per fine tile.
+// Thin flickering details (ARM NSS calls this the luma derivative cue) show
+// large signed HF changes even after block-flow compensation. The output is
+// normalised by the local HF magnitude (relative instability, 0..~2) so the
+// cue is independent of contrast and detector score scaling. The previous
+// signed HF map is double-buffered so workgroups can read previous HF while
+// copying the current map for the next frame.
+
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) readonly buffer LowHf { float values[]; } lowHf;
+layout(set = 0, binding = 1) readonly buffer PrevHf { float values[]; } prevHf;
+layout(set = 0, binding = 2) writeonly buffer NextHf { float values[]; } nextHf;
+layout(set = 0, binding = 3) readonly buffer Motion { float values[]; } motion;
+layout(set = 0, binding = 4) writeonly buffer Flicker { float values[]; } flickerOut;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint tile;
+    uint motionTilesX;
+    uint prime;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} pc;
+
+shared float partialMax[256];
+shared float partialSum[256];
+
+void main()
+{
+    const uint tileIndex = gl_WorkGroupID.x;
+    const uint tilesX = (pc.width + pc.tile - 1u) / pc.tile;
+    const uint tileX = tileIndex % tilesX;
+    const uint tileY = tileIndex / tilesX;
+    const uint x0 = tileX * pc.tile;
+    const uint y0 = tileY * pc.tile;
+    const uint x1 = min(x0 + pc.tile, pc.width);
+    const uint y1 = min(y0 + pc.tile, pc.height);
+    const uint local = gl_LocalInvocationIndex;
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+
+    int dx = 0;
+    int dy = 0;
+    if (pc.prime == 0u) {
+        const uint motionTilesY = (pc.height + 63u) / 64u;
+        const uint mx = min(pc.motionTilesX - 1u,
+            (tileX * pc.tile + pc.tile / 2u) / 64u);
+        const uint my = min(motionTilesY - 1u,
+            (tileY * pc.tile + pc.tile / 2u) / 64u);
+        const uint m = my * pc.motionTilesX + mx;
+        dx = int(round(motion.values[m * 6u + 2u]));
+        dy = int(round(motion.values[m * 6u + 3u]));
+    }
+
+    float peak = 0.0;
+    float sum = 0.0;
+    for (uint y = y0 + ly; y < y1; y += 16u) {
+        for (uint x = x0 + lx; x < x1; x += 16u) {
+            const uint index = y * pc.width + x;
+            const float current = lowHf.values[index];
+            nextHf.values[index] = current;
+            if (pc.prime == 0u) {
+                const int sx = clamp(int(x) + dx, 0, int(pc.width) - 1);
+                const int sy = clamp(int(y) + dy, 0, int(pc.height) - 1);
+                const float previous = prevHf.values[
+                    uint(sy) * pc.width + uint(sx)];
+                const float relative = abs(current - previous) /
+                    (abs(current) + abs(previous) + 0.03);
+                peak = max(peak, relative);
+                sum += relative;
+            }
+        }
+    }
+    partialMax[local] = peak;
+    partialSum[local] = sum;
+    barrier();
+    if (local == 0u) {
+        float maximum = 0.0;
+        float total = 0.0;
+        for (uint i = 0u; i < 256u; ++i) {
+            maximum = max(maximum, partialMax[i]);
+            total += partialSum[i];
+        }
+        const float count = float((x1 - x0) * (y1 - y0));
+        flickerOut.values[tileIndex * 2u + 0u] = maximum;
+        flickerOut.values[tileIndex * 2u + 1u] =
+            count > 0.0 ? total / count : 0.0;
+    }
+}

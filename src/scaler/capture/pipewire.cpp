@@ -939,7 +939,6 @@ struct PipeWireSource::Impl {
         initialized = {};
         busy = {};
 
-        const bool bgr = format == vk::Format::eB8G8R8A8Unorm;
         for (auto& image : ring) {
             image.image = vkutil::createImage(
                 runtime.dld, *runtime.device, captureExtent, format, 1,
@@ -957,26 +956,10 @@ struct PipeWireSource::Impl {
                 requirements.size, requirements.memoryTypeBits);
             runtime.device->bindImageMemory(
                 *image.image, *image.memory, 0, runtime.dld);
-            const vk::ImageViewCreateInfo viewInfo{
-                .image = *image.image,
-                .viewType = vk::ImageViewType::e2D,
-                .format = format,
-                .components = {
-                    .r = bgr ? vk::ComponentSwizzle::eB
-                             : vk::ComponentSwizzle::eIdentity,
-                    .g = vk::ComponentSwizzle::eIdentity,
-                    .b = bgr ? vk::ComponentSwizzle::eR
-                             : vk::ComponentSwizzle::eIdentity,
-                    .a = vk::ComponentSwizzle::eIdentity
-                },
-                .subresourceRange = {
-                    .aspectMask = vk::ImageAspectFlagBits::eColor,
-                    .levelCount = 1,
-                    .layerCount = 1
-                }
-            };
-            image.view = runtime.device->createImageViewUnique(
-                viewInfo, nullptr, runtime.dld);
+            // A B8G8R8A8 image already samples as logical RGB in shaders;
+            // swizzling R/B here would feed BGR into every upscaler/pass.
+            image.view = vkutil::createImageView(
+                runtime.dld, *runtime.device, *image.image, format, 1);
         }
 
         commandPool = vkutil::createCommandPool(

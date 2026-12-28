@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -23,6 +24,7 @@ struct Buffer {
     vk::UniqueBuffer buffer;
     vk::UniqueDeviceMemory memory;
     vk::DeviceSize size{};
+    void* mapped{};
 };
 
 struct Image {
@@ -48,6 +50,37 @@ struct DimsPush {
     uint32_t swap;
     uint32_t pad;
 };
+
+struct MotionPush {
+    uint32_t width;
+    uint32_t height;
+    uint32_t tile;
+    uint32_t tilesX;
+    uint32_t prime;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
+};
+
+struct FinePush {
+    uint32_t width;
+    uint32_t height;
+    uint32_t tile;
+    uint32_t pad;
+};
+
+struct FlickerPush {
+    uint32_t width;
+    uint32_t height;
+    uint32_t tile;
+    uint32_t motionTilesX;
+    uint32_t prime;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
+};
+
+constexpr uint32_t kMotionTile = 64;
 
 struct BlurPush {
     uint32_t width;
@@ -133,20 +166,46 @@ Buffer createBuffer(
     const auto requirements =
         runtime.device->getBufferMemoryRequirements(
             *result.buffer, runtime.dld);
-    result.memory = vkutil::allocateMemory(
-        runtime.dld, *runtime.device, runtime.physical,
-        requirements.size, requirements.memoryTypeBits, hostVisible);
+    if (hostVisible) {
+        const auto properties =
+            runtime.physical.getMemoryProperties(runtime.dld);
+        std::optional<uint32_t> chosen;
+        for (uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
+            if (!(requirements.memoryTypeBits & (1U << i)))
+                continue;
+            const auto flags = properties.memoryTypes[i].propertyFlags;
+            if (flags & vk::MemoryPropertyFlagBits::eHostVisible &&
+                flags & vk::MemoryPropertyFlagBits::eHostCoherent &&
+                flags & vk::MemoryPropertyFlagBits::eHostCached) {
+                chosen = i;
+                break;
+            }
+        }
+        if (chosen) {
+            result.memory = runtime.device->allocateMemoryUnique({
+                .allocationSize = requirements.size,
+                .memoryTypeIndex = *chosen
+            }, nullptr, runtime.dld);
+        } else {
+            result.memory = vkutil::allocateMemory(
+                runtime.dld, *runtime.device, runtime.physical,
+                requirements.size, requirements.memoryTypeBits, true);
+        }
+    } else {
+        result.memory = vkutil::allocateMemory(
+            runtime.dld, *runtime.device, runtime.physical,
+            requirements.size, requirements.memoryTypeBits, false);
+    }
     runtime.device->bindBufferMemory(
         *result.buffer, *result.memory, 0, runtime.dld);
     result.size = size;
-    if (data) {
-        void* mapped{};
+    if (hostVisible) {
         if (runtime.device->mapMemory(
-                *result.memory, 0, size, {}, &mapped,
+                *result.memory, 0, size, {}, &result.mapped,
                 runtime.dld) != vk::Result::eSuccess)
             throw std::runtime_error("cannot map gate buffer");
-        std::memcpy(mapped, data, static_cast<size_t>(size));
-        runtime.device->unmapMemory(*result.memory, runtime.dld);
+        if (data)
+            std::memcpy(result.mapped, data, static_cast<size_t>(size));
     }
     return result;
 }
@@ -332,6 +391,13 @@ struct GateFeaturePass::Impl {
     uint32_t tile{};
     uint32_t tilesX{};
     uint32_t tilesY{};
+    uint32_t fineTileSize{16};
+    uint32_t fineTilesX{};
+    uint32_t fineTilesY{};
+    uint32_t fineTileCountValue{};
+    uint32_t motionTilesX{};
+    uint32_t motionTilesY{};
+    uint32_t motionTileCountValue{};
     std::vector<GateTile> tiles;
 
     vk::UniqueSampler sampler;
@@ -343,9 +409,24 @@ struct GateFeaturePass::Impl {
     Pass diffGrad;
     Pass reduceStats;
     Pass reducePct;
+    Pass motion;
+    Pass fine;
+    Pass dct;
+    Pass flicker;
 
     Buffer lowLuma;
+    Buffer prevLuma[2];
+    uint32_t lumaReadIndex{0};
+    uint32_t lumaWriteIndex{1};
+    Buffer motionBuffer;
+    Buffer fineBuffer;
+    Buffer flickerBuffer;
+    Buffer prevHf[2];
+    uint32_t hfReadIndex{0};
+    uint32_t hfWriteIndex{1};
+    bool hfPrimed{};
     Buffer lowHf;
+    Buffer lowSignedHf;
     Buffer lowLocalVariance;
     Buffer lowGx;
     Buffer lowGy;
@@ -365,11 +446,14 @@ struct GateFeaturePass::Impl {
     Image easuImage;
     bool uploaded{};
     bool resourcesReady{};
+    bool motionPrimed{};
+    bool inputSwap{};
 
-    Impl(Runtime& runtime_, uint32_t width, uint32_t height, uint32_t tile_)
+    Impl(Runtime& runtime_, uint32_t width, uint32_t height, uint32_t tile_,
+         uint32_t fineTile_)
         : runtime{runtime_}
     {
-        setGeometry(width, height, tile_);
+        setGeometry(width, height, tile_, fineTile_);
         sampler = vkutil::createSampler(
             runtime.dld, *runtime.device,
             vk::SamplerAddressMode::eClampToEdge,
@@ -399,16 +483,24 @@ struct GateFeaturePass::Impl {
             runtime.device->waitIdle(runtime.dld);
     }
 
-    void setGeometry(uint32_t width, uint32_t height, uint32_t tile_)
+    void setGeometry(uint32_t width, uint32_t height, uint32_t tile_,
+                     uint32_t fineTile_)
     {
-        if (width == 0 || height == 0 || tile_ == 0)
+        if (width == 0 || height == 0 || tile_ == 0 || fineTile_ == 0)
             throw std::runtime_error(
                 "gate feature pass needs non-zero extents and tile");
         lowWidth = width;
         lowHeight = height;
         tile = tile_;
+        fineTileSize = fineTile_;
         tilesX = (lowWidth + tile - 1) / tile;
         tilesY = (lowHeight + tile - 1) / tile;
+        fineTilesX = (lowWidth + fineTileSize - 1) / fineTileSize;
+        fineTilesY = (lowHeight + fineTileSize - 1) / fineTileSize;
+        fineTileCountValue = fineTilesX * fineTilesY;
+        motionTilesX = (lowWidth + kMotionTile - 1) / kMotionTile;
+        motionTilesY = (lowHeight + kMotionTile - 1) / kMotionTile;
+        motionTileCountValue = motionTilesX * motionTilesY;
         tiles.clear();
         tiles.reserve(static_cast<size_t>(tilesX) * tilesY);
         for (uint32_t ty = 0; ty < tilesY; ++ty) {
@@ -429,7 +521,7 @@ struct GateFeaturePass::Impl {
             { sampledBinding(0), storageBinding(1), storageBinding(2),
                 storageBinding(3), storageBinding(4), storageBinding(5),
                 storageBinding(6), storageBinding(7), storageBinding(8),
-                storageBinding(9) },
+                storageBinding(9), storageBinding(10) },
             sizeof(BlurPush));
         fuseHigh = makePass(runtime, *pool, "gate_fuse_high",
             { sampledBinding(0), storageBinding(1), storageBinding(2),
@@ -453,13 +545,41 @@ struct GateFeaturePass::Impl {
                 storageBinding(3), storageBinding(4), storageBinding(5),
                 storageBinding(6) },
             sizeof(TilePush));
+        motion = makePass(runtime, *pool, "gate_motion",
+            { storageBinding(0), storageBinding(1), storageBinding(2),
+                storageBinding(3) },
+            sizeof(MotionPush));
+        fine = makePass(runtime, *pool, "gate_fine",
+            { storageBinding(0), storageBinding(1), storageBinding(2),
+                storageBinding(3), storageBinding(4) },
+            sizeof(FinePush));
+        dct = makePass(runtime, *pool, "gate_dct",
+            { storageBinding(0), storageBinding(1) }, sizeof(FinePush));
+        flicker = makePass(runtime, *pool, "gate_flicker",
+            { storageBinding(0), storageBinding(1), storageBinding(2),
+                storageBinding(3), storageBinding(4) },
+            sizeof(FlickerPush));
     }
 
     void destroyBuffers()
     {
         resourcesReady = false;
+        motionPrimed = false;
         lowLuma = {};
+        prevLuma[0] = {};
+        prevLuma[1] = {};
+        lumaReadIndex = 0;
+        lumaWriteIndex = 1;
+        motionBuffer = {};
+        fineBuffer = {};
+        flickerBuffer = {};
+        prevHf[0] = {};
+        prevHf[1] = {};
+        hfReadIndex = 0;
+        hfWriteIndex = 1;
+        hfPrimed = false;
         lowHf = {};
+        lowSignedHf = {};
         lowLocalVariance = {};
         lowGx = {};
         lowGy = {};
@@ -500,7 +620,27 @@ struct GateFeaturePass::Impl {
         (void)storage;
 
         lowLuma = createBuffer(runtime, lowBytes, deviceStorage, false);
+        prevLuma[0] = createBuffer(runtime, lowBytes, deviceStorage, false);
+        prevLuma[1] = createBuffer(runtime, lowBytes, deviceStorage, false);
+        motionBuffer = createBuffer(
+            runtime,
+            static_cast<vk::DeviceSize>(
+                static_cast<size_t>(motionTileCountValue) * 6 * sizeof(float)),
+            vk::BufferUsageFlagBits::eStorageBuffer, true);
+        fineBuffer = createBuffer(
+            runtime,
+            static_cast<vk::DeviceSize>(
+                static_cast<size_t>(fineTileCountValue) * sizeof(float)),
+            vk::BufferUsageFlagBits::eStorageBuffer, true);
+        flickerBuffer = createBuffer(
+            runtime,
+            static_cast<vk::DeviceSize>(
+                static_cast<size_t>(fineTileCountValue) * 2 * sizeof(float)),
+            vk::BufferUsageFlagBits::eStorageBuffer, true);
+        prevHf[0] = createBuffer(runtime, lowBytes, deviceStorage, false);
+        prevHf[1] = createBuffer(runtime, lowBytes, deviceStorage, false);
         lowHf = createBuffer(runtime, lowBytes, deviceStorage, false);
+        lowSignedHf = createBuffer(runtime, lowBytes, deviceStorage, false);
         lowLocalVariance = createBuffer(runtime, lowBytes, deviceStorage, false);
         lowGx = createBuffer(runtime, lowBytes, deviceStorage, false);
         lowGy = createBuffer(runtime, lowBytes, deviceStorage, false);
@@ -525,7 +665,8 @@ struct GateFeaturePass::Impl {
             { { 1, h(lowLuma) }, { 2, h(lowHf) },
               { 3, h(lowLocalVariance) }, { 4, h(lowGx) },
               { 5, h(lowGy) }, { 6, h(lowGrad) }, { 7, h(lowLap) },
-              { 8, h(lowColor) }, { 9, h(lowSat) } });
+              { 8, h(lowColor) }, { 9, h(lowSat) },
+              { 10, h(lowSignedHf) } });
         writeBuffers(runtime, fuseHigh.set,
             { { 1, h(easuLuma) }, { 2, h(easuHf) }, { 3, h(easuGrad) },
               { 4, h(easuLap) } });
@@ -544,6 +685,19 @@ struct GateFeaturePass::Impl {
             { { 0, h(lowLuma) }, { 1, h(lowGrad) }, { 2, h(lowHf) },
               { 3, h(easuGrad) }, { 4, h(easuHf) }, { 5, h(diff) },
               { 6, h(featureBuffer) } });
+        writeBuffers(runtime, motion.set,
+            { { 0, h(lowLuma) }, { 1, h(prevLuma[0]) },
+              { 2, h(motionBuffer) }, { 3, h(prevLuma[1]) } });
+        writeBuffers(runtime, fine.set,
+            { { 0, h(lowGrad) }, { 1, h(lowHf) },
+              { 2, h(lowLocalVariance) }, { 3, h(lowSat) },
+              { 4, h(fineBuffer) } });
+        writeBuffers(runtime, dct.set,
+            { { 0, h(lowLuma) }, { 1, h(fineBuffer) } });
+        writeBuffers(runtime, flicker.set,
+            { { 0, h(lowSignedHf) }, { 1, h(prevHf[0]) },
+              { 2, h(prevHf[1]) }, { 3, h(motionBuffer) },
+              { 4, h(flickerBuffer) } });
         resourcesReady = true;
     }
 
@@ -573,29 +727,34 @@ struct GateFeaturePass::Impl {
         bufferBarrier(command, runtime);
     }
 
-    bool record(
+    bool recordImpl(
         vk::CommandBuffer command,
-        const GateFeatureInputs& inputs,
+        const GateFeatureInputs* inputs,
+        bool runMotion,
+        bool runFeatures,
+        bool runFlicker,
         std::string& error
     ) {
         if (!resourcesReady) {
             error = "gate feature pass is not ready";
             return false;
         }
-        vk::ImageView low = inputs.low;
-        vk::ImageView easu = inputs.easu;
-        bool swap = inputs.swapRedBlue;
-        if (!low && !easu && uploaded) {
-            low = *lowImage.view;
-            easu = *easuImage.view;
-            swap = false;
+        if (inputs) {
+            vk::ImageView low = inputs->low;
+            vk::ImageView easu = inputs->easu;
+            bool swap = inputs->swapRedBlue;
+            if (!low && !easu && uploaded) {
+                low = *lowImage.view;
+                easu = *easuImage.view;
+                swap = false;
+            }
+            if (!low || !easu) {
+                error = "gate feature pass needs low and EASU image views";
+                return false;
+            }
+            updateInputs(low, easu);
+            inputSwap = swap;
         }
-        if (!low || !easu) {
-            error = "gate feature pass needs low and EASU image views";
-            return false;
-        }
-        updateInputs(low, easu);
-
         const uint32_t lowX = (lowWidth + 7) / 8;
         const uint32_t lowY = (lowHeight + 7) / 8;
         const uint32_t highWidth = lowWidth * 2;
@@ -607,12 +766,14 @@ struct GateFeaturePass::Impl {
         const Gaussian lowGaussian = gaussianWeights(1.0F);
         const Gaussian highGaussian = gaussianWeights(1.5F);
         BlurPush lowBlur{
-            lowWidth, lowHeight, lowGaussian.radius, swap ? 1U : 0U, {}
+            lowWidth, lowHeight, lowGaussian.radius,
+            inputSwap ? 1U : 0U, {}
         };
         std::memcpy(lowBlur.weights, lowGaussian.weights,
             sizeof(lowBlur.weights));
         BlurPush highBlur{
-            highWidth, highHeight, highGaussian.radius, swap ? 1U : 0U, {}
+            highWidth, highHeight, highGaussian.radius,
+            inputSwap ? 1U : 0U, {}
         };
         std::memcpy(highBlur.weights, highGaussian.weights,
             sizeof(highBlur.weights));
@@ -620,21 +781,86 @@ struct GateFeaturePass::Impl {
         const BicubicPush bicubicPush{
             lowWidth, lowHeight, highWidth, highHeight
         };
+        const MotionPush motionPush{
+            lowWidth, lowHeight, kMotionTile, motionTilesX,
+            motionPrimed ? 0U : 1U, 0U, 0U, 0U
+        };
+        const FinePush finePush{lowWidth, lowHeight, fineTileSize, 0U};
+        const FlickerPush flickerPush{
+            lowWidth, lowHeight, fineTileSize, motionTilesX,
+            hfPrimed ? 0U : 1U, 0U, 0U, 0U
+        };
 
-        dispatch(command, fuseLow, lowX, lowY, &lowBlur,
-            sizeof(lowBlur));
-        dispatch(command, fuseHigh, highX, highY, &highBlur,
-            sizeof(highBlur));
-        dispatch(command, bicubic, highX, highY, &bicubicPush,
-            sizeof(bicubicPush));
-        dispatch(command, diffGrad, highX, highY, &highZeroDims,
-            sizeof(highZeroDims));
-        dispatch(command, reduceStats, static_cast<uint32_t>(tiles.size()),
-            1, &tilePush, sizeof(tilePush));
-        dispatch(command, reducePct, static_cast<uint32_t>(tiles.size()),
-            1, &tilePush, sizeof(tilePush));
+        if (runMotion) {
+            dispatch(command, fuseLow, lowX, lowY, &lowBlur,
+                sizeof(lowBlur));
+            const auto h = [](const Buffer& buffer) { return *buffer.buffer; };
+            writeBuffers(runtime, motion.set,
+                { { 1, h(prevLuma[lumaReadIndex]) },
+                  { 3, h(prevLuma[lumaWriteIndex]) } });
+            dispatch(command, motion, motionTileCountValue,
+                1, &motionPush, sizeof(motionPush));
+            lumaReadIndex = lumaWriteIndex;
+            lumaWriteIndex ^= 1U;
+            if (runFlicker) {
+                writeBuffers(runtime, flicker.set,
+                    { { 1, h(prevHf[hfReadIndex]) },
+                      { 2, h(prevHf[hfWriteIndex]) } });
+                dispatch(command, flicker, fineTileCountValue, 1,
+                    &flickerPush, sizeof(flickerPush));
+                hfReadIndex = hfWriteIndex;
+                hfWriteIndex ^= 1U;
+                hfPrimed = true;
+            }
+            if (fineTileSize == 16u) {
+                dispatch(command, dct, fineTileCountValue, 1, &finePush,
+                    sizeof(finePush));
+            } else {
+                dispatch(command, fine, fineTileCountValue, 1, &finePush,
+                    sizeof(finePush));
+            }
+            motionPrimed = true;
+        }
+        if (runFeatures) {
+            dispatch(command, fuseHigh, highX, highY, &highBlur,
+                sizeof(highBlur));
+            dispatch(command, bicubic, highX, highY, &bicubicPush,
+                sizeof(bicubicPush));
+            dispatch(command, diffGrad, highX, highY, &highZeroDims,
+                sizeof(highZeroDims));
+            dispatch(command, reduceStats, static_cast<uint32_t>(tiles.size()),
+                1, &tilePush, sizeof(tilePush));
+            dispatch(command, reducePct, static_cast<uint32_t>(tiles.size()),
+                1, &tilePush, sizeof(tilePush));
+        }
         hostBarrier(command, runtime);
         return true;
+    }
+
+    bool record(
+        vk::CommandBuffer command,
+        const GateFeatureInputs& inputs,
+        std::string& error
+    ) {
+        const GateFeatureInputs* inputPtr = &inputs;
+        return recordImpl(command, inputPtr, true, true, true, error);
+    }
+
+    bool recordMotionStage(
+        vk::CommandBuffer command,
+        const GateFeatureInputs& inputs,
+        std::string& error,
+        bool computeFlicker
+    ) {
+        return recordImpl(command, &inputs, true, false, computeFlicker,
+            error);
+    }
+
+    bool recordFeatureStage(
+        vk::CommandBuffer command,
+        std::string& error
+    ) {
+        return recordImpl(command, nullptr, false, true, false, error);
     }
 
     bool uploadInputs(
@@ -713,6 +939,7 @@ struct GateFeaturePass::Impl {
                 vk::Result::eSuccess)
                 throw std::runtime_error("gate input upload fence failed");
             uploaded = true;
+            motionPrimed = false;
             return true;
         } catch (const std::exception& exception) {
             error = exception.what();
@@ -727,16 +954,60 @@ struct GateFeaturePass::Impl {
             return false;
         }
         features.resize(tiles.size() * kFeatureCount);
-        void* mapped{};
-        if (runtime.device->mapMemory(
-                *featureBuffer.memory, 0, featureBuffer.size, {},
-                &mapped, runtime.dld) != vk::Result::eSuccess) {
-            error = "cannot map gate features";
+        if (!featureBuffer.mapped) {
+            error = "gate feature buffer is not mapped";
             return false;
         }
-        std::memcpy(features.data(), mapped,
+        std::memcpy(features.data(), featureBuffer.mapped,
             features.size() * sizeof(float));
-        runtime.device->unmapMemory(*featureBuffer.memory, runtime.dld);
+        return true;
+    }
+
+    bool readMotion(std::vector<float>& motionStats, std::string& error)
+    {
+        if (!resourcesReady) {
+            error = "gate feature pass is not ready";
+            return false;
+        }
+        motionStats.resize(static_cast<size_t>(motionTileCountValue) * 6);
+        if (!motionBuffer.mapped) {
+            error = "gate motion buffer is not mapped";
+            return false;
+        }
+        std::memcpy(motionStats.data(), motionBuffer.mapped,
+            motionStats.size() * sizeof(float));
+        return true;
+    }
+
+    bool readFine(std::vector<float>& salience, std::string& error)
+    {
+        if (!resourcesReady) {
+            error = "gate feature pass is not ready";
+            return false;
+        }
+        salience.resize(fineTileCountValue);
+        if (!fineBuffer.mapped) {
+            error = "gate fine buffer is not mapped";
+            return false;
+        }
+        std::memcpy(salience.data(), fineBuffer.mapped,
+            salience.size() * sizeof(float));
+        return true;
+    }
+
+    bool readFlicker(std::vector<float>& flicker, std::string& error)
+    {
+        if (!resourcesReady) {
+            error = "gate feature pass is not ready";
+            return false;
+        }
+        flicker.resize(static_cast<size_t>(fineTileCountValue) * 2);
+        if (!flickerBuffer.mapped) {
+            error = "gate flicker buffer is not mapped";
+            return false;
+        }
+        std::memcpy(flicker.data(), flickerBuffer.mapped,
+            flicker.size() * sizeof(float));
         return true;
     }
 };
@@ -745,9 +1016,11 @@ GateFeaturePass::GateFeaturePass(
     Runtime& runtime,
     uint32_t lowWidth,
     uint32_t lowHeight,
-    uint32_t tile
+    uint32_t tile,
+    uint32_t fineTile
 )
-    : impl_{std::make_unique<Impl>(runtime, lowWidth, lowHeight, tile)}
+    : impl_{std::make_unique<Impl>(
+          runtime, lowWidth, lowHeight, tile, fineTile)}
 {
 }
 
@@ -761,6 +1034,21 @@ const std::vector<GateTile>& GateFeaturePass::tiles() const
 uint32_t GateFeaturePass::tileCount() const
 {
     return static_cast<uint32_t>(impl_->tiles.size());
+}
+
+uint32_t GateFeaturePass::motionTileSize() const
+{
+    return kMotionTile;
+}
+
+uint32_t GateFeaturePass::motionTileCount() const
+{
+    return impl_->motionTileCountValue;
+}
+
+uint32_t GateFeaturePass::fineTileCount() const
+{
+    return impl_->fineTileCountValue;
 }
 
 uint32_t GateFeaturePass::lowWidth() const
@@ -778,20 +1066,26 @@ uint32_t GateFeaturePass::tile() const
     return impl_->tile;
 }
 
+uint32_t GateFeaturePass::fineTileSize() const
+{
+    return impl_->fineTileSize;
+}
+
 void GateFeaturePass::resize(
     uint32_t lowWidth,
     uint32_t lowHeight,
-    uint32_t tile
+    uint32_t tile,
+    uint32_t fineTile
 )
 {
     auto& impl = *impl_;
     if (lowWidth == impl.lowWidth && lowHeight == impl.lowHeight &&
-        tile == impl.tile)
+        tile == impl.tile && fineTile == impl.fineTileSize)
         return;
     impl.runtime.device->waitIdle(impl.runtime.dld);
     impl.destroyUploadedImages();
     impl.destroyBuffers();
-    impl.setGeometry(lowWidth, lowHeight, tile);
+    impl.setGeometry(lowWidth, lowHeight, tile, fineTile);
     impl.createResources();
 }
 
@@ -813,12 +1107,54 @@ bool GateFeaturePass::record(
     return impl_->record(command, inputs, error);
 }
 
+bool GateFeaturePass::recordMotionStage(
+    vk::CommandBuffer command,
+    const GateFeatureInputs& inputs,
+    std::string& error,
+    bool computeFlicker
+)
+{
+    return impl_->recordMotionStage(command, inputs, error, computeFlicker);
+}
+
+bool GateFeaturePass::recordFeatureStage(
+    vk::CommandBuffer command,
+    std::string& error
+)
+{
+    return impl_->recordFeatureStage(command, error);
+}
+
 bool GateFeaturePass::read(
     std::vector<float>& features,
     std::string& error
 )
 {
     return impl_->read(features, error);
+}
+
+bool GateFeaturePass::readMotion(
+    std::vector<float>& motion,
+    std::string& error
+)
+{
+    return impl_->readMotion(motion, error);
+}
+
+bool GateFeaturePass::readFine(
+    std::vector<float>& salience,
+    std::string& error
+)
+{
+    return impl_->readFine(salience, error);
+}
+
+bool GateFeaturePass::readFlicker(
+    std::vector<float>& flicker,
+    std::string& error
+)
+{
+    return impl_->readFlicker(flicker, error);
 }
 
 bool extractGateFeatures(

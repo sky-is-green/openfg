@@ -28,6 +28,7 @@ public:
         vk::Extent2D inputExtent
     ) override;
     vk::ImageView view() const override { return *outputView_; }
+    vk::Image image() const { return *outputImage_; }
     vk::Extent2D outputExtent() const override { return outputExtent_; }
 
 private:

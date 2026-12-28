@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+// Per-fine-tile detail salience. The offline geometry/oracle study found
+// that per-tile maximum high-frequency energy (hf1_max) is the strongest
+// cheap predictor of neural gain, outperforming mean edge/salience mixes.
+
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) readonly buffer LowGrad { float values[]; } lowGrad;
+layout(set = 0, binding = 1) readonly buffer LowHf { float values[]; } lowHf;
+layout(set = 0, binding = 2) readonly buffer LowLocal { float values[]; } lowLocal;
+layout(set = 0, binding = 3) readonly buffer LowSat { float values[]; } lowSat;
+layout(set = 0, binding = 4) writeonly buffer Fine { float values[]; } fineOut;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint tile;
+    uint pad;
+} pc;
+
+shared float partial[256];
+
+void main()
+{
+    const uint tileIndex = gl_WorkGroupID.x;
+    const uint tilesX = (pc.width + pc.tile - 1u) / pc.tile;
+    const uint tileX = tileIndex % tilesX;
+    const uint tileY = tileIndex / tilesX;
+    const uint x0 = tileX * pc.tile;
+    const uint y0 = tileY * pc.tile;
+    const uint x1 = min(x0 + pc.tile, pc.width);
+    const uint y1 = min(y0 + pc.tile, pc.height);
+    const uint local = gl_LocalInvocationIndex;
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+
+    float peak = 0.0;
+    for (uint y = y0 + ly; y < y1; y += 16u) {
+        for (uint x = x0 + lx; x < x1; x += 16u) {
+            const uint index = y * pc.width + x;
+            peak = max(peak, lowHf.values[index]);
+        }
+    }
+    partial[local] = peak;
+    barrier();
+    if (local == 0u) {
+        float maximum = 0.0;
+        for (uint i = 0u; i < 256u; ++i)
+            maximum = max(maximum, partial[i]);
+        fineOut.values[tileIndex] = maximum;
+    }
+}

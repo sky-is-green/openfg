@@ -101,21 +101,21 @@ def main():
                       "--dump", str(easu_path)])
         run(common + ["--filter", "neural", "--model", str(model),
                       "--dump", str(neural_path)])
-        out = run(common + ["--filter", "hybrid", "--model", str(model),
+        out = run(common + ["--filter", "hybrid", "--motion-threshold", "0", "--tile-size", "128", "--model", str(model),
                             "--gate", str(gate), "--gate-min-score", "1.0",
                             "--tile-budget", "1.0", "--dump",
                             str(none_path)])
         if "0 neural frame(s)" not in out or "1 fallback(s)" not in out:
             print("FAIL: low-confidence fallback did not fall back")
             return 1
-        out = run(common + ["--filter", "hybrid", "--model", str(model),
+        out = run(common + ["--filter", "hybrid", "--motion-threshold", "0", "--tile-size", "128", "--model", str(model),
                             "--gate", str(gate), "--gate-min-score", "0",
                             "--tile-budget", "1.0", "--gate-smoothing", "1",
                             "--dump", str(all_path)])
         if "1 neural frame(s)" not in out or "60 tile(s) selected" not in out:
             print("FAIL: all-tile hybrid did not select 60 tiles")
             return 1
-        out = run(common + ["--filter", "hybrid", "--model", str(model),
+        out = run(common + ["--filter", "hybrid", "--motion-threshold", "0", "--tile-size", "128", "--model", str(model),
                             "--gate", str(gate), "--gate-min-score", "0",
                             "--tile-budget", "0.25", "--gate-smoothing", "1",
                             "--dump", str(quarter_path)])
@@ -123,7 +123,7 @@ def main():
         if not match or match.group(1) != "15":
             print("FAIL: 25% budget did not select 15 tiles")
             return 1
-        out = run(common + ["--filter", "hybrid", "--model", str(model),
+        out = run(common + ["--filter", "hybrid", "--motion-threshold", "0", "--tile-size", "128", "--model", str(model),
                             "--gate", str(gate), "--gate-min-score", "0",
                             "--tile-budget", "1.0", "--gate-smoothing", "1",
                             "--frame-gate", str(frame_gate),
@@ -131,7 +131,7 @@ def main():
         if "0 neural frame(s)" not in out or "1 fallback(s)" not in out:
             print("FAIL: frame gate rejection did not fall back")
             return 1
-        out = run(common + ["--filter", "hybrid", "--model", str(model),
+        out = run(common + ["--filter", "hybrid", "--motion-threshold", "0", "--tile-size", "128", "--model", str(model),
                             "--gate", str(gate), "--gate-min-score", "0",
                             "--tile-budget", "1.0", "--gate-smoothing", "1",
                             "--frame-gate", str(frame_gate),
@@ -140,7 +140,7 @@ def main():
         if "1 neural frame(s)" not in out or "0 fallback(s)" not in out:
             print("FAIL: frame gate acceptance did not run neural")
             return 1
-        out = run(common + ["--filter", "hybrid", "--model", str(model),
+        out = run(common + ["--filter", "hybrid", "--motion-threshold", "0", "--tile-size", "128", "--model", str(model),
                             "--gate", str(ood_gate), "--gate-min-score", "0",
                             "--tile-budget", "1.0", "--gate-smoothing", "1",
                             "--dump", str(ood_reject_path)])

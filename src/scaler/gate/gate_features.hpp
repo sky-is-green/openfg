@@ -56,14 +56,20 @@ public:
         Runtime& runtime,
         uint32_t lowWidth,
         uint32_t lowHeight,
-        uint32_t tile
+        uint32_t tile,
+        uint32_t fineTile = 16
     );
     ~GateFeaturePass();
 
     GateFeaturePass(const GateFeaturePass&) = delete;
     GateFeaturePass& operator=(const GateFeaturePass&) = delete;
 
-    void resize(uint32_t lowWidth, uint32_t lowHeight, uint32_t tile);
+    void resize(
+        uint32_t lowWidth,
+        uint32_t lowHeight,
+        uint32_t tile,
+        uint32_t fineTile = 16
+    );
 
     /// Upload tightly packed RGBA8 low and EASU images for standalone/tests.
     /// Runtime users can instead pass live image views to record().
@@ -80,15 +86,47 @@ public:
         std::string& error
     );
 
+    /// Two-stage recording: stage 1 computes low-res detail maps and temporal
+    /// motion; stage 2 computes high-res gate features and fine salience.
+    bool recordMotionStage(
+        vk::CommandBuffer command,
+        const GateFeatureInputs& inputs,
+        std::string& error,
+        bool computeFlicker = true
+    );
+    bool recordFeatureStage(
+        vk::CommandBuffer command,
+        std::string& error
+    );
+
     /// Read the features written by the most recent record() after the
     /// command buffer has completed. Sized to tileCount() * 31.
     bool read(std::vector<float>& features, std::string& error);
 
+    /// Read per-motion-tile temporal stats from the most recent record().
+    /// Six floats per 64px motion tile: mean absolute luma difference,
+    /// changed-pixel fraction, best shift dx/dy in low-res pixels,
+    /// motion-compensated mean absolute residual, reserved. The first frame
+    /// reports zero motion and primes the previous-luma buffer.
+    bool readMotion(std::vector<float>& motion, std::string& error);
+
+    /// Read per-fine-tile salience values computed from the full-resolution
+    /// low-res detail buffers.
+    bool readFine(std::vector<float>& salience, std::string& error);
+
+    /// Read per-fine-tile temporal HF derivative stats (two floats per fine
+    /// tile: max absolute motion-compensated HF change, mean change).
+    bool readFlicker(std::vector<float>& flicker, std::string& error);
+
     const std::vector<GateTile>& tiles() const;
     uint32_t tileCount() const;
+    uint32_t motionTileSize() const;
+    uint32_t motionTileCount() const;
+    uint32_t fineTileCount() const;
     uint32_t lowWidth() const;
     uint32_t lowHeight() const;
     uint32_t tile() const;
+    uint32_t fineTileSize() const;
 
 private:
     struct Impl;

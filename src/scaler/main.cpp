@@ -2,6 +2,7 @@
 // openfg-scaler: capture, upscale and present the companion scaler pipeline.
 
 #include "scaler/capture/test_pattern.hpp"
+#include "scaler/capture/raw_file.hpp"
 #include "scaler/present/presenter.hpp"
 #include "scaler/scaler.hpp"
 #include "scaler/upscale/easu.hpp"
@@ -38,6 +39,7 @@ namespace {
 
 struct Options {
     std::string source{"test"};
+    std::string sourceFile;
     std::string capture{"monitor"};
     vk::Extent2D input{1280, 720};
     vk::Extent2D output{};
@@ -55,12 +57,26 @@ struct Options {
     float gateHysteresis{0.02F};
     std::optional<float> gateMinScore;
     float gateSceneCut{0.35F};
+    float motionThreshold{0.005F};
+    float heavyPanSpeed{4.5F};
+    uint32_t heavyPanFrames{3};
+    uint32_t settleFrames{3};
+    float activityMs{120.0F};
+    uint32_t tileSize{16};
+    float maxNeuralArea{0.06F};
+    float flickerWeight{0.0F};
+    float detailGain{1.0F};
+    float neuralSharpen{0.0F};
+    std::string debugCsv;
+    std::string debugMotionCsv;
+    std::string debugFineCsv;
     float sharpness{4.0F};
     uint64_t frames{0};
     bool headless{false};
     bool fullscreen{false};
     bool vsync{true};
     bool presentTiming{false};
+    bool debugTiles{false};
     bool useDmaBuf{true};
     bool forgetToken{false};
     bool clickThrough{false};
@@ -79,7 +95,8 @@ void usage(const char* argv0)
     std::cout
         << "usage: " << argv0 << " [options]\n\n"
         << "Sources:\n"
-        << "  --source test|pipewire   capture backend (default: test)\n"
+        << "  --source test|pipewire|file  capture backend (default: test)\n"
+        << "  --source-file PATH       raw RGBA8 sequence file/FIFO for --source file\n"
         << "  --capture monitor|window  PipeWire source type (default: monitor)\n"
         << "  --input WxH              source resolution (default: 1280x720)\n"
         << "  --crop WxH+X+Y           crop the PipeWire capture\n"
@@ -101,6 +118,20 @@ void usage(const char* argv0)
         << "  --gate-hysteresis F      selection probability bonus (default: 0.02)\n"
         << "  --gate-min-score F       skip tiles below this probability (default: gate JSON min_score, else 0.8)\n"
         << "  --gate-scene-cut F       mean score jump that resets smoothing (default: 0.35)\n"
+        << "  --motion-threshold F     minimum changed-pixel fraction to arm activity (default: 0.005; 0 disables)\n"
+        << "  --heavy-pan-speed F      global flow magnitude in low-res px/frame that suppresses neural (default: 4.5)\n"
+        << "  --heavy-pan-frames N     consecutive heavy-pan frames before suppression (default: 3)\n"
+        << "  --settle-frames N        consecutive non-heavy frames before neural arm (default: 3)\n"
+        << "  --activity-ms F          milliseconds an active tile stays armed after motion (default: 120; 0=off)\n"
+        << "  --tile-size N            fine neural tile size in low-res px (default: 16; multiple of 8)\n"
+        << "  --max-neural-area F      hard cap on neural area fraction of frame (default: 0.06)\n"
+        << "  --flicker-weight F       penalise temporal HF flicker in tile ranking (default: 0; off)\n"
+        << "  --detail-gain F          scale neural residual before blending (default: 1; 0..4)\n"
+        << "  --neural-sharpen F       unsharp mask on neural-blended pixels (default: 0; 0..4)\n"
+        << "  --debug-tiles            green=selected, yellow=active/moving, dark=static (diagnostic)\n"
+        << "  --debug-csv PATH         write per-frame attention diagnostics CSV\n"
+        << "  --debug-motion-csv PATH  write per-motion-tile flow/diff CSV\n"
+        << "  --debug-fine-csv PATH    write per-fine-tile salience/flicker/selection CSV\n"
         << "  --sharpness N            RCAS sharpness 0..20 (default: 4; 0=max)\n"
         << "  --fullscreen             present fullscreen instead of a window\n"
         << "  --windowed               force a window (default)\n"
@@ -171,6 +202,9 @@ Options parseOptions(int argc, char** argv)
             options.version = true;
         } else if (argument == "--source") {
             options.source = std::string(nextArg(argc, argv, index, "--source"));
+        } else if (argument == "--source-file") {
+            options.sourceFile = std::string(nextArg(argc, argv, index,
+                "--source-file"));
         } else if (argument == "--capture") {
             options.capture = std::string(nextArg(argc, argv, index, "--capture"));
         } else if (argument == "--input") {
@@ -231,6 +265,44 @@ Options parseOptions(int argc, char** argv)
         } else if (argument == "--gate-scene-cut") {
             options.gateSceneCut = std::stof(
                 std::string(nextArg(argc, argv, index, "--gate-scene-cut")));
+        } else if (argument == "--motion-threshold") {
+            options.motionThreshold = std::stof(
+                std::string(nextArg(argc, argv, index,
+                    "--motion-threshold")));
+        } else if (argument == "--heavy-pan-speed") {
+            options.heavyPanSpeed = std::stof(
+                std::string(nextArg(argc, argv, index,
+                    "--heavy-pan-speed")));
+        } else if (argument == "--heavy-pan-frames") {
+            options.heavyPanFrames = static_cast<uint32_t>(std::stoul(
+                std::string(nextArg(argc, argv, index,
+                    "--heavy-pan-frames"))));
+        } else if (argument == "--max-neural-area") {
+            options.maxNeuralArea = std::stof(
+                std::string(nextArg(argc, argv, index,
+                    "--max-neural-area")));
+        } else if (argument == "--flicker-weight") {
+            options.flickerWeight = std::stof(
+                std::string(nextArg(argc, argv, index,
+                    "--flicker-weight")));
+        } else if (argument == "--detail-gain") {
+            options.detailGain = std::stof(
+                std::string(nextArg(argc, argv, index,
+                    "--detail-gain")));
+        } else if (argument == "--neural-sharpen") {
+            options.neuralSharpen = std::stof(
+                std::string(nextArg(argc, argv, index,
+                    "--neural-sharpen")));
+        } else if (argument == "--settle-frames") {
+            options.settleFrames = static_cast<uint32_t>(std::stoul(
+                std::string(nextArg(argc, argv, index,
+                    "--settle-frames"))));
+        } else if (argument == "--activity-ms") {
+            options.activityMs = std::stof(
+                std::string(nextArg(argc, argv, index, "--activity-ms")));
+        } else if (argument == "--tile-size") {
+            options.tileSize = static_cast<uint32_t>(std::stoul(
+                std::string(nextArg(argc, argv, index, "--tile-size"))));
         } else if (argument == "--sharpness") {
             options.sharpness = std::stof(
                 std::string(nextArg(argc, argv, index, "--sharpness")));
@@ -248,6 +320,17 @@ Options parseOptions(int argc, char** argv)
                 nextArg(argc, argv, index, "--vsync"));
         } else if (argument == "--present-timing") {
             options.presentTiming = true;
+        } else if (argument == "--debug-tiles") {
+            options.debugTiles = true;
+        } else if (argument == "--debug-csv") {
+            options.debugCsv = std::string(nextArg(argc, argv, index,
+                "--debug-csv"));
+        } else if (argument == "--debug-motion-csv") {
+            options.debugMotionCsv = std::string(nextArg(argc, argv, index,
+                "--debug-motion-csv"));
+        } else if (argument == "--debug-fine-csv") {
+            options.debugFineCsv = std::string(nextArg(argc, argv, index,
+                "--debug-fine-csv"));
         } else if (argument == "--no-dmabuf") {
             options.useDmaBuf = false;
         } else if (argument == "--forget-token") {
@@ -274,9 +357,12 @@ Options parseOptions(int argc, char** argv)
         }
     }
 
-    if (options.source != "test" && options.source != "pipewire")
+    if (options.source != "test" && options.source != "pipewire" &&
+        options.source != "file")
         throw std::runtime_error(
-            "--source must be test or pipewire");
+            "--source must be test, pipewire or file");
+    if (options.source == "file" && options.sourceFile.empty())
+        throw std::runtime_error("--source file needs --source-file PATH");
     if (options.capture != "monitor" && options.capture != "window")
         throw std::runtime_error(
             "--capture must be monitor or window");
@@ -307,6 +393,34 @@ Options parseOptions(int argc, char** argv)
         throw std::runtime_error("--gate-min-score must be 0..1");
     if (options.gateSceneCut < 0.0F)
         throw std::runtime_error("--gate-scene-cut must be non-negative");
+    if (!std::isfinite(options.motionThreshold) ||
+        options.motionThreshold < 0.0F || options.motionThreshold > 1.0F)
+        throw std::runtime_error("--motion-threshold must be 0..1");
+    if (!std::isfinite(options.heavyPanSpeed) ||
+        options.heavyPanSpeed < 0.0F)
+        throw std::runtime_error("--heavy-pan-speed must be non-negative");
+    if (options.heavyPanFrames > 1000)
+        throw std::runtime_error("--heavy-pan-frames must be at most 1000");
+    if (!std::isfinite(options.maxNeuralArea) ||
+        options.maxNeuralArea < 0.0F || options.maxNeuralArea > 1.0F)
+        throw std::runtime_error("--max-neural-area must be 0..1");
+    if (options.settleFrames > 1000)
+        throw std::runtime_error("--settle-frames must be at most 1000");
+    if (!std::isfinite(options.activityMs) || options.activityMs < 0.0F)
+        throw std::runtime_error("--activity-ms must be non-negative");
+    if (!std::isfinite(options.flickerWeight) ||
+        options.flickerWeight < 0.0F)
+        throw std::runtime_error("--flicker-weight must be non-negative");
+    if (!std::isfinite(options.detailGain) ||
+        options.detailGain < 0.0F || options.detailGain > 4.0F)
+        throw std::runtime_error("--detail-gain must be 0..4");
+    if (!std::isfinite(options.neuralSharpen) ||
+        options.neuralSharpen < 0.0F || options.neuralSharpen > 4.0F)
+        throw std::runtime_error("--neural-sharpen must be 0..4");
+    if (options.tileSize < 8 || options.tileSize > 256 ||
+        options.tileSize % 8 != 0)
+        throw std::runtime_error(
+            "--tile-size must be a multiple of 8 in 8..256");
     if (options.filter == "neural" || options.filter == "hybrid") {
         if (options.model.empty())
             throw std::runtime_error(
@@ -323,8 +437,15 @@ Options parseOptions(int argc, char** argv)
     if (options.filter == "hybrid") {
         if (options.gate.empty())
             throw std::runtime_error("--filter hybrid needs --gate PATH.json");
-    } else if (!options.gate.empty()) {
-        throw std::runtime_error("--gate requires --filter hybrid");
+        if (options.motionThreshold == 0.0F && options.tileSize != 128)
+            throw std::runtime_error(
+                "--motion-threshold 0 legacy mode requires --tile-size 128");
+    } else {
+        if (options.detailGain != 1.0F || options.neuralSharpen != 0.0F)
+            throw std::runtime_error(
+                "--detail-gain/--neural-sharpen require --filter hybrid");
+        if (!options.gate.empty())
+            throw std::runtime_error("--gate requires --filter hybrid");
     }
     if (!options.frameGate.empty() && options.filter != "hybrid")
         throw std::runtime_error("--frame-gate requires --filter hybrid");
@@ -455,6 +576,9 @@ int main(int argc, char** argv)
         if (options.source == "test") {
             source = std::make_unique<TestPatternSource>(
                 *runtime, options.input, options.animate);
+        } else if (options.source == "file") {
+            source = std::make_unique<RawFrameSource>(
+                *runtime, options.input, options.sourceFile);
         } else {
 #ifdef OPENFG_SCALER_HAVE_PIPEWIRE
             source = std::make_unique<PipeWireSource>(
@@ -488,6 +612,20 @@ int main(int argc, char** argv)
             hybridOptions.selector.hysteresis = options.gateHysteresis;
             hybridOptions.gateMinScoreOverride = options.gateMinScore;
             hybridOptions.selector.sceneCutThreshold = options.gateSceneCut;
+            hybridOptions.selector.motionMin = options.motionThreshold;
+            hybridOptions.heavyPanSpeed = options.heavyPanSpeed;
+            hybridOptions.heavyPanFrames = options.heavyPanFrames;
+            hybridOptions.settleFrames = options.settleFrames;
+            hybridOptions.activityMs = options.activityMs;
+            hybridOptions.tileSize = options.tileSize;
+            hybridOptions.maxNeuralArea = options.maxNeuralArea;
+            hybridOptions.flickerWeight = options.flickerWeight;
+            hybridOptions.detailGain = options.detailGain;
+            hybridOptions.neuralSharpen = options.neuralSharpen;
+            hybridOptions.debugTiles = options.debugTiles;
+            hybridOptions.debugCsvPath = options.debugCsv;
+            hybridOptions.debugMotionCsvPath = options.debugMotionCsv;
+            hybridOptions.debugFineCsvPath = options.debugFineCsv;
             upscaler = std::make_unique<HybridUpscaler>(
                 *runtime, options.input, options.output, hybridOptions);
             hybrid = static_cast<HybridUpscaler*>(upscaler.get());
@@ -538,6 +676,7 @@ int main(int argc, char** argv)
         std::vector<double> neuralTimes;
         std::vector<double> hybridPrepareTimes;
         std::vector<double> hybridSelected;
+        std::vector<double> hybridMoving;
         uint64_t hybridFrames = 0;
         uint64_t hybridFallbacks = 0;
         uint64_t lastSourceTimestamp = 0;
@@ -586,6 +725,7 @@ int main(int argc, char** argv)
             if (hybrid) {
                 hybridPrepareTimes.push_back(prepareMs);
                 hybridSelected.push_back(hybrid->selectedTiles());
+                hybridMoving.push_back(hybrid->movingTiles());
                 if (hybrid->hybridActive())
                     hybridFrames++;
                 else
@@ -748,6 +888,14 @@ int main(int argc, char** argv)
                           << total / static_cast<double>(hybridSelected.size())
                           << " tile(s) selected avg"
                           << " of " << hybrid->tileCount() << "\n";
+            }
+            if (!hybridMoving.empty()) {
+                const double total = std::accumulate(
+                    hybridMoving.begin(), hybridMoving.end(), 0.0);
+                std::cout << "hybrid motion: "
+                          << total / static_cast<double>(hybridMoving.size())
+                          << " active/moving tile(s) avg of "
+                          << hybrid->tileCount() << "\n";
             }
         }
         if (!upscaleGpuTimes.empty()) {

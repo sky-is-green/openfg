@@ -41,6 +41,9 @@ layout(set = 0, binding = 8) writeonly buffer ColorStd {
 layout(set = 0, binding = 9) writeonly buffer Saturation {
     float values[];
 } saturation;
+layout(set = 0, binding = 10) writeonly buffer SignedHighFrequency {
+    float values[];
+} signedHighFrequency;
 
 layout(push_constant) uniform Push {
     uint width;
@@ -106,7 +109,9 @@ void main()
             horizontal[uint(int(kHalo) + int(ly) + k) * 8u + lx];
     const float centerLuma = tile[center];
     luma.values[index] = centerLuma;
-    highFrequency.values[index] = abs(centerLuma - blur);
+    const float signedHf = centerLuma - blur;
+    highFrequency.values[index] = abs(signedHf);
+    signedHighFrequency.values[index] = signedHf;
 
     float boxSum = 0.0;
     float boxSquare = 0.0;

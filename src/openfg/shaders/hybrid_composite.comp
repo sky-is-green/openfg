@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Composite the EASU baseline and the selective neural output with the
 // feathered alpha mask (bilinearly upsampled from low resolution).
+// Full-frame diagnostic path; also honors neural detail gain/sharpen.
 
 #version 450
 
@@ -12,6 +13,9 @@ layout(set = 0, binding = 2) readonly buffer Alpha {
     float values[];
 } alpha;
 layout(set = 0, binding = 3, rgba32f) uniform writeonly image2D OutputImage;
+layout(set = 0, binding = 4) readonly buffer MaskBits {
+    uint words[];
+} maskBits;
 
 layout(push_constant) uniform Push {
     uint highWidth;
@@ -19,16 +23,27 @@ layout(push_constant) uniform Push {
     uint lowWidth;
     uint lowHeight;
     uint tileSize;
-    uint tilesX;
-    uint mask[16];
+    uint blocksX;
+    uint blocksY;
+    uint yellowWordOffset;
+    uint debugTiles;
+    float detailGain;
+    float neuralSharpen;
 } pc;
 
-void main()
+bool blockMasked(uint lowX, uint lowY, uint wordOffset)
 {
-    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (pixel.x >= int(pc.highWidth) || pixel.y >= int(pc.highHeight))
-        return;
+    const uint bx = lowX / 8u;
+    const uint by = lowY / 8u;
+    if (bx >= pc.blocksX || by >= pc.blocksY)
+        return false;
+    const uint block = by * pc.blocksX + bx;
+    return (maskBits.words[wordOffset + (block >> 5u)] &
+        (1u << (block & 31u))) != 0u;
+}
 
+float blendAt(ivec2 pixel)
+{
     const vec2 coord = clamp(
         (vec2(pixel) + 0.5) * 0.5 - 0.5,
         vec2(0.0),
@@ -37,26 +52,82 @@ void main()
     const ivec2 p1 = min(p0 + ivec2(1), ivec2(
         int(pc.lowWidth - 1u), int(pc.lowHeight - 1u)));
     const vec2 f = coord - vec2(p0);
-    const uint lowWidth = pc.lowWidth;
-    const float a00 = alpha.values[uint(p0.y) * lowWidth + uint(p0.x)];
-    const float a10 = alpha.values[uint(p0.y) * lowWidth + uint(p1.x)];
-    const float a01 = alpha.values[uint(p1.y) * lowWidth + uint(p0.x)];
-    const float a11 = alpha.values[uint(p1.y) * lowWidth + uint(p1.x)];
-    const float blend = clamp(
-        mix(mix(a00, a10, f.x), mix(a01, a11, f.x), f.y), 0.0, 1.0);
+    const uint lw = pc.lowWidth;
+    const float b00 = alpha.values[uint(p0.y) * lw + uint(p0.x)];
+    const float b10 = alpha.values[uint(p0.y) * lw + uint(p1.x)];
+    const float b01 = alpha.values[uint(p1.y) * lw + uint(p0.x)];
+    const float b11 = alpha.values[uint(p1.y) * lw + uint(p1.x)];
+    return clamp(
+        mix(mix(b00, b10, f.x), mix(b01, b11, f.x), f.y),
+        0.0, 1.0);
+}
 
-    const vec3 easu = texelFetch(EasuImage, pixel, 0).rgb;
-    const uint highTile = uint(pc.tileSize) * 2u;
-    const uint tileX = uint(pixel.x) / highTile;
-    const uint tileY = uint(pixel.y) / highTile;
-    const uint tileIndex = tileY * pc.tilesX + tileX;
-    const bool selected = tileIndex < 512u &&
-        (pc.mask[tileIndex / 32u] & (1u << (tileIndex % 32u))) != 0u;
-    if (!selected) {
-        imageStore(OutputImage, pixel, vec4(easu, 1.0));
-        return;
+vec3 colorAt(ivec2 pixel)
+{
+    const ivec2 p = clamp(pixel, ivec2(0),
+        ivec2(int(pc.highWidth) - 1, int(pc.highHeight) - 1));
+    const vec3 easu = texelFetch(EasuImage, p, 0).rgb;
+    if (!blockMasked(uint(p.x) / 2u, uint(p.y) / 2u, 0u))
+        return easu;
+    const float blend = blendAt(p);
+    if (blend <= 0.0)
+        return easu;
+    const vec3 neural = texelFetch(NeuralImage, p, 0).rgb;
+    return clamp(easu + blend * (neural - easu) * pc.detailGain,
+        0.0, 1.0);
+}
+
+vec3 debugOverlay(vec3 color, uint pixelX, uint pixelY,
+                  bool selected, bool moving, uint highTile)
+{
+    const uint localX = pixelX % highTile;
+    const uint localY = pixelY % highTile;
+    const uint border = highTile >= 64u ? 3u : 2u;
+    const bool edge = localX < border || localY < border ||
+        localX >= highTile - border || localY >= highTile - border;
+    if (selected) {
+        if (edge)
+            return vec3(0.1, 1.0, 0.25);
+        return mix(color, vec3(0.0, 1.0, 0.35), 0.12);
     }
-    const vec3 neural = texelFetch(NeuralImage, pixel, 0).rgb;
-    const vec3 color = mix(easu, neural, blend);
+    if (moving) {
+        if (edge)
+            return vec3(1.0, 0.85, 0.1);
+        return mix(color, vec3(1.0, 0.8, 0.0), 0.08);
+    }
+    if (edge)
+        return mix(color, vec3(0.0), 0.35);
+    return color;
+}
+
+void main()
+{
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.highWidth) || pixel.y >= int(pc.highHeight))
+        return;
+
+    const uint lowX = uint(pixel.x) / 2u;
+    const uint lowY = uint(pixel.y) / 2u;
+    const bool selected = blockMasked(lowX, lowY, 0u);
+    const bool moving = blockMasked(lowX, lowY, pc.yellowWordOffset);
+    const float blend = blendAt(pixel);
+    const vec3 easu = texelFetch(EasuImage, pixel, 0).rgb;
+    vec3 color = colorAt(pixel);
+    if (pc.neuralSharpen > 0.0 && selected && blend > 0.0) {
+        const vec3 north = colorAt(pixel + ivec2(0, -1));
+        const vec3 south = colorAt(pixel + ivec2(0, 1));
+        const vec3 east = colorAt(pixel + ivec2(1, 0));
+        const vec3 west = colorAt(pixel + ivec2(-1, 0));
+        const vec3 blurred =
+            (color + north + south + east + west) * 0.2;
+        const vec3 sharpened =
+            color + pc.neuralSharpen * (color - blurred);
+        color = mix(easu, clamp(sharpened, 0.0, 1.0), blend);
+    }
+    if (pc.debugTiles != 0u) {
+        const uint highTile = max(1u, pc.tileSize * 2u);
+        color = debugOverlay(color, uint(pixel.x), uint(pixel.y),
+            selected, moving, highTile);
+    }
     imageStore(OutputImage, pixel, vec4(clamp(color, 0.0, 1.0), 1.0));
 }
