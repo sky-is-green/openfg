@@ -1057,9 +1057,11 @@ data limits). The current hybrid candidate is the v6 EASU-anchored residual
 model described in §10.4; earlier public synthetic packages remain useful as
 integration/pretraining baselines, not universal real-game claims.
 
-The spatial neural model is strictly 2x. The baseline EASU+RCAS path supports
-generic output ratios (`--scale 1..4` / `--output WxH`), while neural/hybrid
-rejects anything other than 2x. On the deterministic test pattern (RX 7900 XT,
+The current v6 spatial model is 2x; the hybrid runtime itself is scale-aware
+for 2x/3x/4x residual models (loader, sparse conv/shuffle, mask/composite
+mapping and extent checks), pending dedicated 3x/4x training runs. The baseline
+EASU+RCAS path supports generic output ratios (`--scale 1..4` / `--output
+WxH`). On the deterministic test pattern (RX 7900 XT,
 headless, 60 frames), EASU+RCAS GPU p50 was 0.351 ms at 720p -> 1440p (2x),
 0.661 ms at 720p -> 2160p (3x), 1.225 ms at 720p -> 2880p (4x) and 0.661 ms
 at 1080p -> 4K (2x). A GravityMark two-stage x3/x4 prototype (source 640x360,
@@ -1216,8 +1218,8 @@ The companion scaler is not finished:
   captured, especially at 1080p.
 - The 1080p EASU path is performance, not quality. Native resolution remains
   the reference; the v6 residual hybrid is a local synthetic/permissive
-  candidate (2x only, no universal OOD/frame abstention) with 151.5 fps live
-  Spyro 720p -> 1440p performance.
+  candidate (current package 2x; runtime accepts 2x/3x/4x; no universal
+  OOD/frame abstention) with 151.5 fps live Spyro 720p -> 1440p performance.
 - The v0 full-neural evidence is a two-game h264 proxy at 7.0 ms p50 GPU for
   720p -> 1440p; the hybrid path avoids full-frame neural cost. The x3/x4
   two-stage benchmark showed direct EASU remains stronger on LPIPS, and the

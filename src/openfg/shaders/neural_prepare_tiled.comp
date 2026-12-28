@@ -26,7 +26,7 @@ layout(push_constant) uniform Push {
     uint easuInput;
     uint blocksX;
     uint activeOffset;
-    uint pad0;
+    uint scale;
     uint pad1;
 } pc;
 
@@ -56,24 +56,18 @@ void main()
     planes.values[2u * spatial + index] = rgb.b;
 
     if (pc.easuInput != 0u) {
-        const ivec2 hi = pixel * 2;
-        const vec3 a = floor(clamp(
-            texelFetch(sampler2D(easuCapture, easuSampler),
-                hi + ivec2(0, 0), 0).rgb, 0.0, 1.0) *
-            255.0 + 0.5) / 255.0;
-        const vec3 b = floor(clamp(
-            texelFetch(sampler2D(easuCapture, easuSampler),
-                hi + ivec2(1, 0), 0).rgb, 0.0, 1.0) *
-            255.0 + 0.5) / 255.0;
-        const vec3 c = floor(clamp(
-            texelFetch(sampler2D(easuCapture, easuSampler),
-                hi + ivec2(0, 1), 0).rgb, 0.0, 1.0) *
-            255.0 + 0.5) / 255.0;
-        const vec3 d = floor(clamp(
-            texelFetch(sampler2D(easuCapture, easuSampler),
-                hi + ivec2(1, 1), 0).rgb, 0.0, 1.0) *
-            255.0 + 0.5) / 255.0;
-        const vec3 avg = (a + b + c + d) * 0.25;
+        const int scale = int(max(1u, pc.scale));
+        const ivec2 hi = pixel * scale;
+        vec3 sum = vec3(0.0);
+        for (int sy = 0; sy < scale; ++sy) {
+            for (int sx = 0; sx < scale; ++sx) {
+                sum += floor(clamp(
+                    texelFetch(sampler2D(easuCapture, easuSampler),
+                        hi + ivec2(sx, sy), 0).rgb, 0.0, 1.0) *
+                    255.0 + 0.5) / 255.0;
+            }
+        }
+        const vec3 avg = sum / float(scale * scale);
         planes.values[3u * spatial + index] = avg.r;
         planes.values[4u * spatial + index] = avg.g;
         planes.values[5u * spatial + index] = avg.b;

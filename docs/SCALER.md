@@ -316,8 +316,9 @@ takes six input channels — low-resolution RGB plus the 2x2 box-downsampled
 quantized EASU baseline — and outputs a PixelShuffle 2x signed residual
 clamped to a lower bound of `-0.01`, which is added to the live EASU baseline.
 Because the residual is anchored to EASU, unselected pixels can copy the EASU
-result bit-for-bit. The model is strictly 2x and is accepted only by
-`--filter hybrid`.
+result bit-for-bit. The runtime loader and tiled/composite path accept 2x, 3x
+and 4x residual models (and up to 64 channels); the current v6 package is 2x
+and residual models are accepted only by `--filter hybrid`.
 
 ### Fine-grid hybrid attention
 
@@ -381,10 +382,13 @@ controls for these keys are not wired yet.
 
 ### Integer scales x2 / x3 / x4
 
-The spatial neural model is 2x only: validated targets are 720p -> 1440p and
-1080p -> 4K; 1080p -> 1440p (1.33x) and any other output ratio remain EASU/RCAS.
-EASU+RCAS itself supports generic output ratios via `--scale 1..4` /
-`--output WxH`. Measured EASU+RCAS GPU p50 on the deterministic test pattern
+The current v6 spatial neural model is 2x (validated targets 720p -> 1440p
+and 1080p -> 4K); 1080p -> 1440p (1.33x) and other fractional ratios remain
+EASU/RCAS. The hybrid runtime now supports models at integer scales 2/3/4
+(loader, tiled prepare/shuffle, mask/composite coordinate mapping, output
+extent checks), pending dedicated 3x/4x training runs. EASU+RCAS itself
+supports generic output ratios via `--scale 1..4` / `--output WxH`. Measured
+EASU+RCAS GPU p50 on the deterministic test pattern
 (RX 7900 XT, headless, 60 frames):
 
 | Source -> output | Ratio | EASU+RCAS GPU p50 |
@@ -410,10 +414,11 @@ x3/x4 two-stage prototype benchmark (GravityMark default-camera frames
 | x4 two-stage hybrid | **22.69** | **0.8549** | 0.2821 | 0.24 prep + ~0.79 ms |
 
 Two-stage hybrid gives small PSNR/SSIM gains at x3/x4 but loses to direct
-EASU on LPIPS and costs roughly 2-4x the GPU work, so runtime x3/x4 neural
-support is not being added now; direct EASU/RCAS remains the x3/x4 path.
-Dedicated 3x/4x neural models require new training heads/checkpoints and are
-not implemented.
+EASU on LPIPS and costs roughly 2-4x the GPU work, so the two-stage path is
+not used; direct EASU/RCAS remains the x3/x4 fallback. Dedicated 3x/4x
+residual models are the planned path, and the runtime is already
+scale-generalized (validated with synthetic scale-3/4 test models); trained
+packages are pending from the training lane.
 
 ### Validation and measured results
 
@@ -424,7 +429,9 @@ not implemented.
   validation below; a full board LPIPS re-run with the DCT path is pending.
 - `tools/test_hybrid_v6.py` (local, skip 77 without the v6 package) checks
   motion-gated DCT selection, bit-exact EASU outside selected tiles,
-  detail-gain/neural-sharpen isolation, and `[scaler]` config/CLI precedence.
+  detail-gain/neural-sharpen isolation, `[scaler]` config/CLI precedence, and
+  scale-3/4 hybrid/full-neural execution with synthetic constant-output
+  models.
 - GravityMark real-content checks: DCT detail detector captured 34.65% of
   positive neural gain at 6% vs 30.20% for the prior `hf1_max` detector on 12
   real 1440p-reference frames; calibrated flicker weight 8 preserved 99.8% of

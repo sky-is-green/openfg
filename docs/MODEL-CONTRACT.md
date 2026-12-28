@@ -53,7 +53,8 @@ Optional fields:
 - Output: NCHW RGB, float, sRGB, range `[0, 1]` for spatial models.
 - **Residual models (`architecture.kind = residual | easu_residual`):**
   ONNX input `low` is the same NCHW RGB low frame; `easu_residual` adds a
-  second input `easu_low` (2x2 box downsample of the EASU+RCAS baseline).
+  second input `easu_low` (scale x scale box downsample of the quantized
+  EASU+RCAS baseline).
   ONNX output `residual` is a signed high-resolution NCHW RGB residual, and the
   package contract is `final = clamp(EASU_baseline + max(residual, -0.01),
   0, 1)`. The residual lower clamp (`residual_min = -0.01`) is part of the
@@ -73,14 +74,18 @@ Optional fields:
 
 ## Geometry
 
-The v0 model is **2x**. The runtime requires `output = input * scale`:
+The runtime supports OFG model scales **2, 3 and 4** and requires
+`output = input * scale` (the current public v0/v6 packages are 2x):
 
 - 720p -> 1440p is the intended 2x performance point.
-- 1080p -> 4K is the other 2x point; the 1440p display then downscales.
-- 1080p -> 1440p is 1.33x, not 2x. It stays on EASU/RCAS until a 1.33x
+- 1080p -> 4K is another 2x point; the 1440p display then downscales.
+- Dedicated 3x/4x residual packages use the same contract with output and
+  `output_channels = 3 * scale * scale`.
+- 1080p -> 1440p is 1.33x, not an integer neural scale. It stays on EASU/RCAS
   model exists.
 
-The scaler rejects a neural request whose output is not exactly 2x, rather
+The scaler rejects a neural request whose output is not an integer 2x/3x/4x
+matching the loaded model scale, rather
 than silently resampling the model output.
 
 ## `.ofg` runtime file
@@ -91,22 +96,22 @@ The zero-copy Vulkan backend reads a single `model.ofg` file produced by
 ```text
 offset 0   char[8]  "OFGNEUR1"
 offset 8   u32      version = 1 (full image) or 2 (EASU-anchored residual)
-offset 12  u32      scale = 2
+offset 12  u32      scale = 2, 3 or 4
 offset 16  u32      channels
 offset 20  u32      blocks
 offset 24  u32      input_channels = 3 (v1 or low-only v2) or 6 (v2 EASU)
-offset 28  u32      output_channels = 12   (3 * scale * scale)
+offset 28  u32      output_channels = 3 * scale * scale
 offset 32  float32[]  layer weights and biases
 ```
 
 Layers are stored in this order: head, then `conv1, conv2` for each residual
 block, then tail. Each layer is `out * in * 3 * 3` weights in ONNX order
 `[out][in][3][3]`, followed by `out` bias values. The runtime requires
-`scale = 2`, 3x3 kernels, pad 1, stride 1, `channels <= 20`, and the
+`scale` in 2..4, 3x3 kernels, pad 1, stride 1, `channels <= 64`, and the
 PixelShuffle mapping `output[c, 2h+i, 2w+j] = tail[c*4 + i*2 + j, h, w]`.
 The ONNX `DepthToSpace` must use `CRD` mode (the mode PyTorch exports);
 `DCR` is rejected. Version 2 is consumed only by the hybrid path: input
-channels 3 carry `low`, channels 6 append the 2x2 box-downsampled quantized
+channels 3 carry `low`, channels 6 append the scale x scale box-downsampled quantized
 EASU+RCAS4 baseline; PixelShuffle produces a signed residual that the shuffle
 pass adds to the quantized full-resolution EASU baseline before clamping.
 Plain `--filter neural` rejects v2 files. A new architecture or scale needs a
@@ -170,7 +175,8 @@ it:
 - the model card and README link to the GitHub source, runtime docs and
   compatible code branch/release;
 - the GitHub docs link to the Hugging Face model repository and state the
-  package version/contract (`OFGNEUR1` v2 residual over EASU, 2x SDR hybrid);
+  package version/contract (`OFGNEUR1` v2 residual over EASU, SDR integer
+  scale 2/3/4 hybrid);
 - `config.json` / `provenance.json` carry the package version, data statement,
   licenses and file hashes; the app/runtime pins the contract version it
   accepts rather than silently guessing;

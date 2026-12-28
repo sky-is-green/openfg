@@ -118,7 +118,8 @@ checks are enabled.
 
 ## Fallbacks and limits
 
-- Unsupported output scale (neural/hybrid currently strict 2x), unsupported
+- Unsupported output scale (model scale must match output/input and be 2, 3
+  or 4), unsupported
   frame format (SDR RGBA8/BGRA8 only), no eligible/active detail tiles, heavy
   pan, missing neural budget, model/gate errors or record failure leave the
   EASU/RCAS baseline in place.

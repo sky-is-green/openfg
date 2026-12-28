@@ -25,6 +25,7 @@ layout(push_constant) uniform Push {
     uint lowHeight;
     uint blocksX;
     uint activeOffset;
+    uint scale;
     float detailGain;
     float neuralSharpen;
 } pc;
@@ -32,7 +33,7 @@ layout(push_constant) uniform Push {
 float blendAt(ivec2 pixel)
 {
     const vec2 coord = clamp(
-        (vec2(pixel) + 0.5) * 0.5 - 0.5,
+        (vec2(pixel) + 0.5) / float(max(1u, pc.scale)) - 0.5,
         vec2(0.0),
         vec2(float(pc.lowWidth - 1u), float(pc.lowHeight - 1u)));
     const ivec2 p0 = ivec2(floor(coord));
@@ -72,9 +73,10 @@ void main()
     if (low.x >= int(pc.lowWidth) || low.y >= int(pc.lowHeight))
         return;
 
-    for (uint sy = 0u; sy < 2u; ++sy) {
-        for (uint sx = 0u; sx < 2u; ++sx) {
-            const ivec2 pixel = low * 2 + ivec2(sx, sy);
+    const int scale = int(max(1u, pc.scale));
+    for (int sy = 0; sy < scale; ++sy) {
+        for (int sx = 0; sx < scale; ++sx) {
+            const ivec2 pixel = low * scale + ivec2(sx, sy);
             if (pixel.x >= int(pc.highWidth) ||
                 pixel.y >= int(pc.highHeight))
                 continue;

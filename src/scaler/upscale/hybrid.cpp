@@ -47,6 +47,7 @@ struct CompositePush {
     uint32_t blocksY;
     uint32_t yellowWordOffset;
     uint32_t debugTiles;
+    uint32_t scale;
     float detailGain;
     float neuralSharpen;
 };
@@ -58,6 +59,7 @@ struct CompositeActivePush {
     uint32_t lowHeight;
     uint32_t blocksX;
     uint32_t activeOffset;
+    uint32_t scale;
     float detailGain;
     float neuralSharpen;
 };
@@ -252,14 +254,16 @@ public:
             runtime_.device->waitIdle(runtime_.dld);
     }
 
-    void resize(vk::Extent2D low, vk::Extent2D high)
+    void resize(vk::Extent2D low, vk::Extent2D high, uint32_t scale)
     {
-        if (low == lowExtent_ && high == highExtent_ && resourcesReady_)
+        if (low == lowExtent_ && high == highExtent_ &&
+            scale == scale_ && resourcesReady_)
             return;
         runtime_.device->waitIdle(runtime_.dld);
         destroyResources();
         lowExtent_ = low;
         highExtent_ = high;
+        scale_ = scale;
         blocksX_ = (low.width + 7) / 8;
         blocksY_ = (low.height + 7) / 8;
         blockCount_ = blocksX_ * blocksY_;
@@ -639,7 +643,7 @@ public:
             const CompositeActivePush compositePush{
                 highExtent_.width, highExtent_.height,
                 lowExtent_.width, lowExtent_.height,
-                blocksX_, 0U, detailGain, neuralSharpen
+                blocksX_, 0U, scale_, detailGain, neuralSharpen
             };
             command.bindPipeline(vk::PipelineBindPoint::eCompute,
                 *compositeActivePipeline_, runtime_.dld);
@@ -683,6 +687,7 @@ public:
         compositePush.blocksY = blocksY_;
         compositePush.yellowWordOffset = maskWords_;
         compositePush.debugTiles = debugTiles ? 1U : 0U;
+        compositePush.scale = scale_;
         compositePush.detailGain = detailGain;
         compositePush.neuralSharpen = neuralSharpen;
         command.bindPipeline(vk::PipelineBindPoint::eCompute,
@@ -746,6 +751,7 @@ private:
         blocksY_ = 0;
         blockCount_ = 0;
         maskWords_ = 0;
+        scale_ = 0;
     }
 
     Runtime& runtime_;
@@ -756,6 +762,7 @@ private:
     uint32_t blocksY_{};
     uint32_t blockCount_{};
     uint32_t maskWords_{};
+    uint32_t scale_{};
     vk::UniqueSampler sampler_;
     vk::UniqueDescriptorSetLayout coreLayout_;
     vk::UniquePipelineLayout corePipelineLayout_;
@@ -982,12 +989,13 @@ struct HybridUpscaler::Impl {
         outputExtent = output;
         if (input.width != 0 && input.height != 0)
             gatePass->resize(input.width, input.height, 128, options.tileSize);
+        const uint32_t modelScale = neural->scale();
         supported = input.width != 0 && input.height != 0 &&
-            output.width == input.width * 2 &&
-            output.height == input.height * 2;
+            output.width == input.width * modelScale &&
+            output.height == input.height * modelScale;
         if (supported) {
             neural->resize(input, output, options.tileSize);
-            mask.resize(input, output);
+            mask.resize(input, output, modelScale);
             fineTilesX = (input.width + options.tileSize - 1) / options.tileSize;
             fineTilesY = (input.height + options.tileSize - 1) / options.tileSize;
             fineCount = fineTilesX * fineTilesY;

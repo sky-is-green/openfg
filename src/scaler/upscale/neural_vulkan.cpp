@@ -21,7 +21,7 @@ namespace {
 
 constexpr uint32_t kRelu = 1U;
 constexpr uint32_t kResidual = 2U;
-constexpr uint32_t kMaxChannels = 20;
+constexpr uint32_t kMaxChannels = 64;
 
 struct OfgHeader {
     char magic[8];
@@ -157,11 +157,10 @@ public:
         inputExtent_ = input;
         outputExtent_ = output;
         valid_ = input.width != 0 && input.height != 0 &&
-            output.width == input.width * 2 &&
-            output.height == input.height * 2;
+            output.width == input.width * scale_ &&
+            output.height == input.height * scale_;
         if (!valid_) {
-            error_ = "the v0 neural model is 2x; "
-                "output must be input * 2";
+            error_ = "neural output scale does not match model scale";
             return;
         }
 
@@ -291,7 +290,7 @@ public:
             .height = inputExtent_.height,
             .outWidth = outputExtent_.width,
             .outHeight = outputExtent_.height,
-            .scale = 2,
+            .scale = scale_,
             .pad0 = 0,
             .pad1 = 0,
             .pad2 = 0
@@ -367,15 +366,17 @@ private:
             throw std::runtime_error(
                 "unsupported .ofg version " +
                 std::to_string(header.version));
-        if (header.scale != 2 ||
+        if (header.scale < 2 || header.scale > 4 ||
             header.inputChannels != 3 ||
-            header.outputChannels != 12 ||
+            header.outputChannels != 3 * header.scale * header.scale ||
             header.channels < 1 || header.channels > kMaxChannels)
             throw std::runtime_error(
                 "unsupported .ofg architecture in " + path);
 
         channels_ = header.channels;
         blocks_ = header.blocks;
+        scale_ = header.scale;
+        outputChannels_ = header.outputChannels;
 
         size_t expected = static_cast<size_t>(header.channels) * 3 * 9 +
             header.channels;
@@ -383,7 +384,8 @@ private:
             expected += 2 * (
                 static_cast<size_t>(header.channels) * header.channels * 9 +
                 header.channels);
-        expected += static_cast<size_t>(header.channels) * 12 * 9 + 12;
+        expected += static_cast<size_t>(header.channels) *
+            outputChannels_ * 9 + outputChannels_;
 
         weights_.resize(expected);
         input.read(
@@ -413,7 +415,7 @@ private:
             addLayer(channels_, channels_, kRelu);
             addLayer(channels_, channels_, kResidual);
         }
-        addLayer(channels_, 12, 0);
+        addLayer(channels_, outputChannels_, 0);
         if (offset != expected)
             throw std::runtime_error("invalid .ofg layer layout");
     }
@@ -574,7 +576,7 @@ private:
         const size_t spatial = static_cast<size_t>(inputExtent_.width) *
             inputExtent_.height;
         const size_t bufferChannels =
-            std::max<size_t>(channels_, 12);
+            std::max<size_t>(channels_, outputChannels_);
         const auto size = static_cast<vk::DeviceSize>(
             spatial * bufferChannels * sizeof(float));
 
@@ -757,6 +759,8 @@ private:
     Runtime& runtime_;
     uint32_t channels_{};
     uint32_t blocks_{};
+    uint32_t scale_{2};
+    uint32_t outputChannels_{12};
     std::vector<float> weights_;
     std::vector<Layer> layers_;
 

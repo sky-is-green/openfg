@@ -444,9 +444,10 @@ The current neural candidate is a synthetic/permissive v6 residual model
 (`spatial-2x-v6-residual-synthetic`; weights package:
 <https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>): six input channels (low RGB plus the
 2x2 box-downsampled quantized EASU baseline) and a PixelShuffle 2x signed
-residual, clamped from below and added to the live EASU baseline. It is 2x
-only and is consumed through `--filter hybrid`; plain `--filter neural`
-rejects residual `.ofg` models.
+residual, clamped from below and added to the live EASU baseline. The v6
+package is 2x; the hybrid runtime accepts scale 2/3/4 packages, and residual
+models are consumed through `--filter hybrid` (plain `--filter neural`
+rejects residual `.ofg` models).
 
 `--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
 residual model only on a fine **16-pixel low-resolution tile grid** (3,600
@@ -508,12 +509,14 @@ attention placement, and the clean pass was visually reviewed with no seams,
 ghosting, shimmer or HUD issues reported. Residual history was prototyped and
 rejected on real GravityMark pairs (it worsened PSNR/SSIM/LPIPS) and removed.
 
-The neural model is strictly 2x (720p -> 1440p, 1080p -> 4K); 1080p -> 1440p
-remains EASU/RCAS. EASU supports generic integer scaling. A GravityMark
-two-stage prototype for x3/x4 (2x hybrid -> EASU/RCAS) gave small PSNR/SSIM
-gains but worse LPIPS than direct EASU/RCAS at ~2-4x GPU cost, so x3/x4 stays
-EASU-only for now. See [docs/SCALER.md](docs/SCALER.md) and the neural section
-of [docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
+The current v6 model is 2x (720p -> 1440p, 1080p -> 4K); 1080p -> 1440p
+remains EASU/RCAS. The runtime is now scale-generalized to load 2x, 3x or 4x
+residual `.ofg` packages (including larger channel counts), while dedicated
+3x/4x models are being trained. A GravityMark two-stage prototype for x3/x4
+(2x hybrid -> EASU/RCAS) gave small PSNR/SSIM gains but worse LPIPS than direct
+EASU/RCAS at ~2-4x GPU cost, so x3/x4 currently stays EASU-only until those
+dedicated models arrive. See [docs/SCALER.md](docs/SCALER.md) and the neural
+section of [docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
 
 Defaults can also be stored in the `[scaler]` section of `conf.toml`
 (`filter`, `preset`, `tile_size`, `sharpness`, `detail_gain`, `neural_sharpen`,

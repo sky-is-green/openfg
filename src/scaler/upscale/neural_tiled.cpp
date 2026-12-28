@@ -21,7 +21,7 @@ namespace {
 
 constexpr uint32_t kRelu = 1U;
 constexpr uint32_t kResidual = 2U;
-constexpr uint32_t kMaxChannels = 20;
+constexpr uint32_t kMaxChannels = 64;
 constexpr uint32_t kMaxMaskTiles = 512;
 
 struct OfgHeader {
@@ -65,7 +65,7 @@ struct PreparePush {
     uint32_t easuInput;
     uint32_t blocksX;
     uint32_t activeOffset;
-    uint32_t pad0;
+    uint32_t scale;
     uint32_t pad1;
 };
 
@@ -143,6 +143,8 @@ struct NeuralTileRenderer::Impl {
     Runtime& runtime;
     uint32_t channels{};
     uint32_t blocks{};
+    uint32_t scale{2};
+    uint32_t outputChannels{12};
     std::vector<float> weights;
     std::vector<Layer> layers;
 
@@ -241,13 +243,15 @@ struct NeuralTileRenderer::Impl {
         residual = header.version == 2;
         const bool channelsOk = header.inputChannels == 3 ||
             (residual && header.inputChannels == 6);
-        if (header.scale != 2 || !channelsOk ||
-            header.outputChannels != 12 ||
+        if (header.scale < 2 || header.scale > 4 || !channelsOk ||
+            header.outputChannels != 3 * header.scale * header.scale ||
             header.channels < 1 || header.channels > kMaxChannels)
             throw std::runtime_error(
                 "unsupported .ofg architecture in " + path);
         channels = header.channels;
         blocks = header.blocks;
+        scale = header.scale;
+        outputChannels = header.outputChannels;
         inputChannels = header.inputChannels;
         size_t expected = static_cast<size_t>(header.channels) *
             inputChannels * 9 + header.channels;
@@ -255,7 +259,8 @@ struct NeuralTileRenderer::Impl {
             expected += 2 * (
                 static_cast<size_t>(header.channels) * header.channels * 9 +
                 header.channels);
-        expected += static_cast<size_t>(header.channels) * 12 * 9 + 12;
+        expected += static_cast<size_t>(header.channels) *
+            outputChannels * 9 + outputChannels;
         weights.resize(expected);
         input.read(reinterpret_cast<char*>(weights.data()),
             static_cast<std::streamsize>(expected * sizeof(float)));
@@ -283,7 +288,7 @@ struct NeuralTileRenderer::Impl {
             addLayer(channels, channels, kRelu);
             addLayer(channels, channels, kResidual);
         }
-        addLayer(channels, 12, 0);
+        addLayer(channels, outputChannels, 0);
         if (offset != expected)
             throw std::runtime_error("invalid .ofg layer layout");
     }
@@ -450,7 +455,8 @@ struct NeuralTileRenderer::Impl {
     {
         const size_t spatial =
             static_cast<size_t>(inputExtent.width) * inputExtent.height;
-        const size_t bufferChannels = std::max<size_t>(channels, 12);
+        const size_t bufferChannels =
+            std::max<size_t>(channels, outputChannels);
         const auto size = static_cast<vk::DeviceSize>(
             spatial * bufferChannels * sizeof(float));
         auto a = createStorageBuffer(size);
@@ -705,8 +711,8 @@ struct NeuralTileRenderer::Impl {
         outputExtent = output;
         tileSize = tile;
         valid = input.width != 0 && input.height != 0 && tileSize != 0 &&
-            output.width == input.width * 2 &&
-            output.height == input.height * 2;
+            output.width == input.width * scale &&
+            output.height == input.height * scale;
         if (!valid)
             return;
         createBuffers();
@@ -854,7 +860,7 @@ struct NeuralTileRenderer::Impl {
             .easuInput = (residual && inputChannels == 6) ? 1U : 0U,
             .blocksX = blocksX,
             .activeOffset = blockCount,
-            .pad0 = 0,
+            .scale = scale,
             .pad1 = 0
         };
         command.bindPipeline(vk::PipelineBindPoint::eCompute,
@@ -913,7 +919,7 @@ struct NeuralTileRenderer::Impl {
             .height = inputExtent.height,
             .outWidth = outputExtent.width,
             .outHeight = outputExtent.height,
-            .scale = 2,
+            .scale = scale,
             .addBaseline = residual ? 1U : 0U,
             .blocksX = blocksX,
             .activeOffset = 0U
@@ -991,6 +997,11 @@ vk::ImageView NeuralTileRenderer::view() const
 vk::Extent2D NeuralTileRenderer::outputExtent() const
 {
     return impl_->outputExtent;
+}
+
+uint32_t NeuralTileRenderer::scale() const
+{
+    return impl_->scale;
 }
 
 bool NeuralTileRenderer::valid() const

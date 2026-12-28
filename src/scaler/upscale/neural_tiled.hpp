@@ -10,7 +10,7 @@
 
 namespace openfg::scaler {
 
-/// Selective Vulkan neural 2x renderer for the EASU + neural hybrid.
+/// Selective Vulkan neural renderer for the EASU + neural hybrid.
 ///
 /// The full-frame prepare and PixelShuffle passes run as usual, while each
 /// convolution dispatch skips workgroups outside the selected 128x128 low-res
@@ -42,6 +42,7 @@ public:
 
     vk::ImageView view() const;
     vk::Extent2D outputExtent() const;
+    uint32_t scale() const;
     bool valid() const;
     uint32_t tileCount() const;
 

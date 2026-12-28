@@ -27,6 +27,7 @@ layout(push_constant) uniform Push {
     uint blocksY;
     uint yellowWordOffset;
     uint debugTiles;
+    uint scale;
     float detailGain;
     float neuralSharpen;
 } pc;
@@ -45,7 +46,7 @@ bool blockMasked(uint lowX, uint lowY, uint wordOffset)
 float blendAt(ivec2 pixel)
 {
     const vec2 coord = clamp(
-        (vec2(pixel) + 0.5) * 0.5 - 0.5,
+        (vec2(pixel) + 0.5) / float(max(1u, pc.scale)) - 0.5,
         vec2(0.0),
         vec2(float(pc.lowWidth - 1u), float(pc.lowHeight - 1u)));
     const ivec2 p0 = ivec2(floor(coord));
@@ -67,7 +68,8 @@ vec3 colorAt(ivec2 pixel)
     const ivec2 p = clamp(pixel, ivec2(0),
         ivec2(int(pc.highWidth) - 1, int(pc.highHeight) - 1));
     const vec3 easu = texelFetch(EasuImage, p, 0).rgb;
-    if (!blockMasked(uint(p.x) / 2u, uint(p.y) / 2u, 0u))
+    if (!blockMasked(uint(p.x) / max(1u, pc.scale),
+            uint(p.y) / max(1u, pc.scale), 0u))
         return easu;
     const float blend = blendAt(p);
     if (blend <= 0.0)
@@ -106,8 +108,8 @@ void main()
     if (pixel.x >= int(pc.highWidth) || pixel.y >= int(pc.highHeight))
         return;
 
-    const uint lowX = uint(pixel.x) / 2u;
-    const uint lowY = uint(pixel.y) / 2u;
+    const uint lowX = uint(pixel.x) / max(1u, pc.scale);
+    const uint lowY = uint(pixel.y) / max(1u, pc.scale);
     const bool selected = blockMasked(lowX, lowY, 0u);
     const bool moving = blockMasked(lowX, lowY, pc.yellowWordOffset);
     const float blend = blendAt(pixel);
@@ -125,7 +127,7 @@ void main()
         color = mix(easu, clamp(sharpened, 0.0, 1.0), blend);
     }
     if (pc.debugTiles != 0u) {
-        const uint highTile = max(1u, pc.tileSize * 2u);
+        const uint highTile = max(1u, pc.tileSize * max(1u, pc.scale));
         color = debugOverlay(color, uint(pixel.x), uint(pixel.y),
             selected, moving, highTile);
     }

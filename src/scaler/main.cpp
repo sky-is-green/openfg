@@ -445,11 +445,17 @@ Options parseOptions(int argc, char** argv, Options options)
         if (options.model.empty())
             throw std::runtime_error(
                 "--filter " + options.filter + " needs --model PATH.ofg");
-        if (options.output.width != options.input.width * 2 ||
-            options.output.height != options.input.height * 2)
+        const bool integerScale = (options.output.width ==
+                options.input.width * 2 &&
+                options.output.height == options.input.height * 2) ||
+            (options.output.width == options.input.width * 3 &&
+                options.output.height == options.input.height * 3) ||
+            (options.output.width == options.input.width * 4 &&
+                options.output.height == options.input.height * 4);
+        if (!integerScale)
             throw std::runtime_error(
-                "the v0 neural model is 2x; use 720p -> 1440p or "
-                "1080p -> 4K (1080p -> 1440p is 1.33x, use EASU)");
+                "neural/hybrid output must be input * 2, 3 or 4; "
+                "use EASU/RCAS for fractional ratios such as 1080p -> 1440p");
     } else if (!options.model.empty()) {
         throw std::runtime_error(
             "--model requires --filter neural or --filter hybrid");
