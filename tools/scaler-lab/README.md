@@ -143,6 +143,20 @@ python3 tools/scaler-lab/eval_hybrid.py \
   --out ../openfg-runs/spatial-2x-v3-synthetic/synthetic-test.csv
 ```
 
+Evaluate a candidate against a local validation board (manifest items may
+carry a `category`; game captures stay local):
+
+```sh
+python3 tools/scaler-lab/eval_board.py \
+  --manifest ../openfg-runs/validation-board/dataset.json \
+  --checkpoint ../openfg-runs/spatial-2x-v3-synthetic/best.pt \
+  --gate ../openfg-runs/spatial-2x-v3-synthetic/gate-synthetic-v3.joblib \
+  --gate-json ../openfg-models/spatial-2x-v3-synthetic/gate-synthetic-q0.json \
+  --frame-gate-json ../openfg-models/spatial-2x-v3-synthetic/gate-frame-abstain.json \
+  --min-score 0.8 --budget 0.40 --scaler-gpu build/scaler-gpu \
+  --out-prefix ../openfg-runs/validation-board/candidate
+```
+
 Model packages must pass `python3 tools/model-contract.py <package> \
 --require-expected`. Keep checkpoints and local game-derived artifacts out of
 the repository.
