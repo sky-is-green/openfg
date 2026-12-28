@@ -457,10 +457,10 @@ openfg-scaler --source pipewire --capture window \
 
 Presets: `balanced` = 40% tiles, `quality` = 50%, `low-cost` = 25%;
 `--tile-budget`, `--gate-smoothing`, `--gate-hysteresis`, `--gate-min-score`
-and `--gate-scene-cut` override the defaults. The optional `--frame-gate
-PATH.json` applies a frame-level abstention model over the tile-score
-statistics; below its threshold (from the JSON, or `--frame-gate-threshold F`)
-the whole frame stays on EASU. Unsupported scale/format, gate or model errors,
+(default 0.8) and `--gate-scene-cut` override the defaults. The optional
+`--frame-gate PATH.json` applies a frame-level abstention model over the
+tile-score statistics; below its threshold (from the JSON, or
+`--frame-gate-threshold F`) the whole frame stays on EASU. Unsupported scale/format, gate or model errors,
 frame-gate abstention, low confidence and no selected tiles fall back to
 EASU/RCAS. See [docs/GATE.md](docs/GATE.md) for the pass details and
 measurements.

@@ -17,7 +17,7 @@ struct GateSelectorConfig {
     /// Mean absolute score change that resets the history as a scene cut.
     float sceneCutThreshold{0.35F};
     /// Tiles below this smoothed probability are skipped (EASU fallback).
-    float minScore{0.05F};
+    float minScore{0.80F};
 };
 
 /// Causal top-k tile selector with moving-average smoothing, selection

@@ -53,7 +53,7 @@ struct Options {
     float tileBudget{-1.0F};
     uint32_t gateSmoothing{3};
     float gateHysteresis{0.02F};
-    float gateMinScore{0.05F};
+    float gateMinScore{0.80F};
     float gateSceneCut{0.35F};
     float sharpness{4.0F};
     uint64_t frames{0};
@@ -99,7 +99,7 @@ void usage(const char* argv0)
         << "  --tile-budget N          hybrid tile fraction 0..1 (overrides preset)\n"
         << "  --gate-smoothing N       causal score smoothing frames (default: 3)\n"
         << "  --gate-hysteresis F      selection probability bonus (default: 0.02)\n"
-        << "  --gate-min-score F       skip tiles below this probability (default: 0.05)\n"
+        << "  --gate-min-score F       skip tiles below this probability (default: 0.8)\n"
         << "  --gate-scene-cut F       mean score jump that resets smoothing (default: 0.35)\n"
         << "  --sharpness N            RCAS sharpness 0..20 (default: 4; 0=max)\n"
         << "  --fullscreen             present fullscreen instead of a window\n"

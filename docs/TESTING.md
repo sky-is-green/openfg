@@ -440,12 +440,13 @@ openfg-scaler --source pipewire --capture window \
      beat EASU on HUD/text and motion-heavy scenes without the full-neural
      text/artifact regressions; a low-confidence frame must fall back to EASU.
    - Check tile boundaries for seams and watch `--gate-smoothing 3`/`5` for
-     selection churn. Try `--preset low-cost` and `--preset quality` and
-     `--gate-min-score 0.05`.
-   - If the gate selects harmful tiles on a game, lower `--gate-min-score`
-     (raise the threshold) or report the scene so the gate training data can be
-     extended; the fallback is always safe EASU.
+     selection churn. Try `--preset low-cost`, `--preset quality` and
+     `--gate-min-score 0.8` (the default; lower it to select more tiles).
+   - If the gate still selects harmful tiles, raise `--gate-min-score` toward
+     0.9 or report the scene so the gate training data can be extended; the
+     fallback is always safe EASU.
    - Try the optional `--frame-gate` too: rejected frames should show as
      `fallback(s)` with no neural tiles, and the whole frame should match EASU.
-     The public frame gate is synthetic-trained, so treat rejection on real games
-     as a trade-off and compare with and without it.
+     Its packaged threshold is 0.25; the public frame gate is synthetic-trained,
+     so treat rejection on real games as a trade-off and compare with and
+     without it.

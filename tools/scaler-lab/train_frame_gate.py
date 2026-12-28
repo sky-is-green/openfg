@@ -62,7 +62,7 @@ def main():
     parser.add_argument("--metrics", type=Path)
     parser.add_argument("--name", default="gate-frame-abstain-q0")
     parser.add_argument("--c", type=float, default=1.0)
-    parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument("--threshold", type=float, default=0.25)
     parser.add_argument("--seed", type=int, default=1234)
     args = parser.parse_args()
 

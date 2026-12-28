@@ -361,11 +361,11 @@ Controls:
 
 - `--preset balanced|quality|low-cost`: 40% / 50% / 25% of tiles.
 - `--tile-budget N`: explicit fraction 0..1, overrides the preset.
-- `--gate-smoothing N`, `--gate-hysteresis F`, `--gate-min-score F`,
-  `--gate-scene-cut F`: causal selection and fallback tuning.
+- `--gate-smoothing N`, `--gate-hysteresis F`, `--gate-min-score F` (default
+  0.8), `--gate-scene-cut F`: causal selection and fallback tuning.
 - `--frame-gate PATH.json`, `--frame-gate-threshold F`: optional frame-level
   abstention over `q0_mean/std/p10/p50/p90/max`; the JSON threshold is the
-  default, and the CLI flag overrides it.
+  default (0.25 in the public package), and the CLI flag overrides it.
 
 Each frame, `prepare()` records EASU+RCAS, runs the cached gate feature pass on
 the live low/EASU images, reads the 31 features per tile, scores them with the

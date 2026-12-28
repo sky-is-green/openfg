@@ -108,6 +108,7 @@ python3 tools/scaler-lab/eval_hybrid.py \
   --checkpoint ../openfg-runs/spatial-2x-v2-synthetic/best.pt \
   --gate ../openfg-runs/spatial-2x-v2-synthetic/gate-synthetic.joblib \
   --frame-gate-json ../openfg-runs/spatial-2x-v2-synthetic/gate-frame-abstain.json \
+  --min-score 0.8 \
   --scaler-gpu build/scaler-gpu --split test --dists \
   --out ../openfg-runs/spatial-2x-v2-synthetic/synthetic-test.csv
 ```

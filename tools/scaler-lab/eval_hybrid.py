@@ -104,6 +104,9 @@ def main():
                         metavar="X,Y,W,H",
                         help="Score only this high-resolution crop")
     parser.add_argument("--budgets", default="0.10,0.25,0.40,0.50,0.75,1.0")
+    parser.add_argument("--min-score", type=float, default=0.8,
+                        help="Skip tiles below this gate probability "
+                             "(runtime default: 0.8; pass 0 to disable)")
     parser.add_argument("--model", choices=("logistic", "classifier",
                                             "regressor"), default="logistic")
     parser.add_argument("--device", default="auto")
@@ -200,15 +203,18 @@ def main():
                 methods[f"gate@{budget:.2f}"] = easu
                 methods[f"oracle@{budget:.2f}"] = easu
                 continue
+            eligible = np.flatnonzero(scores >= args.min_score)
             if budget >= 1.0:
-                methods[f"gate@{budget:.2f}"] = easu if reject_frame else neural
+                use_neural = eligible.size > 0 and not reject_frame
+                methods[f"gate@{budget:.2f}"] = neural if use_neural else easu
                 methods[f"oracle@{budget:.2f}"] = neural
                 continue
             count = max(1, int(round(len(rects) * budget)))
-            gate_selected = np.argsort(-scores)[:count]
+            gate_selected = eligible[np.argsort(-scores[eligible])[:count]]
             oracle_selected = np.argsort(-oracle_delta)[:count]
-            methods[f"gate@{budget:.2f}"] = easu if reject_frame else compose(
-                easu, neural, rects, gate_selected, args.feather)
+            methods[f"gate@{budget:.2f}"] = (
+                easu if reject_frame or gate_selected.size == 0 else compose(
+                    easu, neural, rects, gate_selected, args.feather))
             methods[f"oracle@{budget:.2f}"] = compose(
                 easu, neural, rects, oracle_selected, args.feather)
 
