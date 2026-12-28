@@ -90,6 +90,19 @@ performance_mode = false
 # Detect scene cuts and show the current frame instead of blending them.
 safe = true
 
+[scaler]
+# Defaults for the companion openfg-scaler app. Command-line flags override.
+filter = "easu+rcas"
+preset = "balanced"
+tile_size = 16
+sharpness = 4.0
+detail_gain = 1.0
+neural_sharpen = 0.0
+flicker_weight = 0.0
+max_neural_area = 0.06
+model = ""
+gate = ""
+
 [hotkeys]
 # Global shortcuts registered by openfg-tray. Qt key sequence syntax; an
 # empty string disables that shortcut. They act on the active game only.

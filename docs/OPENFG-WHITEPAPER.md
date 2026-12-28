@@ -1062,9 +1062,13 @@ generic output ratios (`--scale 1..4` / `--output WxH`), while neural/hybrid
 rejects anything other than 2x. On the deterministic test pattern (RX 7900 XT,
 headless, 60 frames), EASU+RCAS GPU p50 was 0.351 ms at 720p -> 1440p (2x),
 0.661 ms at 720p -> 2160p (3x), 1.225 ms at 720p -> 2880p (4x) and 0.661 ms
-at 1080p -> 4K (2x). A two-stage x3/x4 prototype (2x hybrid followed by
-EASU/RCAS to the target ratio) is the next benchmark before adding runtime
-support; dedicated 3x/4x neural models would require new training heads.
+at 1080p -> 4K (2x). A GravityMark two-stage x3/x4 prototype (source 640x360,
+2x hybrid then EASU/RCAS to target ratio) was benchmarked against direct
+EASU/RCAS: x3 direct EASU reached LPIPS 0.2222 vs two-stage hybrid 0.2263
+(PSNR 22.98 vs 23.02, SSIM 0.8726 vs 0.8747); x4 direct EASU reached LPIPS
+0.2799 vs 0.2821 (PSNR 22.59 vs 22.69, SSIM 0.8508 vs 0.8549). The two-stage
+path costs roughly 2-4x GPU work, so x3/x4 remains direct EASU/RCAS for now;
+dedicated 3x/4x neural models would require new training heads.
 
 ### 10.4 Neural spatial upscaler: v6 EASU-anchored residual hybrid
 
@@ -1114,7 +1118,9 @@ blocks into a pre-filled EASU image with an inward low-resolution feather; the
 legacy 31-feature logistic gate, OOD/frame abstention and fixed-vector tests
 remain available via `--motion-threshold 0 --tile-size 128`.
 
-**Tuning controls.** The CLI exposes neutral-by-default neural/post controls:
+**Tuning controls.** The CLI exposes neutral-by-default neural/post controls,
+and the same defaults can be stored in the `[scaler]` section of `conf.toml`
+with CLI-over-config precedence:
 `--sharpness F` (baseline EASU RCAS, 0..20), `--detail-gain F` (neural
 residual scale, 0..4, default 1), `--neural-sharpen F` (masked 5-tap cross
 unsharp inside the neural blend only, 0..4, default 0), `--preset`/`--tile-budget`
@@ -1213,9 +1219,10 @@ The companion scaler is not finished:
   candidate (2x only, no universal OOD/frame abstention) with 151.5 fps live
   Spyro 720p -> 1440p performance.
 - The v0 full-neural evidence is a two-game h264 proxy at 7.0 ms p50 GPU for
-  720p -> 1440p; the hybrid path avoids full-frame neural cost. Neural x3/x4,
-  the two-stage hybrid -> EASU benchmark and a config/GUI tuning surface are
-  still open.
+  720p -> 1440p; the hybrid path avoids full-frame neural cost. The x3/x4
+  two-stage benchmark showed direct EASU remains stronger on LPIPS, and the
+  `[scaler]` config surface exists, but GUI/launcher wiring and dedicated
+  neural x3/x4 models remain open.
 - Click-through mouse input is Wayland-only; keyboard focus still needs a
   dedicated real-game test.
 - No HDR, VRR or explicit sync-object wait.

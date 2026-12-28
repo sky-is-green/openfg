@@ -15,6 +15,7 @@
 #include "scaler/capture/pipewire.hpp"
 #endif
 
+#include "config/config.hpp"
 #include "vkutil/vkutil.hpp"
 
 #include <algorithm>
@@ -191,9 +192,12 @@ bool parseBool(std::string_view text)
     throw std::runtime_error("expected on or off, got " + std::string(text));
 }
 
-Options parseOptions(int argc, char** argv)
+Options parseOptions(int argc, char** argv, Options options)
 {
-    Options options;
+    bool modelFromCli = false;
+    bool gateFromCli = false;
+    bool detailGainFromCli = false;
+    bool neuralSharpenFromCli = false;
     for (int index = 1; index < argc; index++) {
         const std::string_view argument{argv[index]};
         if (argument == "--help" || argument == "-h") {
@@ -240,8 +244,10 @@ Options parseOptions(int argc, char** argv)
             options.filter = std::string(nextArg(argc, argv, index, "--filter"));
         } else if (argument == "--model") {
             options.model = std::string(nextArg(argc, argv, index, "--model"));
+            modelFromCli = true;
         } else if (argument == "--gate") {
             options.gate = std::string(nextArg(argc, argv, index, "--gate"));
+            gateFromCli = true;
         } else if (argument == "--frame-gate") {
             options.frameGate = std::string(
                 nextArg(argc, argv, index, "--frame-gate"));
@@ -289,10 +295,12 @@ Options parseOptions(int argc, char** argv)
             options.detailGain = std::stof(
                 std::string(nextArg(argc, argv, index,
                     "--detail-gain")));
+            detailGainFromCli = true;
         } else if (argument == "--neural-sharpen") {
             options.neuralSharpen = std::stof(
                 std::string(nextArg(argc, argv, index,
                     "--neural-sharpen")));
+            neuralSharpenFromCli = true;
         } else if (argument == "--settle-frames") {
             options.settleFrames = static_cast<uint32_t>(std::stoul(
                 std::string(nextArg(argc, argv, index,
@@ -355,6 +363,18 @@ Options parseOptions(int argc, char** argv)
             throw std::runtime_error(
                 "unknown option " + std::string(argument));
         }
+    }
+
+    if (options.filter != "neural" && options.filter != "hybrid" &&
+        !modelFromCli)
+        options.model.clear();
+    if (options.filter != "hybrid" && !gateFromCli)
+        options.gate.clear();
+    if (options.filter != "hybrid") {
+        if (!detailGainFromCli)
+            options.detailGain = 1.0F;
+        if (!neuralSharpenFromCli)
+            options.neuralSharpen = 0.0F;
     }
 
     if (options.source != "test" && options.source != "pipewire" &&
@@ -496,8 +516,25 @@ double percentile(std::vector<double> values, double fraction)
 int main(int argc, char** argv)
 {
     Options options;
+    const auto loaded = openfg::config::load();
+    if (!loaded.error.empty())
+        std::cerr << "openfg-scaler: config warning: " << loaded.error << "\n";
+    Options base;
+    if (loaded.error.empty()) {
+        const auto& scaler = loaded.config.scaler;
+        base.filter = scaler.filter;
+        base.preset = scaler.preset;
+        base.tileSize = scaler.tileSize;
+        base.sharpness = scaler.sharpness;
+        base.detailGain = scaler.detailGain;
+        base.neuralSharpen = scaler.neuralSharpen;
+        base.flickerWeight = scaler.flickerWeight;
+        base.maxNeuralArea = scaler.maxNeuralArea;
+        base.model = scaler.model;
+        base.gate = scaler.gate;
+    }
     try {
-        options = parseOptions(argc, argv);
+        options = parseOptions(argc, argv, base);
     } catch (const std::exception& error) {
         std::cerr << "openfg-scaler: " << error.what() << "\n";
         return EXIT_FAILURE;

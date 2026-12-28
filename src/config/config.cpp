@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -20,9 +21,10 @@ namespace openfg::config {
 namespace {
 
     struct Value {
-        enum class Type { String, Integer, Boolean, Array } type{Type::String};
+        enum class Type { String, Integer, Float, Boolean, Array } type{Type::String};
         std::string string;
         long long integer{};
+        double floating{};
         bool boolean{};
         std::vector<Value> array;
     };
@@ -45,6 +47,13 @@ namespace {
         Value result;
         result.type = Value::Type::Integer;
         result.integer = value;
+        return result;
+    }
+
+    Value makeFloat(double value) {
+        Value result;
+        result.type = Value::Type::Float;
+        result.floating = value;
         return result;
     }
 
@@ -133,7 +142,7 @@ namespace {
                 this->m_pos += 5;
                 return makeBoolean(false);
             }
-            return this->parseInteger();
+            return this->parseNumber();
         }
 
         Value parseBasicString() {
@@ -203,25 +212,51 @@ namespace {
             }
         }
 
-        Value parseInteger() {
+        Value parseNumber() {
             const size_t start = this->m_pos;
             if (this->m_pos < this->m_line.size() && this->m_line[this->m_pos] == '-')
                 this->m_pos++;
+            const size_t integerStart = this->m_pos;
             while (this->m_pos < this->m_line.size() &&
                    std::isdigit(static_cast<unsigned char>(this->m_line[this->m_pos])))
                 this->m_pos++;
-            if (start == this->m_pos)
+            bool floating{false};
+            if (this->m_pos < this->m_line.size() &&
+                this->m_line[this->m_pos] == '.') {
+                floating = true;
+                this->m_pos++;
+                const size_t fractionStart = this->m_pos;
+                while (this->m_pos < this->m_line.size() &&
+                       std::isdigit(static_cast<unsigned char>(this->m_line[this->m_pos])))
+                    this->m_pos++;
+                if (this->m_pos == fractionStart)
+                    this->fail("invalid floating-point number");
+            }
+            if (this->m_pos == integerStart)
                 this->fail("expected a string, number, boolean or array");
             if (this->m_pos < this->m_line.size() &&
-                (this->m_line[this->m_pos] == '.' || this->m_line[this->m_pos] == 'e' ||
-                 this->m_line[this->m_pos] == 'E'))
-                this->fail("floating-point values are not supported");
-
+                (this->m_line[this->m_pos] == 'e' ||
+                 this->m_line[this->m_pos] == 'E')) {
+                floating = true;
+                this->m_pos++;
+                if (this->m_pos < this->m_line.size() &&
+                    (this->m_line[this->m_pos] == '+' ||
+                     this->m_line[this->m_pos] == '-'))
+                    this->m_pos++;
+                const size_t exponentStart = this->m_pos;
+                while (this->m_pos < this->m_line.size() &&
+                       std::isdigit(static_cast<unsigned char>(this->m_line[this->m_pos])))
+                    this->m_pos++;
+                if (this->m_pos == exponentStart)
+                    this->fail("invalid floating-point exponent");
+            }
             const std::string text(this->m_line.substr(start, this->m_pos - start));
             try {
-                return makeInteger(std::stoll(text));
+                if (!floating)
+                    return makeInteger(std::stoll(text));
+                return makeFloat(std::stod(text));
             } catch (...) {
-                this->fail("invalid integer '" + text + "'");
+                this->fail("invalid number '" + text + "'");
             }
         }
 
@@ -295,6 +330,31 @@ namespace {
             return false;
         }
         result = static_cast<int>(value->integer);
+        return true;
+    }
+
+    bool getFloat(const std::vector<std::pair<std::string, Value>>& values,
+        const std::string& section, const std::string& key, float& result,
+        std::string& error) {
+        const Value* value = findValue(values, section, key);
+        if (!value)
+            return true;
+        double number{};
+        if (value->type == Value::Type::Float)
+            number = value->floating;
+        else if (value->type == Value::Type::Integer)
+            number = static_cast<double>(value->integer);
+        else {
+            error = "[" + section + "] " + key + " must be a number";
+            return false;
+        }
+        if (!std::isfinite(number) ||
+            number < -std::numeric_limits<float>::max() ||
+            number > std::numeric_limits<float>::max()) {
+            error = "[" + section + "] " + key + " must be finite";
+            return false;
+        }
+        result = static_cast<float>(number);
         return true;
     }
 
@@ -551,6 +611,49 @@ bool validate(const Config& config, std::string& error) {
             return false;
         }
     }
+    const auto& scaler = config.scaler;
+    static const std::set<std::string> scalerFilters{
+        "easu", "easu+rcas", "passthrough", "neural", "hybrid"
+    };
+    if (!scalerFilters.count(scaler.filter)) {
+        error = "scaler.filter must be easu, easu+rcas, passthrough, neural or hybrid";
+        return false;
+    }
+    if (scaler.preset != "balanced" && scaler.preset != "quality" &&
+        scaler.preset != "low-cost") {
+        error = "scaler.preset must be balanced, quality or low-cost";
+        return false;
+    }
+    if (scaler.tileSize < 8 || scaler.tileSize > 256 ||
+        scaler.tileSize % 8 != 0) {
+        error = "scaler.tile_size must be a multiple of 8 in 8..256";
+        return false;
+    }
+    if (!std::isfinite(scaler.sharpness) ||
+        scaler.sharpness < 0.0F || scaler.sharpness > 20.0F) {
+        error = "scaler.sharpness must be 0..20";
+        return false;
+    }
+    if (!std::isfinite(scaler.detailGain) ||
+        scaler.detailGain < 0.0F || scaler.detailGain > 4.0F) {
+        error = "scaler.detail_gain must be 0..4";
+        return false;
+    }
+    if (!std::isfinite(scaler.neuralSharpen) ||
+        scaler.neuralSharpen < 0.0F || scaler.neuralSharpen > 4.0F) {
+        error = "scaler.neural_sharpen must be 0..4";
+        return false;
+    }
+    if (!std::isfinite(scaler.flickerWeight) ||
+        scaler.flickerWeight < 0.0F) {
+        error = "scaler.flicker_weight must be non-negative";
+        return false;
+    }
+    if (!std::isfinite(scaler.maxNeuralArea) ||
+        scaler.maxNeuralArea < 0.0F || scaler.maxNeuralArea > 1.0F) {
+        error = "scaler.max_neural_area must be 0..1";
+        return false;
+    }
     return true;
 }
 
@@ -590,7 +693,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
                 // saved games list and profiles control activation now.
                 if (section != "openfg" && section != "overlay" &&
                     section != "processes" && section != "video" &&
-                    section != "hotkeys")
+                    section != "hotkeys" && section != "scaler")
                     throw std::runtime_error(
                         path.string() + ":" + std::to_string(lineNumber) +
                         ": unknown section [" + section + "]");
@@ -676,7 +779,11 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "video.processes", "video.multiplier", "video.target_fps",
             "video.performance_mode", "video.safe",
             "hotkeys.toggle_overlay", "hotkeys.pause_generation",
-            "hotkeys.toggle_osd"
+            "hotkeys.toggle_osd",
+            "scaler.filter", "scaler.preset", "scaler.tile_size",
+            "scaler.sharpness", "scaler.detail_gain", "scaler.neural_sharpen",
+            "scaler.flicker_weight", "scaler.max_neural_area", "scaler.model",
+            "scaler.gate"
         };
         for (const auto& [key, value] : values) {
             (void)value;
@@ -723,7 +830,17 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getBool(values, "video", "safe", config.video.safe, error) ||
             !getString(values, "hotkeys", "toggle_overlay", config.hotkeys.toggleOverlay, error) ||
             !getString(values, "hotkeys", "pause_generation", config.hotkeys.pauseGeneration, error) ||
-            !getString(values, "hotkeys", "toggle_osd", config.hotkeys.toggleOsd, error))
+            !getString(values, "hotkeys", "toggle_osd", config.hotkeys.toggleOsd, error) ||
+            !getString(values, "scaler", "filter", config.scaler.filter, error) ||
+            !getString(values, "scaler", "preset", config.scaler.preset, error) ||
+            !getUnsigned(values, "scaler", "tile_size", config.scaler.tileSize, error) ||
+            !getFloat(values, "scaler", "sharpness", config.scaler.sharpness, error) ||
+            !getFloat(values, "scaler", "detail_gain", config.scaler.detailGain, error) ||
+            !getFloat(values, "scaler", "neural_sharpen", config.scaler.neuralSharpen, error) ||
+            !getFloat(values, "scaler", "flicker_weight", config.scaler.flickerWeight, error) ||
+            !getFloat(values, "scaler", "max_neural_area", config.scaler.maxNeuralArea, error) ||
+            !getString(values, "scaler", "model", config.scaler.model, error) ||
+            !getString(values, "scaler", "gate", config.scaler.gate, error))
             throw std::runtime_error(path.string() + ": " + error);
         config.fillFps = static_cast<double>(fillFps);
 
@@ -1218,6 +1335,19 @@ performance_mode = false
 # Detect scene cuts and show the current frame instead of blending them.
 safe = true
 
+[scaler]
+# Defaults for the companion openfg-scaler app. Command-line flags override.
+filter = "easu+rcas"
+preset = "balanced"
+tile_size = 16
+sharpness = 4.0
+detail_gain = 1.0
+neural_sharpen = 0.0
+flicker_weight = 0.0
+max_neural_area = 0.06
+model = ""
+gate = ""
+
 [hotkeys]
 # Global shortcuts registered by openfg-tray. Qt key sequence syntax; an
 # empty string disables that shortcut. They act on the active game only.
@@ -1287,6 +1417,17 @@ std::string toToml(const Config& config) {
     result += std::string("performance_mode = ") +
         (config.video.performanceMode ? "true" : "false") + "\n";
     result += std::string("safe = ") + (config.video.safe ? "true" : "false") + "\n\n";
+    result += "[scaler]\n";
+    result += "filter = " + quote(config.scaler.filter) + "\n";
+    result += "preset = " + quote(config.scaler.preset) + "\n";
+    result += "tile_size = " + std::to_string(config.scaler.tileSize) + "\n";
+    result += "sharpness = " + std::to_string(config.scaler.sharpness) + "\n";
+    result += "detail_gain = " + std::to_string(config.scaler.detailGain) + "\n";
+    result += "neural_sharpen = " + std::to_string(config.scaler.neuralSharpen) + "\n";
+    result += "flicker_weight = " + std::to_string(config.scaler.flickerWeight) + "\n";
+    result += "max_neural_area = " + std::to_string(config.scaler.maxNeuralArea) + "\n";
+    result += "model = " + quote(config.scaler.model) + "\n";
+    result += "gate = " + quote(config.scaler.gate) + "\n\n";
     result += "[hotkeys]\n";
     result += "toggle_overlay = " + quote(config.hotkeys.toggleOverlay) + "\n";
     result += "pause_generation = " + quote(config.hotkeys.pauseGeneration) + "\n";

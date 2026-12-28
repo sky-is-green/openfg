@@ -55,6 +55,18 @@ target_fps = 0
 performance_mode = false
 safe = true
 
+[scaler]
+filter = "hybrid"
+preset = "quality"
+tile_size = 16
+sharpness = 2.5
+detail_gain = 1.25
+neural_sharpen = 0.5
+flicker_weight = 8
+max_neural_area = 0.08
+model = "/models/v6/model.ofg"
+gate = "/models/v6/gate.json"
+
 [hotkeys]
 toggle_overlay = "Meta+Shift+O"
 pause_generation = ""
@@ -105,6 +117,16 @@ int main() {
     expect(parsed.config.overlayOptions.items.size() == 3 &&
         parsed.config.overlayOptions.items[1] == "frametime",
         "overlay items parsed");
+    expect(parsed.config.scaler.filter == "hybrid", "scaler filter parsed");
+    expect(parsed.config.scaler.preset == "quality", "scaler preset parsed");
+    expect(parsed.config.scaler.tileSize == 16, "scaler tile size parsed");
+    expect(parsed.config.scaler.sharpness == 2.5F, "scaler sharpness parsed");
+    expect(parsed.config.scaler.detailGain == 1.25F, "scaler detail gain parsed");
+    expect(parsed.config.scaler.neuralSharpen == 0.5F, "scaler neural sharpen parsed");
+    expect(parsed.config.scaler.flickerWeight == 8.0F, "scaler flicker weight parsed");
+    expect(parsed.config.scaler.maxNeuralArea == 0.08F, "scaler max area parsed");
+    expect(parsed.config.scaler.model == "/models/v6/model.ofg", "scaler model parsed");
+    expect(parsed.config.scaler.gate == "/models/v6/gate.json", "scaler gate parsed");
 
     std::string ffxConfig{CONFIG};
     const auto ffxPosition = ffxConfig.find("generator = \"blend\"");
@@ -201,6 +223,13 @@ int main() {
         roundTrip.config.overlayOptions.font == "compact" &&
         roundTrip.config.overlayOptions.items.size() == 3,
         "round-trip keeps overlay customization");
+    expect(roundTrip.config.scaler.filter == "hybrid" &&
+        roundTrip.config.scaler.preset == "quality" &&
+        roundTrip.config.scaler.sharpness == 2.5F &&
+        roundTrip.config.scaler.detailGain == 1.25F &&
+        roundTrip.config.scaler.neuralSharpen == 0.5F &&
+        roundTrip.config.scaler.maxNeuralArea == 0.08F,
+        "round-trip keeps scaler tuning");
 
     std::string badOverlay{CONFIG};
     const auto opacityPosition = badOverlay.find("opacity = 75");
@@ -254,6 +283,13 @@ int main() {
         std::string("generator = \"blend\"").size(), "generator = \"nope\"");
     expect(!parse(brokenGenerator, "bad-generator.toml").error.empty(),
         "an invalid generator is rejected");
+
+    std::string badScaler{CONFIG};
+    const auto scalerPosition = badScaler.find("detail_gain = 1.25");
+    badScaler.replace(scalerPosition, std::string("detail_gain = 1.25").size(),
+        "detail_gain = 9.0");
+    expect(!parse(badScaler, "bad-scaler.toml").error.empty(),
+        "an out-of-range scaler detail gain is rejected");
 
     std::string broken{CONFIG};
     const auto position = broken.find("multiplier = 4");

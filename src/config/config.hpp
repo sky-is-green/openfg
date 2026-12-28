@@ -48,6 +48,21 @@ struct Config {
         bool safe{true};
     };
 
+    /// Defaults for the standalone `openfg-scaler` companion app. CLI flags
+    /// override these values; model/gate paths are passed through as strings.
+    struct Scaler {
+        std::string filter{"easu+rcas"};
+        std::string preset{"balanced"};
+        unsigned tileSize{16};
+        float sharpness{4.0F};
+        float detailGain{1.0F};
+        float neuralSharpen{0.0F};
+        float flickerWeight{0.0F};
+        float maxNeuralArea{0.06F};
+        std::string model;
+        std::string gate;
+    };
+
     bool enabled{false};
     std::string gpu{"auto"};
     bool crossGpu{false};
@@ -90,6 +105,7 @@ struct Config {
     };
     Hotkeys hotkeys;
     Video video;
+    Scaler scaler;
     /// Effective video-safe flag after applying `video` to this process.
     bool videoSafe{false};
     OverlayOptions overlayOptions;

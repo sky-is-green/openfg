@@ -509,11 +509,16 @@ ghosting, shimmer or HUD issues reported. Residual history was prototyped and
 rejected on real GravityMark pairs (it worsened PSNR/SSIM/LPIPS) and removed.
 
 The neural model is strictly 2x (720p -> 1440p, 1080p -> 4K); 1080p -> 1440p
-remains EASU/RCAS. EASU supports generic integer scaling; a two-stage
-hybrid -> EASU/RCAS path for x3/x4 is the planned next benchmark before any
-runtime support, while dedicated 3x/4x neural models would require new
-training. See [docs/SCALER.md](docs/SCALER.md) and the neural section of
-[docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
+remains EASU/RCAS. EASU supports generic integer scaling. A GravityMark
+two-stage prototype for x3/x4 (2x hybrid -> EASU/RCAS) gave small PSNR/SSIM
+gains but worse LPIPS than direct EASU/RCAS at ~2-4x GPU cost, so x3/x4 stays
+EASU-only for now. See [docs/SCALER.md](docs/SCALER.md) and the neural section
+of [docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
+
+Defaults can also be stored in the `[scaler]` section of `conf.toml`
+(`filter`, `preset`, `tile_size`, `sharpness`, `detail_gain`, `neural_sharpen`,
+`flicker_weight`, `max_neural_area`, `model`, `gate`); CLI flags override
+config values.
 
 ### Legacy EASU + selective neural hybrid (31-feature gate)
 

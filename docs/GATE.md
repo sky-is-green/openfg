@@ -89,6 +89,9 @@ copy EASU bit-for-bit. The active composite supports:
 - `--sharpness F` (default 4, range 0..20): existing RCAS sharpness on the
   EASU baseline before neural compositing.
 
+Defaults for these options and the hybrid filter/model/gate paths can be set in
+the `[scaler]` section of `conf.toml`; CLI flags override config values.
+
 GravityMark reference-pair tuning showed `detail-gain 1.25` improves LPIPS by
 about `0.0005` at a small PSNR cost (`-0.02 dB`), and `neural-sharpen 0.5`
 improves LPIPS by about `0.0008` while slightly improving SSIM, with roughly

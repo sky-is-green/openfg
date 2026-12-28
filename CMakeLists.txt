@@ -169,6 +169,11 @@ if(Python3_Interpreter_FOUND)
       "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_hybrid_runtime.py"
       --root "${CMAKE_CURRENT_SOURCE_DIR}")
   set_tests_properties(hybrid_runtime_local PROPERTIES SKIP_RETURN_CODE 77)
+  add_test(NAME hybrid_v6_local
+    COMMAND ${Python3_EXECUTABLE}
+      "${CMAKE_CURRENT_SOURCE_DIR}/tools/test_hybrid_v6.py"
+      --root "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(hybrid_v6_local PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 add_executable(openfg-gpu-probe

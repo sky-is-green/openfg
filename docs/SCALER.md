@@ -368,9 +368,16 @@ On GravityMark 2560x1440 reference pairs, `--detail-gain 1.25` improved LPIPS
 by about 0.0005 at a small PSNR cost (`-0.02 dB`), and `--neural-sharpen 0.5`
 improved LPIPS by about 0.0008 with slightly better SSIM at ~+0.02-0.03 ms GPU
 p50. Higher sharpen values (1.0-2.0) traded PSNR more heavily; defaults remain
-off until tuned per preference. An `openfg-scaler` config-file section is the
-planned packaging layer for these CLI controls; no GUI/launcher integration is
-claimed yet.
+off until tuned per preference.
+
+`openfg-scaler` loads `[scaler]` defaults from the OpenFG config file
+(`$OPENFG_CONFIG`, else `$XDG_CONFIG_HOME/openfg/conf.toml`) with
+`CLI > config > preset/default` precedence. Supported keys: `filter`, `preset`,
+`tile_size`, `sharpness`, `detail_gain`, `neural_sharpen`, `flicker_weight`,
+`max_neural_area`, `model`, and `gate`. Config-sourced hybrid model/gate/tuning
+values are cleared or reset when CLI flags override `--filter` to a non-hybrid
+path; explicit CLI tuning flags on a non-hybrid filter still error. GUI/tray
+controls for these keys are not wired yet.
 
 ### Integer scales x2 / x3 / x4
 
@@ -387,10 +394,26 @@ EASU+RCAS itself supports generic output ratios via `--scale 1..4` /
 | 1280x720 -> 5120x2880 | 4x | 1.225 ms |
 | 1920x1080 -> 3840x2160 | 2x | 0.661 ms |
 
-Planned x3/x4 neural path: a two-stage prototype (2x hybrid -> EASU/RCAS to
-target ratio) benchmarked on GravityMark before runtime wiring; dedicated
-3x/4x neural models require new training heads/checkpoints and are not
-implemented.
+x3/x4 two-stage prototype benchmark (GravityMark default-camera frames
+19/29/39; source 640x360, 1440p high reference; x3 reference downsampled to
+1080p):
+
+| Path | PSNR | SSIM | LPIPS | GPU p50 (stages) |
+|---|---:|---:|---:|---:|
+| x2 EASU 720p -> 1440p | 27.89 | 0.9568 | 0.0991 | 0.33 ms |
+| x2 hybrid 720p -> 1440p | **28.07** | **0.9581** | **0.0949** | 0.24 prep + 0.46 ms |
+| x3 direct EASU 360p -> 1080p | 22.98 | 0.8726 | **0.2222** | 0.16 ms |
+| x3 two-stage EASU | 22.96 | 0.8734 | 0.2286 | ~0.28 ms |
+| x3 two-stage hybrid | **23.02** | **0.8747** | 0.2263 | 0.24 prep + ~0.62 ms |
+| x4 direct EASU 360p -> 1440p | 22.59 | 0.8508 | **0.2799** | 0.28 ms |
+| x4 two-stage EASU | 22.61 | 0.8538 | 0.2833 | ~0.61 ms |
+| x4 two-stage hybrid | **22.69** | **0.8549** | 0.2821 | 0.24 prep + ~0.79 ms |
+
+Two-stage hybrid gives small PSNR/SSIM gains at x3/x4 but loses to direct
+EASU on LPIPS and costs roughly 2-4x the GPU work, so runtime x3/x4 neural
+support is not being added now; direct EASU/RCAS remains the x3/x4 path.
+Dedicated 3x/4x neural models require new training heads/checkpoints and are
+not implemented.
 
 ### Validation and measured results
 
@@ -399,6 +422,9 @@ implemented.
   categories, DISTS improvements, bounded PSNR/SSIM drops). The newer fine-grid
   DCT attention path has separate GravityMark reference-pair and live-game
   validation below; a full board LPIPS re-run with the DCT path is pending.
+- `tools/test_hybrid_v6.py` (local, skip 77 without the v6 package) checks
+  motion-gated DCT selection, bit-exact EASU outside selected tiles,
+  detail-gain/neural-sharpen isolation, and `[scaler]` config/CLI precedence.
 - GravityMark real-content checks: DCT detail detector captured 34.65% of
   positive neural gain at 6% vs 30.20% for the prior `hf1_max` detector on 12
   real 1440p-reference frames; calibrated flicker weight 8 preserved 99.8% of
