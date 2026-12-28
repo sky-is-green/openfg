@@ -187,7 +187,7 @@ def check_test_vector(root, scale, errors, warnings, require_expected):
                             fail(errors,
                                  f"{path.name}: sha256 {actual} does not "
                                  f"match expected.json")
-                for key in ("easu", "residual"):
+                for key in ("easu", "easu_low", "residual"):
                     entry = expected.get(key)
                     if not isinstance(entry, dict):
                         continue
@@ -253,11 +253,53 @@ def main():
         value = config.get(key)
         if not isinstance(value, str) or "NCHW" not in value:
             fail(errors, f"{config_path.name}: '{key}' must describe NCHW")
+    architecture = raw_config.get("architecture") \
+        if isinstance(raw_config := json.loads(config_path.read_text(
+            encoding="utf-8")) if config_path.is_file() else {}, dict) else {}
+    kind = architecture.get("kind", "spatial")
+    if kind not in ("spatial", "residual", "easu_residual"):
+        fail(errors, f"{config_path.name}: unsupported architecture kind "
+                     f"{kind!r}")
+    if "scale" in architecture and architecture["scale"] != scale:
+        fail(errors, f"{config_path.name}: architecture scale "
+                     f"{architecture['scale']} != top-level scale {scale}")
+    raw_output = raw_config.get("output") if isinstance(raw_config, dict) \
+        else None
+    if isinstance(raw_output, dict) and "scale" in raw_output and \
+            raw_output["scale"] != scale:
+        fail(errors, f"{config_path.name}: output scale "
+                     f"{raw_output['scale']} != top-level scale {scale}")
     if not (root / "model.onnx").is_file():
         fail(errors, f"missing {root / 'model.onnx'}")
     if (root / "model.onnx.data").exists():
         warnings.append(
             "external ONNX weights: ship model.onnx.data with the model")
+    ofg_path = root / "model.ofg"
+    if ofg_path.is_file():
+        try:
+            data = ofg_path.read_bytes()
+            if len(data) < 32 or data[:8] != b"OFGNEUR1":
+                fail(errors, "model.ofg: bad magic or truncated header")
+            else:
+                (ver, ofg_scale, channels, blocks, in_ch, out_ch) = \
+                    struct.unpack("<IIIIII", data[8:32])
+                if ver not in (1, 2):
+                    fail(errors, f"model.ofg: unsupported version {ver}")
+                if ofg_scale != scale:
+                    fail(errors, f"model.ofg: scale {ofg_scale} != {scale}")
+                if out_ch != 3 * scale * scale:
+                    fail(errors, f"model.ofg: output_channels {out_ch} != "
+                                 f"{3 * scale * scale}")
+                expected_in = 6 if kind == "easu_residual" else 3
+                if in_ch != expected_in:
+                    fail(errors, f"model.ofg: input_channels {in_ch} != "
+                                 f"{expected_in}")
+                if ver != (2 if kind in ("residual", "easu_residual") else 1):
+                    fail(errors, "model.ofg: version does not match kind")
+        except OSError as error:
+            fail(errors, f"cannot read model.ofg: {error}")
+    else:
+        warnings.append("no model.ofg runtime weights in package")
 
     check_test_vector(
         root, scale, errors, warnings, args.require_expected)

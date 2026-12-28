@@ -37,6 +37,8 @@ from pathlib import Path
 
 MAGIC = b"OFGNEUR1"
 VERSION = 1
+MAX_CHANNELS = 64
+SUPPORTED_SCALES = (2, 3, 4)
 HEADER = struct.Struct("<8sIIIIII")
 
 
@@ -60,11 +62,11 @@ def load_config(package):
         channels = architecture.get("channels", config.get("channels"))
         blocks = architecture.get("blocks", config.get("blocks"))
         if kind not in ("spatial", "residual", "easu_residual"):
-            fail(f"unsupported model kind {kind!r} for .ofg v2")
-        if not isinstance(scale, int) or scale != 2:
-            fail("the Vulkan runtime only supports scale = 2")
-        if not isinstance(channels, int) or not 1 <= channels <= 20:
-            fail("channels must be an integer from 1 to 20")
+            fail(f"unsupported model kind {kind!r} for .ofg")
+        if not isinstance(scale, int) or scale not in SUPPORTED_SCALES:
+            fail("scale must be 2, 3 or 4")
+        if not isinstance(channels, int) or not 1 <= channels <= MAX_CHANNELS:
+            fail(f"channels must be an integer from 1 to {MAX_CHANNELS}")
         if not isinstance(blocks, int) or not 0 <= blocks <= 64:
             fail("blocks must be an integer from 0 to 64")
         return scale, channels, blocks, name, kind
@@ -88,7 +90,7 @@ def load_initializers(package):
     return model, initializers
 
 
-def check_conv(model):
+def check_conv(model, scale):
     """Verify the conv nodes are the plain 3x3/pad-1 convs the shader expects."""
     convs = [node for node in model.graph.node if node.op_type == "Conv"]
     for node in convs:
@@ -112,10 +114,11 @@ def check_conv(model):
         if node.op_type != "DepthToSpace":
             continue
         attributes = {attribute.name: attribute for attribute in node.attribute}
-        blocksize = attributes["blocksize"].i             if "blocksize" in attributes else 1
+        blocksize = attributes["blocksize"].i \
+            if "blocksize" in attributes else 1
         mode = attributes["mode"].s if "mode" in attributes else b"DCR"
-        if blocksize != 2 or mode != b"CRD":
-            fail(f"{node.name}: only PixelShuffle/CRD 2x is supported")
+        if blocksize != scale or mode != b"CRD":
+            fail(f"{node.name}: only PixelShuffle/CRD {scale}x is supported")
     return convs
 
 
@@ -146,7 +149,7 @@ def main():
     package = args.package.resolve()
     scale, channels, blocks, config_name, kind = load_config(package)
     model, initializers = load_initializers(package)
-    check_conv(model)
+    check_conv(model, scale)
 
     input_channels = 6 if kind == "easu_residual" else 3
     layers = []

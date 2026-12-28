@@ -31,17 +31,13 @@ import gate_common
 import scaler_lab
 
 
-def compose(easu, neural, rects, selected, feather):
-    if feather <= 0:
-        mask = np.zeros(easu.shape[:2], dtype=np.float32)
-        for index in selected:
-            x, y, w, h = rects[index]
-            mask[y * 2:y * 2 + h * 2, x * 2:x * 2 + w * 2] = 1.0
-    else:
-        mask = np.zeros(easu.shape[:2], dtype=np.float32)
-        for index in selected:
-            x, y, w, h = rects[index]
-            mask[y * 2:y * 2 + h * 2, x * 2:x * 2 + w * 2] = 1.0
+def compose(easu, neural, rects, selected, feather, scale=2):
+    mask = np.zeros(easu.shape[:2], dtype=np.float32)
+    for index in selected:
+        x, y, w, h = rects[index]
+        hx, hy, hw, hh = x * scale, y * scale, w * scale, h * scale
+        mask[hy:hy + hh, hx:hx + hw] = 1.0
+    if feather > 0:
         mask = np.clip(gaussian_filter(mask, feather), 0.0, 1.0)
     alpha = mask[..., None]
     return easu * (1.0 - alpha) + neural * alpha
@@ -198,17 +194,18 @@ def main():
             args.limit_per_scene):
         low = scaler_lab.load_image(base / item["low"])
         high = scaler_lab.load_image(base / item["high"])
-        easu = gate_common.run_easu(low, tool, args.sharpness)
+        easu = gate_common.run_easu(low, tool, args.sharpness, scale=scale)
         neural = scaler_lab.neural_upscale(model, low, scale, easu=easu)
         rects = gate_common.tile_rects(
             low.shape[0], low.shape[1], args.tile)
         if cnn_model is not None:
             scores = gate_common.score_tiles_cnn(
-                cnn_model, low, easu, rects, device, args.tile)
+                cnn_model, low, easu, rects, device, args.tile, scale=scale)
         else:
-            maps = gate_common.frame_maps(low, easu, high)
+            maps = gate_common.frame_maps(low, easu, high, scale=scale)
             features = np.asarray(
-                [gate_common.tile_features(maps, *rect) for rect in rects],
+                [gate_common.tile_features(maps, *rect, scale=scale)
+                 for rect in rects],
                 dtype=np.float32)[:, feature_index]
             if args.model == "regressor":
                 scores = gate_model.predict(features)

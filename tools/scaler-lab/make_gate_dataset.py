@@ -37,9 +37,13 @@ def main():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--scaler-gpu", type=Path,
                         help="Path to the app-lane scaler-gpu binary")
+    parser.add_argument("--easu-root", type=Path,
+                        help="Precomputed EASU references (default "
+                             "<manifest dir>/easu); computed via scaler-gpu "
+                             "when missing")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--tile", type=int, default=128,
-                        help="Low-res tile size (high-res is 2x)")
+                        help="Low-res tile size (high-res is scale x)")
     parser.add_argument("--splits", default="train,val,test")
     parser.add_argument("--limit-per-split", type=int, default=0)
     parser.add_argument("--limit-per-scene", type=int, default=0,
@@ -53,8 +57,13 @@ def main():
     args = parser.parse_args()
 
     tool = gate_common.find_scaler_gpu(args.scaler_gpu)
-    if tool is None:
-        raise SystemExit("cannot find scaler-gpu; pass --scaler-gpu")
+    easu_root = None
+    if args.easu_root:
+        easu_root = args.easu_root
+    else:
+        candidate = args.manifest.parent / "easu"
+        if candidate.is_dir():
+            easu_root = candidate
     splits = tuple(part.strip() for part in args.splits.split(",")
                    if part.strip())
     device = scaler_lab.resolve_device(args.device)
@@ -86,9 +95,15 @@ def main():
             args.limit_per_scene):
         low = scaler_lab.load_image(base / item["low"])
         high = scaler_lab.load_image(base / item["high"])
-        if scale != 2:
-            raise SystemExit("this gate pipeline currently assumes 2x")
-        easu = gate_common.run_easu(low, tool, args.sharpness)
+        easu_path = (easu_root / item["high"]) if easu_root else None
+        if easu_path is not None and easu_path.is_file():
+            easu = scaler_lab.load_image(easu_path)
+        else:
+            if tool is None:
+                raise SystemExit(
+                    "missing precomputed EASU reference and no scaler-gpu")
+            easu = gate_common.run_easu(
+                low, tool, args.sharpness, scale=scale)
         if easu.shape[:2] != high.shape[:2]:
             raise SystemExit(
                 f"{item['name']}: EASU {easu.shape[:2]} != "
@@ -98,7 +113,7 @@ def main():
         if item.get("ui_mask"):
             mask = gate_common.load_mask(
                 base / item["ui_mask"], high.shape[1], high.shape[0])
-        maps = gate_common.frame_maps(low, easu, high, mask)
+        maps = gate_common.frame_maps(low, easu, high, mask, scale=scale)
         rects = gate_common.tile_rects(
             low.shape[0], low.shape[1], args.tile)
         easu_patches = []
@@ -111,7 +126,7 @@ def main():
             neural_patches.append(neural[hy:hy + hh, hx:hx + hw])
             high_patches.append(high[hy:hy + hh, hx:hx + hw])
             frame_features.append(
-                gate_common.tile_features(maps, x, y, w, h))
+                gate_common.tile_features(maps, x, y, w, h, scale=scale))
         e_lpips = gate_common.lpips_patches(
             lpips_model, easu_patches, high_patches, args.batch_size)
         n_lpips = gate_common.lpips_patches(
@@ -121,7 +136,7 @@ def main():
                 low_patch = low[y:y + h, x:x + w]
                 easu_patch = easu_patches[index]
                 easu_small = easu_patch.reshape(
-                    h, 2, w, 2, 3).mean(axis=(1, 3))
+                    h, scale, w, scale, 3).mean(axis=(1, 3))
                 size = args.tile
 
                 def pad_tile(image):
@@ -192,6 +207,7 @@ def main():
             "features": gate_common.FEATURE_NAMES,
             "tile_size_lowres": args.tile,
             "tile_size_highres": args.tile * scale,
+            "scale": scale,
             "sharpness": args.sharpness,
             "checkpoint": str(args.checkpoint),
             "frames": frame_count,

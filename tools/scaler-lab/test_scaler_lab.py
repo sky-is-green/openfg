@@ -100,14 +100,18 @@ class ResidualModelTest(unittest.TestCase):
         import torch
         from model import build_residual_model
 
-        model = build_residual_model(scale=2, channels=8, blocks=1).eval()
-        low = torch.rand(1, 3, 12, 16)
-        easu_low = torch.rand(1, 3, 12, 16)
-        with torch.no_grad():
-            residual = model(low, easu_low)
-        self.assertEqual(tuple(residual.shape), (1, 3, 24, 32))
-        self.assertEqual(float(residual.abs().max()), 0.0)
-        self.assertEqual(model.config()["kind"], "easu_residual")
+        for scale in (2, 3, 4):
+            model = build_residual_model(
+                scale=scale, channels=8, blocks=1).eval()
+            low = torch.rand(1, 3, 12, 16)
+            easu_low = torch.rand(1, 3, 12, 16)
+            with torch.no_grad():
+                residual = model(low, easu_low)
+            self.assertEqual(tuple(residual.shape),
+                             (1, 3, 12 * scale, 16 * scale))
+            self.assertEqual(float(residual.abs().max()), 0.0)
+            self.assertEqual(model.config()["kind"], "easu_residual")
+            self.assertEqual(model.config()["scale"], scale)
 
     def test_low_only_residual_model_config(self):
         import torch
@@ -218,6 +222,66 @@ class SyntheticGeneratorTest(unittest.TestCase):
             self.assertIn("ui_mask", items["hard_ui_dark"])
             self.assertIn("ui_mask", items["hard_ui_neon"])
             self.assertNotIn("ui_mask", items["thin_motion"])
+
+
+class ScalePipelineTest(unittest.TestCase):
+    def test_synthetic_v5_scale3_and_4(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for scale, high in ((3, "480x270"), (4, "640x360")):
+                out = root / f"s{scale}"
+                subprocess.run([
+                    sys.executable,
+                    str(Path(__file__).resolve().parent / "gen_synthetic.py"),
+                    "--out", str(out), "--suite", "v5",
+                    "--scenes", "meadow_dawn,val_alpine_lake,test_hud_combat",
+                    "--frames", "1", "--high", high, "--scale", str(scale),
+                    "--seed", "7",
+                ], check=True, capture_output=True, text=True)
+                manifest = json.loads(
+                    (out / "dataset.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["scale"], scale)
+                self.assertEqual(len(manifest["items"]), 3)
+                splits = {item["scene"]: item["split"]
+                          for item in manifest["items"]}
+                self.assertEqual(splits["meadow_dawn"], "train")
+                self.assertEqual(splits["val_alpine_lake"], "val")
+                self.assertEqual(splits["test_hud_combat"], "test")
+                for item in manifest["items"]:
+                    with Image.open(out / item["high"]) as high_img:
+                        hw, hh = high_img.size
+                    with Image.open(out / item["low"]) as low_img:
+                        lw, lh = low_img.size
+                    self.assertEqual((hw, hh), (lw * scale, lh * scale))
+                    self.assertEqual((hw, hh), tuple(
+                        int(v) for v in manifest["high"].split("x")))
+                    self.assertIn("low_method", item)
+                    self.assertIn("degrade", item)
+                    if "ui_mask" in item:
+                        with Image.open(out / item["ui_mask"]) as mask:
+                            self.assertEqual(mask.size, (hw, hh))
+
+    def test_gate_feature_scales(self):
+        import gate_common
+        image = np.random.default_rng(1).random(
+            (24, 32, 3), dtype=np.float32)
+        for scale in (2, 3, 4):
+            up = gate_common.bicubic_scale(image, scale)
+            self.assertEqual(up.shape, (24 * scale, 32 * scale, 3))
+            down = gate_common.box_downsample(up, scale)
+            self.assertEqual(down.shape, image.shape)
+
+    def test_model_contract_v6_package(self):
+        package = (Path(__file__).resolve().parents[3] /
+                   "openfg-models" / "spatial-2x-v6-residual-synthetic")
+        if not package.is_dir():
+            self.skipTest("v6 local package mirror not present")
+        result = subprocess.run([
+            sys.executable,
+            str(Path(__file__).resolve().parents[1] / "model-contract.py"),
+            str(package), "--require-expected",
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

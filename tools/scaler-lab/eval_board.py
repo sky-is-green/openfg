@@ -179,8 +179,9 @@ def main():
     if tool is None:
         raise SystemExit("cannot find scaler-gpu; pass --scaler-gpu")
     device = scaler_lab.resolve_device("auto")
-    model, _ = scaler_lab.load_neural_model(
+    model, model_config = scaler_lab.load_neural_model(
         args.checkpoint, device, fp16=device.type == "cuda")
+    scale = int(model_config.get("scale", 2))
     lpips_model = gate_common.load_lpips(str(device), "alex")
     from piq import DISTS
     dists_model = DISTS().to(scaler_lab.resolve_device("cpu")).eval()
@@ -208,12 +209,12 @@ def main():
     for index, item in enumerate(items):
         low = scaler_lab.load_image(item["low"])
         high = scaler_lab.load_image(item["high"])
-        easu = gate_common.run_easu(low, tool, 4.0)
-        neural = scaler_lab.neural_upscale(model, low, 2, easu=easu)
+        easu = gate_common.run_easu(low, tool, 4.0, scale=scale)
+        neural = scaler_lab.neural_upscale(model, low, scale, easu=easu)
         rects = gate_common.tile_rects(low.shape[0], low.shape[1], 128)
-        maps = gate_common.frame_maps(low, easu, high)
+        maps = gate_common.frame_maps(low, easu, high, scale=scale)
         features_all = np.asarray(
-            [gate_common.tile_features(maps, *r) for r in rects],
+            [gate_common.tile_features(maps, *r, scale=scale) for r in rects],
             dtype=np.float32)
         features = features_all[:, feature_index]
         scores = gate_model.predict_proba(features)[:, 1]
@@ -233,7 +234,8 @@ def main():
         if selected.size == 0:
             hybrid = easu
         else:
-            hybrid = compose(easu, neural, rects, selected, args.feather)
+            hybrid = compose(easu, neural, rects, selected, args.feather,
+                             scale)
         methods = {
             "easu": (easu, 0, False),
             "neural": (neural, 0, False),

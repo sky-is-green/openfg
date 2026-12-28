@@ -43,6 +43,9 @@ from scipy.ndimage import gaussian_filter
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "testdata"))
 from gen_frames import render as render_legacy  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import synthetic_v5  # noqa: E402
+
 RESAMPLE = getattr(Image, "Resampling", Image)
 
 # Scene -> split. The split is by scene, never by frame.
@@ -89,6 +92,10 @@ SPLITS = {
     "hard_ui_dark": "train",
     "hard_ui_neon": "train",
 }
+SPLITS.update(synthetic_v5.V5_SPLITS)
+V5_SCENES = synthetic_v5.V5_SCENES
+V5_RENDERERS = synthetic_v5.RENDERERS
+
 LEGACY = {"pan", "occlude", "zoom", "static", "ghost"}
 EXTRA_SCENES = (
     "blocks_mild", "blocks_strong", "stripes_artifacts", "hard_b", "noise_b",
@@ -1761,17 +1768,42 @@ def legacy_mask(scene, width, height, t):
     return mask
 
 
-def render_frame(scene, t, width, height, seed):
-    """Return (low_rgb, high_rgb, ui_mask_image_or_None) at width x height."""
+def render_frame(scene, t, width, height, seed, scale=2, return_meta=False):
+    """Return (low_rgb, high_rgb, ui_mask_or_None[, meta]) at width x height."""
     high_w, high_h = width, height
-    low_w, low_h = max(1, width // 2), max(1, height // 2)
+    if high_w % scale or high_h % scale:
+        raise ValueError("high dimensions must be divisible by scale")
+    low_w, low_h = max(1, high_w // scale), max(1, high_h // scale)
     if scene in LEGACY:
         rng = np.random.default_rng(seed)
         high = render_legacy(scene, t, high_w, high_h, rng)
         high_img = rgb_image(high)
-        low_img = high_img.resize((low_w, low_h), RESAMPLE.LANCZOS)
         mask = legacy_mask(scene, high_w, high_h, t)
-        return low_img, high_img, mask
+        deg = {
+            "method": "lanczos", "profile": "legacy", "blur": 0.0,
+            "noise": 0.0, "compression": 0.0, "block": 8,
+            "ghost": 0.0, "ghost_dx": 0, "ghost_dy": 0, "tag": "lanczos",
+        }
+        low_img = high_img.resize((low_w, low_h), RESAMPLE.LANCZOS)
+        if scene in ARTIFACT_STRENGTH:
+            low = float_image(low_img)
+            low = compression_like(
+                low, np.random.default_rng(seed + 7001),
+                strength=ARTIFACT_STRENGTH[scene], block=8)
+            low_img = rgb_image(low)
+            deg["compression"] = ARTIFACT_STRENGTH[scene]
+            deg["tag"] = "lanczos+compression"
+        result = (low_img, high_img, mask)
+        return result + (deg,) if return_meta else result
+
+    if scene in V5_RENDERERS:
+        rng = np.random.default_rng(seed)
+        high, mask = synthetic_v5.render_scene(scene, high_w, high_h, t, rng)
+        high_img = rgb_image(high)
+        deg = synthetic_v5.choose_degradation(scene, seed, scale)
+        low_img = synthetic_v5.make_low(high_img, scale, deg, seed)
+        result = (low_img, high_img, mask)
+        return result + (deg,) if return_meta else result
 
     renderer = NEW_RENDERERS[scene]
     rng = np.random.default_rng(seed)
@@ -1781,13 +1813,21 @@ def render_frame(scene, t, width, height, seed):
     # noise/compression scenes, deterministic block/ringing artifacts are
     # added to the low input while the high target stays clean.
     low_img = high_img.resize((low_w, low_h), RESAMPLE.LANCZOS)
+    deg = {
+        "method": "lanczos", "profile": "legacy", "blur": 0.0,
+        "noise": 0.0, "compression": 0.0, "block": 8,
+        "ghost": 0.0, "ghost_dx": 0, "ghost_dy": 0, "tag": "lanczos",
+    }
     if scene in ARTIFACT_STRENGTH:
         low = float_image(low_img)
         low = compression_like(
             low, np.random.default_rng(seed + 7001),
             strength=ARTIFACT_STRENGTH[scene], block=8)
         low_img = rgb_image(low)
-    return low_img, high_img, mask
+        deg["compression"] = ARTIFACT_STRENGTH[scene]
+        deg["tag"] = "lanczos+compression"
+    result = (low_img, high_img, mask)
+    return result + (deg,) if return_meta else result
 
 
 def parse_size(value):
@@ -1811,6 +1851,8 @@ def main():
                         help="High-resolution size, e.g. 1280x720.")
     parser.add_argument("--scale", type=int, choices=(2, 3, 4), default=2)
     parser.add_argument("--seed", type=int, default=1234)
+    parser.add_argument("--suite", choices=("v4", "v5"), default="v4",
+                        help="v4 legacy scenes or the expanded v5 corpus.")
     parser.add_argument("--scenes", default="",
                         help="Optional comma-separated subset of scenes.")
     parser.add_argument("--gate-extra", action="store_true",
@@ -1819,20 +1861,53 @@ def main():
                         help="Include the procedural stylized training scenes.")
     parser.add_argument("--ui", action="store_true",
                         help="Include UI menu and thin-motion training scenes.")
+    parser.add_argument("--shard-index", type=int, default=0,
+                        help="Optional scene shard index for parallel runs.")
+    parser.add_argument("--shard-count", type=int, default=1,
+                        help="Optional number of scene shards.")
+    parser.add_argument("--merge-manifests", type=Path, nargs="*",
+                        help="Merge pre-generated shard manifests into --out "
+                             "without rendering (for parallel generation).")
     args = parser.parse_args()
     if args.frames < 1:
         raise SystemExit("--frames must be positive")
-    if args.scale != 2:
-        raise SystemExit(
-            "the expanded synthetic generator currently supports --scale 2")
+    if args.scale not in (2, 3, 4):
+        raise SystemExit("--scale must be 2, 3 or 4")
     high_w, high_h = args.high
     if high_w % args.scale or high_h % args.scale:
         raise SystemExit("--high dimensions must be divisible by --scale")
-    scenes = EXTRA_SCENES if args.gate_extra else SCENES
-    if args.stylized:
-        scenes = tuple(scenes) + STYLIZED_SCENES
-    if args.ui:
-        scenes = tuple(scenes) + UI_SCENES
+    if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
+        raise SystemExit("--shard-index must be in [0, --shard-count)")
+    low_w, low_h = high_w // args.scale, high_h // args.scale
+
+    if args.merge_manifests:
+        merged = []
+        base_info = None
+        for shard_path in args.merge_manifests:
+            shard = json.loads(shard_path.read_text(encoding="utf-8"))
+            if base_info is None:
+                base_info = {key: value for key, value in shard.items()
+                             if key != "items"}
+            merged.extend(shard["items"])
+        merged.sort(key=lambda item: item["name"])
+        manifest = dict(base_info or {})
+        manifest["items"] = merged
+        manifest["scene_count"] = len(
+            {item.get("scene", "") for item in merged})
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "dataset.json").write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        print(f"merged {len(merged)} pair(s) into {args.out / 'dataset.json'}")
+        return 0
+
+    if args.suite == "v5":
+        scenes = V5_SCENES
+    else:
+        scenes = EXTRA_SCENES if args.gate_extra else SCENES
+        if args.stylized:
+            scenes = tuple(scenes) + STYLIZED_SCENES
+        if args.ui:
+            scenes = tuple(scenes) + UI_SCENES
     if args.scenes:
         requested = tuple(part.strip() for part in args.scenes.split(",")
                           if part.strip())
@@ -1840,7 +1915,8 @@ def main():
         if missing:
             raise SystemExit("unknown scene(s): " + ", ".join(missing))
         scenes = requested
-    low_w, low_h = high_w // args.scale, high_h // args.scale
+    scenes = tuple(scene for index, scene in enumerate(scenes)
+                   if index % args.shard_count == args.shard_index)
 
     high_root = args.out / "high"
     low_root = args.out / "low"
@@ -1856,28 +1932,40 @@ def main():
         has_mask = False
         for frame in range(args.frames):
             t = 0.5 if args.frames == 1 else frame / (args.frames - 1)
-            seed = args.seed + scene_index * 100003 + frame * 17
-            low_img, high_img, mask = render_frame(
-                scene, t, high_w, high_h, seed)
+            if args.suite == "v5":
+                # Seed from the global suite index so sharded runs are
+                # identical to an unsharded run, and mix in the scene name so
+                # degradation schedules differ across families.
+                global_index = V5_SCENES.index(scene)
+                seed = args.seed + global_index * 100003 + frame * 17 + \
+                    sum(ord(c) for c in scene) * 7919
+            else:
+                seed = args.seed + scene_index * 100003 + frame * 17
+            low_img, high_img, mask, meta = render_frame(
+                scene, t, high_w, high_h, seed, scale=args.scale,
+                return_meta=True)
             name = f"{frame:04d}.png"
             high_path = scene_high / name
             low_path = scene_low / name
-            high_img.save(high_path)
-            low_img.save(low_path)
+            high_img.save(high_path, compress_level=1)
+            low_img.save(low_path, compress_level=1)
             item = {
                 "name": f"synthetic/{scene}/{frame:04d}",
-                "game": "synthetic-v2",
+                "game": f"synthetic-v{args.scale}",
                 "scene": scene,
+                "family": scene,
                 "split": split,
                 "low": str(low_path.relative_to(args.out)),
                 "high": str(high_path.relative_to(args.out)),
                 "fps": 60,
                 "hdr": False,
+                "low_method": meta["method"],
+                "degrade": meta["tag"],
             }
             if mask is not None and mask.getbbox() is not None:
                 scene_mask.mkdir(parents=True, exist_ok=True)
                 mask_path = scene_mask / name
-                mask.save(mask_path)
+                mask.save(mask_path, compress_level=1)
                 item["ui_mask"] = str(mask_path.relative_to(args.out))
                 has_mask = True
             items.append(item)
@@ -1885,18 +1973,32 @@ def main():
               + (" + mask" if has_mask else ""), flush=True)
 
     manifest = {
-        "name": "synthetic-scaler-lab-v4" if args.ui and args.stylized
-                else "synthetic-scaler-lab-v3" if args.stylized
-                else "synthetic-scaler-lab-v2",
+        "name": ("synthetic-scaler-lab-v5" if args.suite == "v5" else
+                 "synthetic-scaler-lab-v4" if args.ui and args.stylized else
+                 "synthetic-scaler-lab-v3" if args.stylized else
+                 "synthetic-scaler-lab-v2"),
+        "suite": args.suite,
         "license": "MIT (procedural generator and generated pixels)",
-        "scale": 2,
+        "generator": "tools/scaler-lab/gen_synthetic.py",
+        "scale": args.scale,
         "high": f"{high_w}x{high_h}",
         "low": f"{low_w}x{low_h}",
+        "seed": args.seed,
+        "frames_per_scene": args.frames,
+        "scene_count": len(scenes),
+        "data_statement": (
+            "Deterministic procedural synthetic frames rendered from "
+            "numpy/Pillow primitives and the Pillow default font; no game "
+            "captures, external images or external fonts."),
         "items": items,
     }
-    (args.out / "dataset.json").write_text(
+    args.out.mkdir(parents=True, exist_ok=True)
+    manifest_name = "dataset.json" if args.shard_count == 1 else (
+        f"dataset.shard-{args.shard_index:02d}-of-{args.shard_count:02d}.json")
+    manifest_path = args.out / manifest_name
+    manifest_path.write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"{len(items)} pair(s), manifest {args.out / 'dataset.json'}")
+    print(f"{len(items)} pair(s), manifest {manifest_path}")
     return 0
 
 

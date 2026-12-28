@@ -31,6 +31,7 @@ Example:
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -74,6 +75,12 @@ def main():
     parser.add_argument("--scaler-gpu", type=Path,
                         help="scaler-gpu binary used to build EASU test vectors "
                              "for residual models")
+    parser.add_argument("--gate-json", type=Path,
+                        help="Optional portable gate JSON to bundle")
+    parser.add_argument("--gate-metrics", type=Path,
+                        help="Optional gate metrics JSON to bundle")
+    parser.add_argument("--gate-config", type=Path,
+                        help="Optional gate training config JSON to bundle")
     args = parser.parse_args()
 
     base, manifest = scaler_lab.load_manifest(args.manifest)
@@ -86,8 +93,11 @@ def main():
         args.checkpoint, map_location="cpu", weights_only=False)
     config = payload.get("config", {})
     model_config = config.get("model")
-    if not model_config or int(model_config.get("scale", 0)) != 2:
-        raise SystemExit("checkpoint must contain a 2x model config")
+    if not model_config:
+        raise SystemExit("checkpoint has no config.model")
+    scale = int(model_config.get("scale", 0))
+    if scale not in (2, 3, 4):
+        raise SystemExit("checkpoint must contain a 2x/3x/4x model config")
     kind = model_config.get("kind", "spatial")
     if kind not in ("spatial", "residual", "easu_residual"):
         raise SystemExit(f"unsupported model kind {kind!r}")
@@ -113,8 +123,8 @@ def main():
 
     low = scaler_lab.load_image(base / item["low"])
     high = scaler_lab.load_image(base / item["high"])
-    if high.shape[:2] != (low.shape[0] * 2, low.shape[1] * 2):
-        raise SystemExit("test item does not match 2x")
+    if high.shape[:2] != (low.shape[0] * scale, low.shape[1] * scale):
+        raise SystemExit(f"test item does not match {scale}x")
     tensor = torch.from_numpy(np.ascontiguousarray(low)).permute(
         2, 0, 1).unsqueeze(0).float()
     easu = None
@@ -125,12 +135,15 @@ def main():
             raise SystemExit(
                 "residual model packaging needs scaler-gpu; pass "
                 "--scaler-gpu build/scaler-gpu")
-        easu = gate_common.run_easu(low, tool, 4.0)
+        easu = gate_common.run_easu(low, tool, 4.0, scale=scale)
         easu_low_tensor = None
         if kind == "easu_residual":
             eh, ew = easu.shape[:2]
-            easu_low = easu[:eh - eh % 2, :ew - ew % 2].reshape(
-                eh // 2, 2, ew // 2, 2, 3).mean(axis=(1, 3))
+            if eh % scale or ew % scale:
+                raise SystemExit(
+                    f"EASU output {ew}x{eh} is not divisible by {scale}")
+            easu_low = easu[:eh, :ew].reshape(
+                eh // scale, scale, ew // scale, scale, 3).mean(axis=(1, 3))
             easu_low_tensor = torch.from_numpy(np.ascontiguousarray(
                 easu_low)).permute(2, 0, 1).unsqueeze(0).float()
         with torch.inference_mode():
@@ -159,7 +172,7 @@ def main():
     expected = {
         "name": args.name,
         "version": args.version,
-        "scale": 2,
+        "scale": scale,
         "item": item["name"],
         "input": {"file": "input.npy", "layout": "NCHW",
                   "shape": list(tensor.shape),
@@ -197,7 +210,8 @@ def main():
             expected["easu_low"] = {
                 "file": "easu_low.npy", "layout": "NCHW",
                 "shape": [1, 3, low.shape[0], low.shape[1]],
-                "note": "2x box-downsampled EASU baseline matching ONNX input",
+                "note": f"{scale}x {scale} box-downsampled EASU baseline "
+                        "matching ONNX input",
                 "sha256": sha256(easu_low_npy)}
             vector_files.append("easu_low.npy")
         expected["expected"]["note"] = (
@@ -210,8 +224,8 @@ def main():
             "# Fixed test vector\n\n"
             "- `input.npy`: NCHW float32 low input for the model.\n"
             "- `easu.npy`: NCHW float32 EASU+RCAS baseline for `input.npy`.\n"
-            "- `easu_low.npy`: NCHW float32 2x box-downsampled EASU baseline "
-            "for 6-channel models (when present).\n"
+            f"- `easu_low.npy`: NCHW float32 {scale}x{scale} box-downsampled "
+            "EASU baseline for 6-channel models (when present).\n"
             "- `residual.npy`: NCHW float32 raw model output (ONNX).\n"
             "- `output.npy`: expected NCHW float32 final output "
             "`clamp(easu + residual)`.\n"
@@ -241,12 +255,13 @@ def main():
             training_config[key] = Path(training_config[key]).name
     architecture = {
         "kind": kind,
-        "scale": int(data.get("scale", 2)),
+        "scale": scale,
         "channels": int(data.get("channels", 0)),
         "blocks": int(data.get("blocks", 0)),
         "parameters": int(sum(p.numel() for p in model.parameters())),
         "pixel_shuffle": True,
         "fully_convolutional": True,
+        **({"residual_min": RESIDUAL_MIN} if residual else {}),
     }
     data_path = Path(str(onnx_path) + ".data")
     model_config_json = {
@@ -254,6 +269,9 @@ def main():
         "version": args.version,
         "status": "synthetic/permissive-only public candidate",
         "license": args.license,
+        "scale": scale,
+        "color_space": "srgb",
+        "hdr": False,
         "architecture": architecture,
         "input": {
             "name": "low", "layout": "NCHW", "dtype": "float32",
@@ -264,13 +282,13 @@ def main():
         "output": ({
             "name": "residual", "layout": "NCHW", "dtype": "float32",
             "color_space": "sRGB", "range": [-1.0, 1.0], "channels": 3,
-            "scale": 2, "dynamic_batch": True, "dynamic_height": True,
+            "scale": scale, "dynamic_batch": True, "dynamic_height": True,
             "dynamic_width": True, "clamp": False, "anchor": "easu",
             "residual_min": RESIDUAL_MIN,
         } if residual else {
             "name": "high", "layout": "NCHW", "dtype": "float32",
             "color_space": "sRGB", "range": [0.0, 1.0], "channels": 3,
-            "scale": 2, "dynamic_batch": True, "dynamic_height": True,
+            "scale": scale, "dynamic_batch": True, "dynamic_height": True,
             "dynamic_width": True, "clamp": True,
         }),
         "onnx": {
@@ -286,11 +304,13 @@ def main():
             "file": "model.ofg",
             "sha256": "",
             "format": ("OFGNEUR1 v2 residual over EASU "
-                       f"({6 if kind == 'easu_residual' else 3} input channels)"
-                       if residual else "OFGNEUR1 v1"),
+                       f"({6 if kind == 'easu_residual' else 3} input channels, "
+                       f"{scale}x)"
+                       if residual else f"OFGNEUR1 v1 ({scale}x)"),
         },
         "tiling": {
-            "safe": True, "halo_lowres": 16, "halo_highres": 32,
+            "safe": True, "halo_lowres": 16,
+            "halo_highres": 16 * scale,
             "note": "Fully convolutional 3x3 network; selected tiles use "
                     "the full-frame receptive field in the runtime hybrid.",
         },
@@ -306,7 +326,8 @@ def main():
             "captures_redistributed": False,
         },
         "test_vector": "test-vector/expected.json",
-        "fallback": "EASU/RCAS; HDR/10-bit and non-2x paths are out of scope",
+        "fallback": ("EASU/RCAS; HDR/10-bit and mismatched scales stay on "
+                     "EASU/RCAS"),
     }
     (out / "config.json").write_text(
         json.dumps(model_config_json, indent=2) + "\n", encoding="utf-8")
@@ -316,18 +337,63 @@ def main():
                                        / "model-ofg.py"), str(out)],
                    check=True)
     model_config_json["ofg"]["sha256"] = sha256(out / "model.ofg")
+    extra_files = []
+    if args.gate_json:
+        gate_name = args.gate_json.name
+        shutil.copy2(args.gate_json, out / gate_name)
+        extra_files.append(gate_name)
+        gate = json.loads(args.gate_json.read_text(encoding="utf-8"))
+        gate_info = {
+            "file": gate_name,
+            "sha256": sha256(out / gate_name),
+            "features": len(gate.get("feature_names", [])),
+            "license": args.license,
+            "note": "synthetic-only tile gate; no OOD/frame abstention bundled",
+        }
+        if "min_score" in gate:
+            gate_info["min_score"] = gate["min_score"]
+        for key, path in (("metrics", args.gate_metrics),
+                          ("training", args.gate_config)):
+            if not path:
+                continue
+            copied = out / path.name
+            shutil.copy2(path, copied)
+            extra_files.append(path.name)
+            gate_info[key] = path.name
+        model_config_json["gate"] = gate_info
     (out / "config.json").write_text(
         json.dumps(model_config_json, indent=2) + "\n", encoding="utf-8")
 
     files = ["model.onnx", "model.ofg", "config.json"]
     if data_path.is_file():
         files.append("model.onnx.data")
+    files += extra_files
+    split_counts = {}
+    for entry in manifest["items"]:
+        split = entry.get("split", "")
+        split_counts[split] = split_counts.get(split, 0) + 1
+    scene_families = sorted({entry.get("scene", "") for entry in
+                             manifest["items"]})
     provenance = {
         "generator": str(Path(__file__).resolve().relative_to(
             Path(__file__).resolve().parents[2])),
         "checkpoint": args.checkpoint.name,
         "checkpoint_sha256": sha256(args.checkpoint),
         "manifest": Path(args.manifest).name,
+        "manifest_sha256": sha256(args.manifest),
+        "dataset": {
+            "name": manifest.get("name", ""),
+            "suite": manifest.get("suite", ""),
+            "scale": scale,
+            "high": manifest.get("high", ""),
+            "low": manifest.get("low", ""),
+            "seed": manifest.get("seed"),
+            "frames_per_scene": manifest.get("frames_per_scene"),
+            "scene_families": len(scene_families),
+            "split_counts": split_counts,
+            "license": manifest.get("license", ""),
+            "generator": manifest.get("generator", ""),
+        },
         "test_item": item["name"],
         "data_statement": args.data_statement,
         "license": args.license,
