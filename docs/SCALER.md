@@ -328,8 +328,9 @@ scale-aware gate JSON contract; residual models are accepted only by
 `--filter hybrid`.
 
 Synthetic demo strips from the public package test vectors (EASU / v7 hybrid /
-reference): [2x](assets/neural-v7/x2.jpg), [3x](assets/neural-v7/x3.jpg),
-[4x](assets/neural-v7/x4.jpg).
+native high-resolution reference, with an identical crop region across panels;
+the runtime sees only the low-resolution input): [2x](assets/neural-v7/x2.jpg),
+[3x](assets/neural-v7/x3.jpg), [4x](assets/neural-v7/x4.jpg).
 
 The sparse runtime's active-block halo is derived from network depth (12
 convolution layers for 5 residual blocks need a 2-block/16px low-res halo,

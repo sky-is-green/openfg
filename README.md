@@ -652,8 +652,10 @@ synthetic-v5 test results (256 frames, 8 families):
 | 4x | **v7** | **26.719** | **0.8869** | **0.18298** | **0.11615** |
 
 Per-multiplier synthetic demo strips (public package test-vector frame;
-EASU / v7 hybrid / reference): [2x](docs/assets/neural-v7/x2.jpg),
-[3x](docs/assets/neural-v7/x3.jpg), [4x](docs/assets/neural-v7/x4.jpg).
+EASU / v7 hybrid / native high-resolution reference, using the same crop
+region in every panel; the model receives only the low-resolution input):
+[2x](docs/assets/neural-v7/x2.jpg), [3x](docs/assets/neural-v7/x3.jpg),
+[4x](docs/assets/neural-v7/x4.jpg).
 
 Sparse runtime on the local 40-frame GravityMark validation sequence (balanced
 preset, RX 7900 XT): x2 GPU p50 8.14 ms, prepare 0.53 ms; x3 3.55 ms / 0.25 ms;

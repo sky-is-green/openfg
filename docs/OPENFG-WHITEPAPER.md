@@ -1157,7 +1157,9 @@ EASU; the actual runtime sparse path (balanced preset, 6% area cap) measured
 on frames 19/29/39 improves PSNR 27.893->28.142 / 22.975->23.024 /
 22.586->22.666 dB and LPIPS 0.09909->0.09430 / 0.22219->0.21594 /
 0.27990->0.27449, with bit-exact EASU outside selected fine tiles. Demo
-strips from the public test vectors: [x2](assets/neural-v7/x2.jpg),
+strips from the public test vectors (EASU / v7 hybrid / native high-resolution
+reference, same crop region across panels; the runtime sees only the
+low-resolution input): [x2](assets/neural-v7/x2.jpg),
 [x3](assets/neural-v7/x3.jpg), [x4](assets/neural-v7/x4.jpg).
 
 The sparse runtime's active-block halo is 16 low-res pixels (2 blocks) for the
