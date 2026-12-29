@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Helpers shared by the scaler part of openfg Control and its tests."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+
+def scaler_path():
+    env = os.environ.get("OPENFG_SCALER")
+    if env and Path(env).is_file():
+        return env
+    repo = Path(__file__).resolve().parent.parent
+    candidates = [
+        str(repo / "build" / "openfg-scaler"),
+        str(Path.home() / ".local" / "bin" / "openfg-scaler"),
+        shutil.which("openfg-scaler"),
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    return None
+
+
+def _read_json_dict(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def scaler_model_details(model_text: str, gate_text: str) -> dict:
+    """Inspect selected model/gate files for the GUI status line."""
+    model = Path(model_text.strip()).expanduser() if model_text.strip() else None
+    gate = Path(gate_text.strip()).expanduser() if gate_text.strip() else None
+    metadata = (_read_json_dict(model.parent / "config.json")
+                if model is not None else {})
+    gate_data = _read_json_dict(gate) if gate is not None else {}
+    scale = None
+    for source in (metadata, gate_data):
+        value = source.get("scale")
+        if isinstance(value, int) and not isinstance(value, bool) and \
+                2 <= value <= 4:
+            scale = value
+            break
+    return {
+        "model": model,
+        "gate": gate,
+        "model_exists": bool(model and model.is_file()),
+        "gate_exists": bool(gate and gate.is_file()),
+        "scale": scale,
+        "name": str(metadata.get("name") or
+                    (model.parent.name if model else "")),
+        "version": str(metadata.get("version") or ""),
+    }
+
+
+def parse_size(text: str, label: str = "size") -> tuple[int, int]:
+    match = re.fullmatch(r"\s*(\d+)\s*[xX]\s*(\d+)\s*", text or "")
+    if not match:
+        raise ValueError(f"{label} must be WIDTHxHEIGHT, for example 1280x720")
+    width, height = int(match.group(1)), int(match.group(2))
+    if not (1 <= width <= 16384 and 1 <= height <= 16384):
+        raise ValueError(f"{label} dimensions must be 1..16384")
+    return width, height
+
+
+def parse_crop(text: str) -> str:
+    value = (text or "").strip()
+    if not value:
+        return ""
+    match = re.fullmatch(
+        r"\s*(\d+)\s*[xX]\s*(\d+)\s*\+\s*(\d+)\s*\+\s*(\d+)\s*",
+        value)
+    if not match:
+        raise ValueError(
+            "crop must be WIDTHxHEIGHT+X+Y, for example 1280x720+0+28")
+    return f"{int(match.group(1))}x{int(match.group(2))}+" \
+        f"{int(match.group(3))}+{int(match.group(4))}"
+
+
+def _format_number(value, default: float) -> str:
+    try:
+        return f"{float(value):g}"
+    except (TypeError, ValueError):
+        return f"{default:g}"
+
+
+def build_scaler_args(settings: dict, *, source: str = "pipewire",
+                      capture: str = "window", input_size: str = "1280x720",
+                      output_size: str = "2560x1440", crop: str = "",
+                      fullscreen: bool = True, gpu: str = "auto",
+                      test: bool = False) -> list[str]:
+    """Build explicit openfg-scaler flags from the current Control values."""
+    args: list[str] = []
+    if test:
+        args += ["--headless", "--source", "test", "--frames", "12"]
+    elif source == "test":
+        args += ["--source", "test"]
+    else:
+        args += ["--source", "pipewire", "--capture",
+                 capture if source != "monitor" else "monitor"]
+        if crop:
+            args += ["--crop", crop]
+    args += ["--input", input_size, "--output", output_size]
+    if not test:
+        args.append("--fullscreen" if fullscreen else "--windowed")
+    if gpu and gpu.strip() and gpu.strip().lower() != "auto":
+        args += ["--gpu", gpu.strip()]
+    sharpness = _format_number(settings.get("scaler_sharpness", 4.0), 4.0)
+    if settings.get("scaler_neural_enabled"):
+        args += ["--filter", "hybrid",
+                 "--model", str(settings.get("scaler_model", "")).strip(),
+                 "--gate", str(settings.get("scaler_gate", "")).strip(),
+                 "--preset", str(settings.get("scaler_preset", "balanced")),
+                 "--tile-size", str(int(settings.get("scaler_tile_size", 16))),
+                 "--sharpness", sharpness,
+                 "--detail-gain", _format_number(
+                     settings.get("scaler_detail_gain", 1.0), 1.0),
+                 "--neural-sharpen", _format_number(
+                     settings.get("scaler_neural_sharpen", 0.0), 0.0),
+                 "--flicker-weight", _format_number(
+                     settings.get("scaler_flicker_weight", 0.0), 0.0),
+                 "--max-neural-area", _format_number(
+                     settings.get("scaler_max_neural_area", 0.06), 0.06)]
+    else:
+        filter_value = str(
+            settings.get("scaler_filter", "easu+rcas") or "easu+rcas")
+        if filter_value not in ("easu", "easu+rcas", "passthrough"):
+            filter_value = "easu+rcas"
+        args += ["--filter", filter_value, "--sharpness", sharpness]
+    return args
+
+
+def run_scaler_check(settings: dict, timeout: int = 40) -> tuple[bool, str]:
+    """Run a short headless test of the selected scaler path on this PC."""
+    binary = scaler_path()
+    if not binary:
+        return False, ("openfg-scaler was not found. Build or install the "
+                       "companion scaler first.")
+    details = scaler_model_details(
+        str(settings.get("scaler_model", "")),
+        str(settings.get("scaler_gate", "")))
+    scale = details.get("scale") or 2
+    try:
+        scale = int(scale)
+    except (TypeError, ValueError):
+        scale = 2
+    if scale not in (2, 3, 4):
+        scale = 2
+    input_size = "320x180"
+    output_size = f"{320 * scale}x{180 * scale}"
+    args = build_scaler_args(settings, source="test", input_size=input_size,
+                             output_size=output_size, test=True)
+    try:
+        proc = subprocess.run(
+            [binary, *args], capture_output=True, text=True,
+            timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "Scaler setup test timed out."
+    except OSError as error:
+        return False, f"Cannot run {binary}: {error}"
+    output = ((proc.stdout or "") + ("\n" + proc.stderr
+                                     if proc.stderr else "")).strip()
+    if proc.returncode == 0:
+        lines = [line for line in output.splitlines() if line.strip()]
+        summary = "\n".join(lines[-6:])
+        return True, summary or "Scaler test completed."
+    lines = [line for line in output.splitlines() if line.strip()]
+    detail = "\n".join(lines[-12:]) or f"exit code {proc.returncode}"
+    return False, detail
+
+

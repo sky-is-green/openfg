@@ -168,6 +168,17 @@ FIELD_LABELS = {
     "hotkey_toggle_overlay": "Hotkey: toggle overlay",
     "hotkey_pause_generation": "Hotkey: pause/resume",
     "hotkey_toggle_osd": "Hotkey: show/hide OSD",
+    "scaler_neural_enabled": "Enable neural upscaling (opt-in)",
+    "scaler_filter": "Scaler filter",
+    "scaler_preset": "Neural tile preset",
+    "scaler_tile_size": "Neural tile size (px)",
+    "scaler_sharpness": "Baseline RCAS sharpness",
+    "scaler_detail_gain": "Neural detail gain",
+    "scaler_neural_sharpen": "Neural sharpening",
+    "scaler_flicker_weight": "Flicker penalty weight",
+    "scaler_max_neural_area": "Max neural area (0..1)",
+    "scaler_model": "Model file (.ofg)",
+    "scaler_gate": "Gate file (.json)",
 }
 
 GROUP_LABELS = {
@@ -176,6 +187,7 @@ GROUP_LABELS = {
     "gate": "Activation gate, pacing and telemetry",
     "video": "Video profile",
     "hotkeys": "Global hotkeys",
+    "scaler": "Companion scaler / neural upscaling",
 }
 
 GROUP_FIELDS = {
@@ -199,6 +211,13 @@ GROUP_FIELDS = {
     "hotkeys": [
         "hotkey_toggle_overlay", "hotkey_pause_generation",
         "hotkey_toggle_osd",
+    ],
+    "scaler": [
+        "scaler_neural_enabled", "scaler_filter", "scaler_model",
+        "scaler_gate", "scaler_preset", "scaler_tile_size",
+        "scaler_sharpness", "scaler_detail_gain",
+        "scaler_neural_sharpen", "scaler_flicker_weight",
+        "scaler_max_neural_area",
     ],
 }
 
@@ -226,6 +245,16 @@ FIELD_HINTS = {
     "hotkey_toggle_overlay": "Qt key sequence (e.g. Meta+Shift+O); '-' clears",
     "hotkey_pause_generation": "Qt key sequence; '-' clears",
     "hotkey_toggle_osd": "Qt key sequence; '-' clears",
+    "scaler_filter": "easu+rcas, easu, passthrough, hybrid or neural",
+    "scaler_preset": "low-cost, balanced or quality",
+    "scaler_tile_size": "multiple of 8 in 8..256 (default 16)",
+    "scaler_sharpness": "0..20; EASU/RCAS baseline sharpness",
+    "scaler_detail_gain": "0..4; scales neural residual (default 1)",
+    "scaler_neural_sharpen": "0..4; masked neural unsharp (default 0)",
+    "scaler_flicker_weight": "0 = off, or non-negative penalty weight",
+    "scaler_max_neural_area": "0..1 fraction of tiles (default 0.06)",
+    "scaler_model": "path to model.ofg from a downloaded package",
+    "scaler_gate": "path to the matching gate JSON",
 }
 
 FIELD_CHOICES = {
@@ -235,6 +264,10 @@ FIELD_CHOICES = {
     "overlay_font": list(OVERLAY_FONTS),
     "overlay_detail": list(OVERLAY_DETAILS),
     "pacing": ["adaptive", "capped"],
+    "scaler_filter": [
+        "easu+rcas", "easu", "passthrough", "hybrid", "neural",
+    ],
+    "scaler_preset": ["low-cost", "balanced", "quality"],
 }
 
 
@@ -265,6 +298,11 @@ def parse_field_value(key: str, text: str, current):
             return int(text.strip())
         except ValueError as exc:
             raise ValueError("enter an integer") from exc
+    if isinstance(current, float):
+        try:
+            return float(text.strip())
+        except ValueError as exc:
+            raise ValueError("enter a number") from exc
     return "" if text == "-" else text
 
 

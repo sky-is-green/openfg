@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Tests for GUI config scaler/neural fields and scaler launch helpers."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "gui"))
+
+import openfg_config  # noqa: E402
+import openfg_scaler  # noqa: E402
+import openfg_shared  # noqa: E402
+
+
+class ConfigScalerTest(unittest.TestCase):
+    def test_defaults_opt_out_of_neural(self):
+        config = openfg_config.default_config()
+        self.assertFalse(config["scaler_neural_enabled"])
+        self.assertEqual(config["scaler_filter"], "easu+rcas")
+        self.assertEqual(config["scaler_preset"], "balanced")
+        self.assertEqual(config["scaler_tile_size"], 16)
+        self.assertAlmostEqual(config["scaler_sharpness"], 4.0)
+        self.assertAlmostEqual(config["scaler_detail_gain"], 1.0)
+        self.assertAlmostEqual(config["scaler_max_neural_area"], 0.06)
+
+    def test_load_and_save_scaler_roundtrip(self):
+        text = """[openfg]
+enabled = true
+
+[scaler]
+neural_enabled = true
+filter = "hybrid"
+preset = "quality"
+tile_size = 24
+sharpness = 2.5
+detail_gain = 1.25
+neural_sharpen = 0.5
+flicker_weight = 8.0
+max_neural_area = 0.08
+model = "/models/2x/model.ofg"
+gate = "/models/2x/gate-synthetic-q0.json"
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "conf.toml"
+            path.write_text(text, encoding="utf-8")
+            config = openfg_config.load_config(path)
+            self.assertTrue(config["scaler_neural_enabled"])
+            self.assertEqual(config["scaler_filter"], "hybrid")
+            self.assertEqual(config["scaler_preset"], "quality")
+            self.assertEqual(config["scaler_tile_size"], 24)
+            self.assertEqual(config["scaler_sharpness"], 2.5)
+            self.assertEqual(config["scaler_detail_gain"], 1.25)
+            self.assertEqual(config["scaler_neural_sharpen"], 0.5)
+            self.assertEqual(config["scaler_flicker_weight"], 8.0)
+            self.assertEqual(config["scaler_max_neural_area"], 0.08)
+            self.assertEqual(config["scaler_model"], "/models/2x/model.ofg")
+            self.assertEqual(config["scaler_gate"],
+                             "/models/2x/gate-synthetic-q0.json")
+
+            other = Path(temp) / "copy.toml"
+            openfg_config.save_config_to(other, config)
+            import tomllib
+            saved = tomllib.loads(other.read_text(encoding="utf-8"))
+            scaler = saved["scaler"]
+            self.assertTrue(scaler["neural_enabled"])
+            self.assertEqual(scaler["filter"], "hybrid")
+            self.assertEqual(scaler["preset"], "quality")
+            self.assertEqual(scaler["tile_size"], 24)
+            self.assertEqual(scaler["sharpness"], 2.5)
+            self.assertEqual(scaler["detail_gain"], 1.25)
+            self.assertEqual(scaler["neural_sharpen"], 0.5)
+            self.assertEqual(scaler["flicker_weight"], 8.0)
+            self.assertEqual(scaler["max_neural_area"], 0.08)
+            self.assertEqual(scaler["model"], "/models/2x/model.ofg")
+            self.assertEqual(scaler["gate"],
+                             "/models/2x/gate-synthetic-q0.json")
+            # Saving through the GUI config helper must not drop scaler keys.
+            reloaded = openfg_config.load_config(other)
+            self.assertEqual(reloaded["scaler_model"], "/models/2x/model.ofg")
+
+    def test_legacy_config_without_opt_in_stays_baseline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "conf.toml"
+            path.write_text(
+                "[scaler]\nfilter = \"hybrid\"\nmodel = \"/x/model.ofg\"\n"
+                "gate = \"/x/gate.json\"\n", encoding="utf-8")
+            config = openfg_config.load_config(path)
+            self.assertFalse(config["scaler_neural_enabled"])
+            self.assertEqual(config["scaler_filter"], "hybrid")
+
+
+class ModelDiscoveryTest(unittest.TestCase):
+    def test_discovers_packages_and_gate_scale(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "openfg-spatial-3x"
+            package.mkdir()
+            (package / "model.ofg").write_bytes(b"model")
+            (package / "gate-synthetic-q0.json").write_text(
+                json.dumps({"scale": 3}), encoding="utf-8")
+            second = root / "no-gate"
+            second.mkdir()
+            (second / "model.ofg").write_bytes(b"model")
+            with mock.patch.dict(os.environ,
+                                 {"OPENFG_MODELS_DIR": str(root)}):
+                self.assertEqual(openfg_shared.models_dir(), root)
+                packages = openfg_shared.discover_model_packages()
+                self.assertEqual(len(packages), 1)
+                self.assertEqual(packages[0]["name"], package.name)
+                self.assertEqual(packages[0]["scale"], 3)
+                self.assertEqual(packages[0]["gate"].name,
+                                 "gate-synthetic-q0.json")
+
+
+class ScalerHelperTest(unittest.TestCase):
+    def test_geometry_parsing(self):
+        self.assertEqual(openfg_scaler.parse_size("640x350"), (640, 350))
+        self.assertEqual(openfg_scaler.parse_crop(" 640x350+0+28 "),
+                         "640x350+0+28")
+        self.assertEqual(openfg_scaler.parse_crop(""), "")
+        with self.assertRaises(ValueError):
+            openfg_scaler.parse_size("640")
+        with self.assertRaises(ValueError):
+            openfg_scaler.parse_crop("640x350")
+
+    def test_build_args_neural_and_baseline(self):
+        settings = {
+            "scaler_neural_enabled": True,
+            "scaler_filter": "hybrid",
+            "scaler_preset": "quality",
+            "scaler_tile_size": 16,
+            "scaler_sharpness": 4.0,
+            "scaler_detail_gain": 1.25,
+            "scaler_neural_sharpen": 0.5,
+            "scaler_flicker_weight": 0.0,
+            "scaler_max_neural_area": 0.06,
+            "scaler_model": "/models/2x/model.ofg",
+            "scaler_gate": "/models/2x/gate.json",
+        }
+        args = openfg_scaler.build_scaler_args(
+            settings, source="window", input_size="640x350",
+            output_size="1280x700", crop="640x350+0+28",
+            fullscreen=True, gpu="0000:07:00.0")
+        for expected in ("--filter", "hybrid", "--model",
+                         "/models/2x/model.ofg", "--gate",
+                         "/models/2x/gate.json", "--preset", "quality",
+                         "--detail-gain", "1.25", "--neural-sharpen", "0.5",
+                         "--max-neural-area", "0.06", "--crop",
+                         "640x350+0+28", "--fullscreen", "--gpu",
+                         "0000:07:00.0"):
+            self.assertIn(expected, args)
+        baseline = dict(settings, scaler_neural_enabled=False,
+                        scaler_filter="easu")
+        args = openfg_scaler.build_scaler_args(
+            baseline, source="monitor", input_size="1280x720",
+            output_size="2560x1440", test=True)
+        self.assertIn("--headless", args)
+        self.assertIn("--frames", args)
+        self.assertIn("12", args)
+        self.assertNotIn("--model", args)
+        self.assertNotIn("--fullscreen", args)
+        self.assertIn("easu", args)
+        self.assertIn("4", args)
+
+
+if __name__ == "__main__":
+    unittest.main()

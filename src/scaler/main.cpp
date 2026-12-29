@@ -48,6 +48,7 @@ struct Options {
     bool cropSet{false};
     uint32_t scale{2};
     std::string filter{"easu+rcas"};
+    bool filterFromCli{false};
     std::string model;
     std::string gate;
     std::string frameGate;
@@ -109,10 +110,11 @@ void usage(const char* argv0)
         << "  --output WxH             upscaled resolution (default: input x scale)\n"
         << "  --scale N                output = input * N (default: 2)\n"
         << "  --filter easu|easu+rcas|passthrough|neural|hybrid\n"
-        << "                           spatial filter (default: easu+rcas)\n"
-        << "  --model PATH.ofg        2x model for --filter neural/hybrid (.param\n"
-        << "                           selects the optional ncnn backend)\n"
-        << "  --gate PATH.json        portable logistic gate for --filter hybrid\n"
+        << "                           spatial filter (default: easu+rcas; neural\n"
+        << "                           modes are opt-in and need a model package)\n"
+        << "  --model PATH.ofg        2x/3x/4x model for --filter neural/hybrid\n"
+        << "                           (.param selects the optional ncnn backend)\n"
+        << "  --gate PATH.json        tile gate for --filter hybrid\n"
         << "  --frame-gate PATH.json  optional frame-level abstention gate\n"
         << "  --frame-gate-threshold F reject frames below this probability (default: JSON threshold)\n"
         << "  --preset balanced|quality|low-cost\n"
@@ -249,6 +251,7 @@ Options parseOptions(int argc, char** argv, Options options)
                 std::stoul(std::string(nextArg(argc, argv, index, "--scale"))));
         } else if (argument == "--filter") {
             options.filter = std::string(nextArg(argc, argv, index, "--filter"));
+            options.filterFromCli = true;
         } else if (argument == "--model") {
             options.model = std::string(nextArg(argc, argv, index, "--model"));
             modelFromCli = true;
@@ -536,9 +539,19 @@ int main(int argc, char** argv)
     if (!loaded.error.empty())
         std::cerr << "openfg-scaler: config warning: " << loaded.error << "\n";
     Options base;
+    bool configNeuralDisabled = false;
     if (loaded.error.empty()) {
         const auto& scaler = loaded.config.scaler;
         base.filter = scaler.filter;
+        if (!scaler.neuralEnabled &&
+            (base.filter == "hybrid" || base.filter == "neural")) {
+            // Neural upscaling is opt-in. A stored neural filter without the
+            // explicit [scaler] neural_enabled opt-in falls back to the safe
+            // EASU+RCAS baseline; an explicit CLI --filter hybrid/neural is
+            // still honoured.
+            configNeuralDisabled = true;
+            base.filter = "easu+rcas";
+        }
         base.preset = scaler.preset;
         base.tileSize = scaler.tileSize;
         base.sharpness = scaler.sharpness;
@@ -555,6 +568,12 @@ int main(int argc, char** argv)
         std::cerr << "openfg-scaler: " << error.what() << "\n";
         return EXIT_FAILURE;
     }
+    if (configNeuralDisabled && !options.help && !options.version &&
+        !options.filterFromCli)
+        std::cerr << "openfg-scaler: neural upscaling is disabled in config "
+                     "([scaler] neural_enabled = false); using EASU+RCAS "
+                     "(pass --filter hybrid/neural explicitly or enable the "
+                     "opt-in)\n";
     if (options.help) {
         usage(argv[0]);
         return EXIT_SUCCESS;

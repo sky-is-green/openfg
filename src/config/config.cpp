@@ -664,6 +664,17 @@ bool validate(const Config& config, std::string& error) {
         error = "scaler.max_neural_area must be 0..1";
         return false;
     }
+    if (scaler.neuralEnabled &&
+        (scaler.filter == "hybrid" || scaler.filter == "neural")) {
+        if (scaler.model.empty()) {
+            error = "scaler.model is required when neural_enabled is true";
+            return false;
+        }
+        if (scaler.filter == "hybrid" && scaler.gate.empty()) {
+            error = "scaler.gate is required for the hybrid filter";
+            return false;
+        }
+    }
     return true;
 }
 
@@ -792,7 +803,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "video.performance_mode", "video.safe",
             "hotkeys.toggle_overlay", "hotkeys.pause_generation",
             "hotkeys.toggle_osd",
-            "scaler.filter", "scaler.preset", "scaler.tile_size",
+            "scaler.neural_enabled", "scaler.filter", "scaler.preset", "scaler.tile_size",
             "scaler.sharpness", "scaler.detail_gain", "scaler.neural_sharpen",
             "scaler.flicker_weight", "scaler.max_neural_area", "scaler.model",
             "scaler.gate"
@@ -850,6 +861,8 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getString(values, "hotkeys", "toggle_overlay", config.hotkeys.toggleOverlay, error) ||
             !getString(values, "hotkeys", "pause_generation", config.hotkeys.pauseGeneration, error) ||
             !getString(values, "hotkeys", "toggle_osd", config.hotkeys.toggleOsd, error) ||
+            !getBool(values, "scaler", "neural_enabled",
+                config.scaler.neuralEnabled, error) ||
             !getString(values, "scaler", "filter", config.scaler.filter, error) ||
             !getString(values, "scaler", "preset", config.scaler.preset, error) ||
             !getUnsigned(values, "scaler", "tile_size", config.scaler.tileSize, error) ||
@@ -1385,6 +1398,10 @@ safe = true
 
 [scaler]
 # Defaults for the companion openfg-scaler app. Command-line flags override.
+# EASU+RCAS is the safe baseline. Neural hybrid upscaling is experimental,
+# opt-in, and needs a compatible Vulkan GPU plus a downloaded model package
+# (model.ofg and its gate JSON). It is ignored unless neural_enabled = true.
+neural_enabled = false
 filter = "easu+rcas"
 preset = "balanced"
 tile_size = 16
@@ -1473,6 +1490,8 @@ std::string toToml(const Config& config) {
         (config.video.performanceMode ? "true" : "false") + "\n";
     result += std::string("safe = ") + (config.video.safe ? "true" : "false") + "\n\n";
     result += "[scaler]\n";
+    result += std::string("neural_enabled = ") +
+        (config.scaler.neuralEnabled ? "true" : "false") + "\n";
     result += "filter = " + quote(config.scaler.filter) + "\n";
     result += "preset = " + quote(config.scaler.preset) + "\n";
     result += "tile_size = " + std::to_string(config.scaler.tileSize) + "\n";

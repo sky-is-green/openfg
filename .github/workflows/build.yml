@@ -49,6 +49,7 @@ jobs:
         run: |
           python3 tools/test_openfg_report.py
           python3 tools/test_openfg_profiles.py
+          python3 tools/test_openfg_config.py
           python3 tools/test_openfg_diagnostics.py
           python3 tools/test_openfg_steam.py
           python3 tools/test_openfg_shared.py

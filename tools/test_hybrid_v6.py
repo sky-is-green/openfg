@@ -134,6 +134,7 @@ def main():
         conf = tmp / "conf.toml"
         conf.write_text(
             '[openfg]\nenabled = false\n\n[scaler]\n'
+            'neural_enabled = true\n'
             'filter = "hybrid"\npreset = "balanced"\n'
             f'model = "{model}"\ngate = "{gate}"\n'
             'detail_gain = 1.25\nneural_sharpen = 0.5\n',
@@ -162,6 +163,28 @@ def main():
             return 1
         if np.abs(load(tmp / "override.rgba") - easu).max() != 0:
             print("FAIL: config-overridden EASU output differed from baseline")
+            return 1
+        # Without the neural opt-in, a stored hybrid filter must stay EASU.
+        disabled_conf = tmp / "conf-disabled.toml"
+        disabled_conf.write_text(
+            '[openfg]\nenabled = false\n\n[scaler]\n'
+            'filter = "hybrid"\npreset = "balanced"\n'
+            f'model = "{model}"\ngate = "{gate}"\n',
+            encoding="utf-8")
+        disabled_env = dict(env, OPENFG_CONFIG=str(disabled_conf))
+        disabled = run(
+            [str(binary), "--headless", "--source", "file",
+             "--source-file", str(seq), "--input", "1280x720",
+             "--output", "2560x1440", "--frames", str(len(frames)),
+             "--stats", "0", "--dump", str(tmp / "disabled.rgba")],
+            env=disabled_env)
+        if ("filter: easu+rcas" not in disabled.stdout or
+                "neural upscaling is disabled in config" not in
+                disabled.stderr):
+            print("FAIL: config hybrid without neural_enabled did not fall back")
+            return 1
+        if np.abs(load(tmp / "disabled.rgba") - easu).max() != 0:
+            print("FAIL: opt-out fallback differed from EASU baseline")
             return 1
         bad = run(common + ["--filter", "easu+rcas", "--detail-gain", "1.25"],
                   expect_ok=False)

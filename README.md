@@ -39,7 +39,7 @@ design.
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import, read-only Steam/Proton library discovery and local redacted support bundles |
 | **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
-| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
+| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional, opt-in v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
 ## Quick start
@@ -758,10 +758,40 @@ at 2-4x GPU cost and is not used; dedicated v7 x3/x4 models replace it. See
 [docs/SCALER.md](docs/SCALER.md) and the neural section of
 [docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
 
-Defaults can also be stored in the `[scaler]` section of `conf.toml`
-(`filter`, `preset`, `tile_size`, `sharpness`, `detail_gain`, `neural_sharpen`,
-`flicker_weight`, `max_neural_area`, `model`, `gate`); CLI flags override
-config values.
+### Opt-in, model packages and GUI controls
+
+The EASU + RCAS path is the safe default. Neural upscaling is a separate,
+explicit opt-in and is ignored unless `[scaler] neural_enabled = true` in
+`conf.toml` (or a caller passes `--filter neural|hybrid` explicitly with its
+model/gate). Existing configs that only set `filter = "hybrid"` now fall back
+to EASU + RCAS with a warning, so people who do not want neural work, or whose
+GPU cannot run it, never load a model accidentally. No weights or captures are
+bundled; download the public packages from Hugging Face and place each package
+directory under `~/.local/share/openfg/models/` (override with
+`OPENFG_MODELS_DIR`).
+
+`openfg Control` exposes two separate groups:
+
+- **Companion scaler baseline · EASU + RCAS**: baseline filter
+  (`easu+rcas`, `easu` or `passthrough`) and RCAS sharpness; always available
+  without a model. **Check setup** runs a short headless synthetic test and
+  **Launch scaler…** opens a capture-geometry dialog (PipeWire game window or
+  monitor, input/crop/output sizes, fullscreen, optional GPU) that starts
+  `openfg-scaler` with explicit current settings and logs to
+  `$XDG_STATE_HOME/openfg/scaler.log`.
+- **Neural upscaling · experimental opt-in**: the opt-in checkbox, installed
+  package selector (also browsing model.ofg/gate JSON directly), detected
+  scale/package status, preset, max neural area, detail gain, neural sharpen,
+  flicker weight and tile size. Unchecked hides the neural controls and keeps
+  `filter = "easu+rcas"` with `neural_enabled = false` on Save. The terminal
+  CLI UI exposes the same keys under its Companion scaler / neural upscaling
+  group.
+
+Hover tooltips explain each tuning knob. The validated defaults stay neutral
+(`balanced`, 6% max area, detail gain 1.0, sharpen 0); on GravityMark,
+`detail_gain` 1.25 and `neural_sharpen` 0.5 are reasonable values to try.
+Settings are stored under `[scaler]` in `conf.toml` and apply to newly started
+`openfg-scaler` processes; CLI flags override config values.
 
 ### Legacy EASU + selective neural hybrid (31-feature gate)
 
@@ -832,6 +862,17 @@ config, not a partial override, so copy the settings you want it to use.
 | `benchmark` | `false` | Record per-frame CSV samples and a JSON summary while the layer is active. Live via OSD/GUI/control. |
 | `benchmark_path` | `""` | Benchmark path/prefix; empty = timestamped files under `$XDG_STATE_HOME/openfg/benchmark/`. |
 | `debug` | `false` | Per-frame logging to stderr. |
+| `[scaler] neural_enabled` | `false` | Explicit opt-in for neural/hybrid scaler modes; off keeps EASU + RCAS baseline. |
+| `[scaler] filter` | `"easu+rcas"` | Companion scaler filter: `easu+rcas`, `easu`, `passthrough`, or opt-in `hybrid`/`neural`. |
+| `[scaler] preset` | `"balanced"` | Neural tile budget: `low-cost` (25%), `balanced` (40%) or `quality` (50%). |
+| `[scaler] sharpness` | `4.0` | RCAS sharpness on the EASU baseline (`0..20`, `0` = maximum). |
+| `[scaler] detail_gain` | `1.0` | Neural residual gain before blending (`0..4`). |
+| `[scaler] neural_sharpen` | `0.0` | Masked unsharp inside neural tiles only (`0..4`; `0` = off). |
+| `[scaler] flicker_weight` | `0.0` | Optional temporal flicker penalty (`0` = off). |
+| `[scaler] max_neural_area` | `0.06` | Fraction of frame tiles allowed neural refinement (`0..1`). |
+| `[scaler] tile_size` | `16` | Neural tile size in low-res pixels (multiple of 8 in `8..256`). |
+| `[scaler] model` | `""` | Path to `model.ofg` from a downloaded public package. |
+| `[scaler] gate` | `""` | Path to the matching gate JSON. |
 | `[hotkeys] toggle_overlay` | `"Meta+Shift+O"` | Global overlay toggle registered by `openfg-tray`; empty disables. |
 | `[hotkeys] pause_generation` | `"Meta+Shift+G"` | Global pause/resume shortcut. |
 | `[hotkeys] toggle_osd` | `"Meta+Shift+F"` | Global OSD show/hide shortcut. |

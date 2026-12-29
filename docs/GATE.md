@@ -116,7 +116,10 @@ copy EASU bit-for-bit. The active composite supports:
   EASU baseline before neural compositing.
 
 Defaults for these options and the hybrid filter/model/gate paths can be set in
-the `[scaler]` section of `conf.toml`; CLI flags override config values.
+the `[scaler]` section of `conf.toml`; CLI flags override config values. Neural
+modes are opt-in: set `neural_enabled = true` as well, otherwise a configured
+`filter = "hybrid"` falls back to EASU+RCAS with a warning. The GUI and CLI UI
+expose the opt-in and tuning keys separately from the EASU baseline.
 
 GravityMark reference-pair tuning showed `detail-gain 1.25` improves LPIPS by
 about `0.0005` at a small PSNR cost (`-0.02 dB`), and `neural-sharpen 0.5`

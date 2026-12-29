@@ -510,6 +510,18 @@ Do not commit game captures, portal frames or raw dumps. The scaler is a
 screen-capture tool: only run the capture tests when you intend to grant the
 permission, and delete any dumps after checking them.
 
+Neural upscaling is opt-in. To test the baseline guard, put a
+`filter = "hybrid"` in a temporary `[scaler]` section without `neural_enabled`
+and run a headless static test: `openfg-scaler` should warn and print
+`filter: easu+rcas`. Set `neural_enabled = true` (with a matching model and
+gate) to use the configured hybrid path, or pass `--filter hybrid --model ...
+--gate ...` explicitly. In `openfg Control`, the baseline group must not load
+a model while the neural group is unchecked; Check setup exercises the
+selected path on an animated synthetic test; Launch scaler passes explicit
+geometry/settings. GUI save/reload should round-trip all `[scaler]` keys, and
+`tools/test_openfg_config.py` covers that plus package discovery and argument
+construction without a GPU.
+
 ## Neural model package
 
 Validate a training package before wiring it in:

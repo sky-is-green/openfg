@@ -1214,9 +1214,14 @@ blocks into a pre-filled EASU image with an inward low-resolution feather; the
 legacy 31-feature logistic gate, OOD/frame abstention and fixed-vector tests
 remain available via `--motion-threshold 0 --tile-size 128`.
 
-**Tuning controls.** The CLI exposes neutral-by-default neural/post controls,
-and the same defaults can be stored in the `[scaler]` section of `conf.toml`
-with CLI-over-config precedence:
+**Tuning controls.** Neural modes are an explicit opt-in
+(`[scaler] neural_enabled = true`); without it, stored `hybrid`/`neural`
+filters stay on the EASU+RCAS baseline. `openfg Control` separates the EASU
+baseline from the experimental neural group, can scan/select a public model
+package, check setup headlessly, and launch the companion scaler with capture
+geometry. The CLI UI exposes the same keys. The CLI exposes neutral-by-default
+neural/post controls, and the same defaults can be stored in the `[scaler]`
+section of `conf.toml` with CLI-over-config precedence:
 `--sharpness F` (baseline EASU RCAS, 0..20), `--detail-gain F` (neural
 residual scale, 0..4, default 1), `--neural-sharpen F` (masked 5-tap cross
 unsharp inside the neural blend only, 0..4, default 0), `--preset`/`--tile-budget`
@@ -1322,9 +1327,10 @@ The companion scaler is not finished:
   performance claims remain pending.
 - The v0 full-neural evidence is a two-game h264 proxy at 7.0 ms p50 GPU for
   720p -> 1440p; the hybrid path avoids full-frame neural cost. The x3/x4
-  two-stage prototype was replaced by dedicated v7 packages; the `[scaler]`
-  config surface exists, but GUI/launcher wiring and faster convolution
-  kernels remain open.
+  two-stage prototype was replaced by dedicated v7 packages. The `[scaler]`
+  opt-in config surface and GUI/launcher wiring now exist; live x3/x4 tests
+  passed and broader real-game validation plus faster convolution kernels
+  remain open.
 - Click-through mouse input is Wayland-only; keyboard focus still needs a
   dedicated real-game test.
 - No HDR, VRR or explicit sync-object wait.

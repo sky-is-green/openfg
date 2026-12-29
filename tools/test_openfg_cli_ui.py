@@ -147,6 +147,27 @@ class CliUiTest(unittest.TestCase):
                 (self.root / "config/openfg/conf.toml").read_text())
             self.assertEqual(data["openfg"]["multiplier"], 4)
 
+    def test_scaler_opt_in_config_group(self):
+        output = self.run_ui([
+            "3", "6",
+            "1", "on",
+            "7", "3.5",
+            "8", "1.25",
+            "0", "y",
+            "0", "0",
+        ])
+        self.assertIn("Companion scaler / neural upscaling", output)
+        self.assertIn("Saved", output)
+        import tomllib
+        data = tomllib.loads(
+            (self.root / "config/openfg/conf.toml").read_text())
+        scaler = data["scaler"]
+        self.assertTrue(scaler["neural_enabled"])
+        self.assertEqual(scaler["sharpness"], 3.5)
+        self.assertEqual(scaler["detail_gain"], 1.25)
+        self.assertEqual(scaler["filter"], "easu+rcas")
+        self.assertFalse(scaler["model"])
+
     def test_live_controls_and_reset(self):
         self.write_status()
         output = self.run_ui([

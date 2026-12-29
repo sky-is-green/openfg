@@ -43,6 +43,19 @@ def default_config() -> dict:
         "hotkey_toggle_overlay": "Meta+Shift+O",
         "hotkey_pause_generation": "Meta+Shift+G",
         "hotkey_toggle_osd": "Meta+Shift+F",
+        # Companion openfg-scaler defaults. Neural upscaling is experimental
+        # and opt-in; the EASU+RCAS baseline never needs a model package.
+        "scaler_neural_enabled": False,
+        "scaler_filter": "easu+rcas",
+        "scaler_preset": "balanced",
+        "scaler_tile_size": 16,
+        "scaler_sharpness": 4.0,
+        "scaler_detail_gain": 1.0,
+        "scaler_neural_sharpen": 0.0,
+        "scaler_flicker_weight": 0.0,
+        "scaler_max_neural_area": 0.06,
+        "scaler_model": "",
+        "scaler_gate": "",
     }
 
 
@@ -128,11 +141,41 @@ def load_config(path: Path | None = None) -> dict:
             config_key = "hotkey_" + key
             if key in hotkeys:
                 config[config_key] = str(hotkeys[key])
+    scaler = data.get("scaler", {})
+    if isinstance(scaler, dict):
+        config["scaler_neural_enabled"] = bool(
+            scaler.get("neural_enabled", config["scaler_neural_enabled"]))
+        for key in ("filter", "preset", "model", "gate"):
+            if key in scaler:
+                config["scaler_" + key] = str(scaler[key])
+        try:
+            config["scaler_tile_size"] = int(
+                scaler.get("tile_size", config["scaler_tile_size"]))
+        except (TypeError, ValueError):
+            pass
+        for key in ("sharpness", "detail_gain", "neural_sharpen",
+                    "flicker_weight", "max_neural_area"):
+            try:
+                config["scaler_" + key] = float(
+                    scaler.get(key, config["scaler_" + key]))
+            except (TypeError, ValueError):
+                pass
     return config
 
 
 def quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def _number(value, default) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float(default)
+    text = f"{number:g}"
+    if "." not in text and "e" not in text and "E" not in text:
+        text += ".0"
+    return text
 
 
 def save_config_to(path: Path, config: dict) -> None:
@@ -179,6 +222,21 @@ multiplier = {config['video_multiplier']}
 target_fps = {config['video_target_fps']}
 performance_mode = {'true' if config['video_performance_mode'] else 'false'}
 safe = {'true' if config['video_safe'] else 'false'}
+
+[scaler]
+# Companion openfg-scaler defaults. Neural upscaling is experimental and
+# opt-in; it needs a compatible Vulkan GPU and a downloaded model package.
+neural_enabled = {'true' if config.get('scaler_neural_enabled', False) else 'false'}
+filter = {quote(str(config.get('scaler_filter', 'easu+rcas')))}
+preset = {quote(str(config.get('scaler_preset', 'balanced')))}
+tile_size = {int(config.get('scaler_tile_size', 16))}
+sharpness = {_number(config.get('scaler_sharpness', 4.0), 4.0)}
+detail_gain = {_number(config.get('scaler_detail_gain', 1.0), 1.0)}
+neural_sharpen = {_number(config.get('scaler_neural_sharpen', 0.0), 0.0)}
+flicker_weight = {_number(config.get('scaler_flicker_weight', 0.0), 0.0)}
+max_neural_area = {_number(config.get('scaler_max_neural_area', 0.06), 0.06)}
+model = {quote(str(config.get('scaler_model', '')))}
+gate = {quote(str(config.get('scaler_gate', '')))}
 
 [hotkeys]
 toggle_overlay = {quote(config['hotkey_toggle_overlay'])}

@@ -735,6 +735,7 @@ def edit_config_file(path: Path, title: str, group: str = "",
         print("  3) Activation gate, pacing and telemetry")
         print("  4) Video profile")
         print("  5) Global hotkeys")
+        print("  6) Companion scaler / neural upscaling (opt-in)")
         print("  s) Save")
         print("  r) Reload from disk")
         print("  v) Validate current values")
@@ -750,6 +751,8 @@ def edit_config_file(path: Path, title: str, group: str = "",
             dirty = edit_group(config, "video") or dirty
         elif choice == "5":
             dirty = edit_group(config, "hotkeys") or dirty
+        elif choice == "6":
+            dirty = edit_group(config, "scaler") or dirty
         elif choice == "s":
             valid, message = validate_config_data(config)
             if not valid:
@@ -828,23 +831,28 @@ def config_editor_menu() -> None:
         print(f"  overlay={'on' if config.get('overlay') else 'off'}  "
               f"theme={config.get('overlay_theme', 'default')}  "
               f"items={','.join(str(i) for i in config.get('overlay_items', []))}")
+        print(f"  neural={'on' if config.get('scaler_neural_enabled') else 'off'}  "
+              f"filter={config.get('scaler_filter')}  "
+              f"preset={config.get('scaler_preset')}  "
+              f"model={config.get('scaler_model') or '(none)'}")
         print()
         print("  1) Edit frame generation settings")
         print("  2) Edit overlay layout and theme")
         print("  3) Edit activation gate, pacing and telemetry")
         print("  4) Edit video profile defaults")
         print("  5) Edit global hotkeys")
-        print("  6) Open full editor")
+        print("  6) Edit companion scaler / neural upscaling (opt-in)")
+        print("  7) Open full editor")
         print("  0) Back")
         choice = ask("Choice: ").strip().lower()
         if choice in ("0", "q", "b", ""):
             return
         groups = {"1": "frame", "2": "overlay", "3": "gate",
-                  "4": "video", "5": "hotkeys"}
+                  "4": "video", "5": "hotkeys", "6": "scaler"}
         if choice in groups:
             edit_config_group(config_path(), "OpenFG configuration",
                               groups[choice])
-        elif choice == "6":
+        elif choice == "7":
             edit_config_file(config_path(), "OpenFG configuration")
         else:
             print(error_text("Unknown choice."))

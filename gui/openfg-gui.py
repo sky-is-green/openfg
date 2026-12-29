@@ -32,13 +32,24 @@ from openfg_config import (
     save_config,
     save_config_to,
 )
+from openfg_scaler import (
+    build_scaler_args,
+    parse_crop,
+    parse_size,
+    run_scaler_check,
+    scaler_model_details,
+    scaler_path,
+)
 from openfg_shared import (
     config_path,
     config_stamp,
     control_path as shared_control_path,
+    discover_model_packages,
     gui_socket_path,
+    inspect_model_package,
     launch_terminal,
     list_overlay_themes,
+    models_dir,
     parse_theme_file,
     profiles_dir,
     read_status,
@@ -120,7 +131,7 @@ QCheckBox::indicator:checked {
     background: #2ea043; border-color: #3fb950;
     image: url("__CHECK__");
 }
-QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
     background-color: #0e1217;
     border: 1px solid #2b333d;
     border-radius: 5px;
@@ -128,8 +139,8 @@ QLineEdit, QComboBox, QSpinBox, QPlainTextEdit {
     selection-background-color: #2ea043;
     selection-color: #ffffff;
 }
-QSpinBox { padding-right: 28px; }
-QSpinBox::up-button {
+QSpinBox, QDoubleSpinBox { padding-right: 28px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button {
     subcontrol-origin: border;
     subcontrol-position: top right;
     width: 22px;
@@ -138,7 +149,7 @@ QSpinBox::up-button {
     border-top-right-radius: 5px;
     background: #161b22;
 }
-QSpinBox::down-button {
+QSpinBox::down-button, QDoubleSpinBox::down-button {
     subcontrol-origin: border;
     subcontrol-position: bottom right;
     width: 22px;
@@ -147,24 +158,26 @@ QSpinBox::down-button {
     border-bottom-right-radius: 5px;
     background: #161b22;
 }
-QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+QSpinBox::up-button:hover, QSpinBox::down-button:hover,
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {
     background: #232a33;
 }
-QSpinBox::up-arrow {
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {
     image: url("__UP__");
     width: 9px;
     height: 6px;
 }
-QSpinBox::down-arrow {
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {
     image: url("__DOWN__");
     width: 9px;
     height: 6px;
 }
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QPlainTextEdit:focus {
     border-color: #3fb950;
 }
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled,
-QPlainTextEdit:disabled {
+QDoubleSpinBox:disabled, QPlainTextEdit:disabled {
     color: #6b7280;
     background-color: #151a20;
 }
@@ -608,6 +621,9 @@ class ProfileDialog(QtWidgets.QDialog):
         else:
             config = dict(base_config)
         self.base_config = dict(base_config)
+        self.scaler_config = {
+            key: value for key, value in config.items()
+            if key.startswith("scaler_")}
         self.deleted = False
 
         self.setWindowTitle(f"Profile — {self.process}")
@@ -879,6 +895,7 @@ class ProfileDialog(QtWidgets.QDialog):
 
     def _collect(self) -> dict:
         config = dict(self.base_config)
+        config.update(self.scaler_config)
         config.update(self.overlay_fields.values())
         config["enabled"] = self.auto_enabled.isChecked()
         config["multiplier"] = int(self.multiplier.currentData())
@@ -1041,6 +1058,298 @@ class ProfileDialog(QtWidgets.QDialog):
                 self, "Profile", f"Cannot delete {self.profile_path}: {error}")
             return
         self.deleted = True
+        self.accept()
+
+
+class ScalerLaunchDialog(QtWidgets.QDialog):
+    """Launch the standalone companion scaler with explicit current settings."""
+
+    def __init__(self, parent, settings: dict):
+        super().__init__(parent)
+        self.settings = dict(settings)
+        self.binary = scaler_path()
+        self.launched_pid = None
+        self.log_path = None
+        self.setWindowTitle("Launch openfg-scaler")
+        self.resize(620, 520)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(8)
+        layout.addWidget(hint(
+            "openfg-scaler is the separate capture/upscale companion app. "
+            "It captures a window through the desktop portal and presents "
+            "it as a fullscreen click-through overlay. After Launch, choose "
+            "the game window in the portal prompt. The settings below are "
+            "passed explicitly from Control; use Save to keep them for "
+            "future command-line launches."))
+        self.mode_label = QtWidgets.QLabel("")
+        self.mode_label.setWordWrap(True)
+        self.mode_label.setStyleSheet(
+            "color:#e6e8eb; background:#1a1f26; border:1px solid #2b333d; "
+            "border-radius:6px; padding:7px 9px;")
+        layout.addWidget(self.mode_label)
+
+        form = QtWidgets.QFormLayout()
+        form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.source = QtWidgets.QComboBox()
+        self.source.addItem("Game window · PipeWire portal", "window")
+        self.source.addItem("Monitor · PipeWire portal", "monitor")
+        self.source.addItem("Synthetic test pattern", "test")
+        self.source.setToolTip(
+            "Window capture asks the desktop portal which window to share; "
+            "pick the game, not the scaler. Monitor capture uses the whole "
+            "monitor; crop can cut out a game region.")
+        form.addRow("Source:", self.source)
+
+        self.input_size = QtWidgets.QLineEdit("1280x720")
+        self.input_size.setPlaceholderText("1280x720")
+        self.input_size.setToolTip(
+            "Requested source size. With a window capture the source is the "
+            "window content (or crop); the crop removes title bars/borders.")
+        form.addRow("Input size:", self.input_size)
+
+        self.crop = QtWidgets.QLineEdit("")
+        self.crop.setPlaceholderText("optional, e.g. 640x350+0+28")
+        self.crop.setToolTip(
+            "Optional WxH+X+Y crop after capture. Leave empty to capture the "
+            "whole selected window or monitor.")
+        form.addRow("Crop:", self.crop)
+
+        output_row = QtWidgets.QHBoxLayout()
+        self.output_size = QtWidgets.QLineEdit("2560x1440")
+        self.output_size.setPlaceholderText("source x model scale")
+        self.output_size.setToolTip(
+            "Explicit output size. It must equal source size times the model "
+            "scale (2x/3x/4x) for neural hybrid; EASU accepts any ratio.")
+        self.output_size.textEdited.connect(self._output_edited)
+        output_row.addWidget(self.output_size, 1)
+        self.auto_output_button = QtWidgets.QPushButton("Auto output")
+        self.auto_output_button.setToolTip(
+            "Recompute output as input size × model scale (or 2x baseline).")
+        self.auto_output_button.clicked.connect(self._reset_output)
+        output_row.addWidget(self.auto_output_button)
+        form.addRow("Output size:", output_row)
+
+        self.fullscreen = QtWidgets.QCheckBox(
+            "Fullscreen click-through overlay (default)")
+        self.fullscreen.setChecked(True)
+        self.fullscreen.setToolTip(
+            "Present fullscreen on the active display. PipeWire fullscreen "
+            "windows are click-through on Wayland; using windowed mode keeps "
+            "the window interactive and easier to stop.")
+        form.addRow("", self.fullscreen)
+
+        self.gpu = QtWidgets.QLineEdit("auto")
+        self.gpu.setPlaceholderText("auto, PCI address or device name")
+        self.gpu.setToolTip(
+            "Vulkan GPU for the companion scaler (independent of the "
+            "frame-generation GPU). Leave auto unless testing a specific GPU.")
+        form.addRow("GPU:", self.gpu)
+        layout.addLayout(form)
+
+        self.binary_label = QtWidgets.QLabel("")
+        self.binary_label.setWordWrap(True)
+        self.binary_label.setStyleSheet("color:#9aa0a6; font-size:11px;")
+        if self.binary:
+            self.binary_label.setText(f"Executable: {short_path(Path(self.binary))}")
+        else:
+            self.binary_label.setText(
+                "openfg-scaler was not found. Build or install OpenFG first.")
+        layout.addWidget(self.binary_label)
+        layout.addWidget(hint(
+            "Check setup runs a short headless run on the synthetic pattern "
+            "to validate the model, gate and Vulkan path on this PC. Launch "
+            "runs fullscreen until stopped from the terminal, tray or process "
+            "list; the click-through overlay does not capture Escape. Logs go "
+            "to the OpenFG state folder."))
+
+        buttons = QtWidgets.QHBoxLayout()
+        self.check_button = QtWidgets.QPushButton("Check setup")
+        self.check_button.setToolTip(
+            "Test the selected baseline or neural path headlessly.")
+        self.check_button.clicked.connect(self._check_setup)
+        buttons.addWidget(self.check_button)
+        buttons.addStretch(1)
+        cancel = QtWidgets.QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.launch_button = QtWidgets.QPushButton("Launch")
+        self.launch_button.setDefault(True)
+        self.launch_button.clicked.connect(self._launch)
+        buttons.addWidget(self.launch_button)
+        layout.addLayout(buttons)
+
+        self.source.currentIndexChanged.connect(self._source_changed)
+        self.input_size.textChanged.connect(self._input_changed)
+        self._output_manual = False
+        self._scale = (scaler_model_details(
+            str(self.settings.get("scaler_model", "")),
+            str(self.settings.get("scaler_gate", ""))).get("scale") or 2)
+        if self._scale not in (2, 3, 4):
+            self._scale = 2
+        self._sync_output()
+        self._source_changed()
+        self._update_mode_label()
+
+    def _model_scale(self) -> int:
+        if not self.settings.get("scaler_neural_enabled"):
+            return 2
+        details = scaler_model_details(
+            str(self.settings.get("scaler_model", "")),
+            str(self.settings.get("scaler_gate", "")))
+        scale = details.get("scale")
+        return scale if scale in (2, 3, 4) else 2
+
+    def _update_mode_label(self):
+        if self.settings.get("scaler_neural_enabled"):
+            details = scaler_model_details(
+                str(self.settings.get("scaler_model", "")),
+                str(self.settings.get("scaler_gate", "")))
+            if details["model_exists"] and details["gate_exists"]:
+                scale = details.get("scale")
+                scale_text = f"{scale}x" if scale else "scale from gate"
+                self.mode_label.setText(
+                    f"Mode: neural hybrid ({scale_text}) · "
+                    f"{details['name'] or 'custom model'}")
+                self.mode_label.setStyleSheet(
+                    "color:#e6e8eb; background:#1a1f26; "
+                    "border:1px solid #2b333d; border-radius:6px; "
+                    "padding:7px 9px;")
+            else:
+                self.mode_label.setText(
+                    "Mode: neural hybrid requested, but the model or gate "
+                    "file is missing. Choose a package in Control or switch "
+                    "the opt-in off for EASU+RCAS.")
+                self.mode_label.setStyleSheet(
+                    "color:#e06c75; background:#1a1f26; "
+                    "border:1px solid #3a2b2d; border-radius:6px; "
+                    "padding:7px 9px;")
+        else:
+            filter_value = str(
+                self.settings.get("scaler_filter", "easu+rcas") or "easu+rcas")
+            if filter_value not in ("easu", "easu+rcas", "passthrough"):
+                filter_value = "easu+rcas"
+            label = {
+                "easu+rcas": "EASU + RCAS baseline",
+                "easu": "EASU-only baseline",
+                "passthrough": "passthrough reference",
+            }.get(filter_value, filter_value)
+            self.mode_label.setText(
+                f"Mode: {label} · no neural model loaded (opt-in is off)")
+            self.mode_label.setStyleSheet(
+                "color:#e6e8eb; background:#1a1f26; "
+                "border:1px solid #2b333d; border-radius:6px; "
+                "padding:7px 9px;")
+
+    def _output_edited(self, _text):
+        self._output_manual = True
+
+    def _reset_output(self):
+        self._output_manual = False
+        self._sync_output()
+
+    def _sync_output(self):
+        if self._output_manual:
+            return
+        try:
+            width, height = parse_size(self.input_size.text(), "input size")
+        except ValueError:
+            return
+        scale = self._model_scale()
+        self.output_size.setText(f"{width * scale}x{height * scale}")
+
+    def _input_changed(self, _text):
+        self._sync_output()
+
+    def _source_changed(self):
+        pipewire = self.source.currentData() != "test"
+        self.crop.setEnabled(pipewire)
+        self.fullscreen.setEnabled(pipewire)
+        if not pipewire:
+            self._output_manual = False
+            self._sync_output()
+
+    def _geometry(self):
+        input_w, input_h = parse_size(
+            self.input_size.text(), "input size")
+        input_size = f"{input_w}x{input_h}"
+        output_w, output_h = parse_size(
+            self.output_size.text(), "output size")
+        output_size = f"{output_w}x{output_h}"
+        crop = (parse_crop(self.crop.text())
+                if self.source.currentData() != "test" else "")
+        if self.settings.get("scaler_neural_enabled"):
+            details = scaler_model_details(
+                str(self.settings.get("scaler_model", "")),
+                str(self.settings.get("scaler_gate", "")))
+            if not details["model_exists"]:
+                raise ValueError(
+                    "Neural upscaling is enabled, but the model file is "
+                    "missing. Choose a package or disable the opt-in.")
+            if not details["gate_exists"]:
+                raise ValueError(
+                    "Neural upscaling is enabled, but the gate file is "
+                    "missing. Choose a package or disable the opt-in.")
+            scale = details.get("scale")
+            if scale in (2, 3, 4) and (output_w, output_h) != (
+                    input_w * scale, input_h * scale):
+                raise ValueError(
+                    f"This model is {scale}x: output must be "
+                    f"{input_w * scale}x{input_h * scale} for input "
+                    f"{input_size}.")
+        return input_size, output_size, crop
+
+    def _check_setup(self):
+        try:
+            self._geometry()
+        except ValueError as error:
+            QtWidgets.QMessageBox.warning(self, "Check setup", str(error))
+            return
+        ok, text = run_scaler_check(self.settings)
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Scaler setup check")
+        box.setIcon(QtWidgets.QMessageBox.Information if ok
+                    else QtWidgets.QMessageBox.Warning)
+        box.setText("Setup test passed." if ok else
+                    "Setup test failed for this configuration.")
+        box.setDetailedText(text)
+        box.exec()
+
+    def _launch(self):
+        try:
+            input_size, output_size, crop = self._geometry()
+        except ValueError as error:
+            QtWidgets.QMessageBox.warning(self, "Launch scaler", str(error))
+            return
+        if not self.binary:
+            QtWidgets.QMessageBox.warning(
+                self, "Launch scaler",
+                "openfg-scaler was not found. Build or install OpenFG first.")
+            return
+        source = self.source.currentData()
+        args = build_scaler_args(
+            self.settings, source=source,
+            capture="monitor" if source == "monitor" else "window",
+            input_size=input_size, output_size=output_size, crop=crop,
+            fullscreen=self.fullscreen.isChecked(), gpu=self.gpu.text(),
+            test=False)
+        log_path = state_dir() / "openfg" / "scaler.log"
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as log:
+                log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} "
+                          f"{self.binary} {' '.join(args)} ---\n")
+                proc = subprocess.Popen(
+                    [self.binary, *args], stdin=subprocess.DEVNULL,
+                    stdout=log, stderr=subprocess.STDOUT,
+                    start_new_session=True)
+        except OSError as error:
+            QtWidgets.QMessageBox.warning(
+                self, "Launch scaler",
+                f"Cannot launch {self.binary}: {error}")
+            return
+        self.launched_pid = proc.pid
+        self.log_path = log_path
         self.accept()
 
 
@@ -1555,6 +1864,265 @@ class MainWindow(QtWidgets.QMainWindow):
             "FFX falls back to OpenFG flow when the GPU lacks its requirements."))
 
         root.addWidget(settings)
+
+        # Companion scaler baseline (separate standalone app; no model needed)
+        scaler_baseline = QtWidgets.QGroupBox(
+            "Companion scaler baseline · EASU + RCAS")
+        scaler_baseline_layout = QtWidgets.QVBoxLayout(scaler_baseline)
+        scaler_baseline_layout.addWidget(hint(
+            "openfg-scaler is the separate capture/upscale companion app; it "
+            "does not affect the frame-generation layer. EASU + RCAS is the "
+            "built-in, always-available baseline: no model or special GPU "
+            "features are required."))
+        baseline_form = QtWidgets.QFormLayout()
+        baseline_form.setFieldGrowthPolicy(
+            QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.scaler_baseline_filter = QtWidgets.QComboBox()
+        for value, label in (
+            ("easu+rcas", "EASU + RCAS (recommended baseline)"),
+            ("easu", "EASU only (no RCAS sharpening)"),
+            ("passthrough", "Passthrough reference (no upscale)"),
+        ):
+            self.scaler_baseline_filter.addItem(label, value)
+        configured_filter = str(self.config.get("scaler_filter", "easu+rcas"))
+        if configured_filter not in ("easu", "easu+rcas", "passthrough"):
+            configured_filter = "easu+rcas"
+        _set_combo_data(self.scaler_baseline_filter, configured_filter)
+        self.scaler_baseline_filter.setToolTip(
+            "Filter used by openfg-scaler when the neural opt-in is off. "
+            "Passthrough is a native/A-B reference and does not upscale.")
+        baseline_form.addRow("Baseline filter:", self.scaler_baseline_filter)
+
+        self.scaler_sharpness = QtWidgets.QDoubleSpinBox()
+        self.scaler_sharpness.setRange(0.0, 20.0)
+        self.scaler_sharpness.setDecimals(1)
+        self.scaler_sharpness.setSingleStep(0.5)
+        self.scaler_sharpness.setValue(
+            float(self.config.get("scaler_sharpness", 4.0)))
+        self.scaler_sharpness.setToolTip(
+            "RCAS sharpness on the EASU baseline (0 = maximum sharpening, "
+            "20 = softest; default 4). The same baseline runs under the "
+            "neural hybrid.")
+        baseline_form.addRow("RCAS sharpness:", self.scaler_sharpness)
+        scaler_baseline_layout.addLayout(baseline_form)
+
+        scaler_actions = QtWidgets.QHBoxLayout()
+        self.scaler_test_button = QtWidgets.QPushButton("Check setup")
+        self.scaler_test_button.setToolTip(
+            "Run a short headless synthetic test of the selected baseline or "
+            "neural path and report whether this PC can start it.")
+        self.scaler_test_button.clicked.connect(self.check_scaler_setup)
+        scaler_actions.addWidget(self.scaler_test_button)
+        self.scaler_launch_button = QtWidgets.QPushButton(
+            "Launch scaler…")
+        self.scaler_launch_button.setToolTip(
+            "Open the companion-scaler launch dialog with capture geometry "
+            "and explicit current settings. The portal then asks which game "
+            "window to capture.")
+        self.scaler_launch_button.clicked.connect(
+            self.open_scaler_launcher)
+        scaler_actions.addWidget(self.scaler_launch_button)
+        scaler_actions.addStretch(1)
+        scaler_baseline_layout.addLayout(scaler_actions)
+        scaler_baseline_layout.addWidget(hint(
+            "Changes apply to newly launched openfg-scaler processes (and to "
+            "the next launch from the button above). The layer and running "
+            "games are not affected."))
+        root.addWidget(scaler_baseline)
+
+        # Neural upscaling is a separate, explicit opt-in.
+        neural_group = QtWidgets.QGroupBox(
+            "Neural upscaling · experimental opt-in")
+        neural_layout = QtWidgets.QVBoxLayout(neural_group)
+        neural_layout.setSpacing(8)
+        self.scaler_neural_enabled = QtWidgets.QCheckBox(
+            "Enable neural hybrid upscaling (opt-in)")
+        self.scaler_neural_enabled.setStyleSheet("font-weight:600;")
+        self.scaler_neural_enabled.setChecked(bool(
+            self.config.get("scaler_neural_enabled", False)))
+        self.scaler_neural_enabled.setToolTip(
+            "Off by default. When enabled, openfg-scaler runs the v7 "
+            "EASU-anchored residual hybrid on selected 16 px tiles at "
+            "2x/3x/4x. It requires a compatible Vulkan GPU and a downloaded "
+            "public model package; no weights or game captures are bundled.")
+        neural_layout.addWidget(self.scaler_neural_enabled)
+        self.scaler_neural_off_hint = hint(
+            "Off — openfg-scaler uses the EASU + RCAS baseline above and "
+            "loads no neural model or weights. Enable this opt-in to choose "
+            "a model package and tune the experimental neural path.")
+        neural_layout.addWidget(self.scaler_neural_off_hint)
+
+        self.scaler_neural_panel = QtWidgets.QWidget()
+        neural_panel_layout = QtWidgets.QVBoxLayout(self.scaler_neural_panel)
+        neural_panel_layout.setContentsMargins(12, 2, 0, 0)
+        neural_panel_layout.setSpacing(8)
+        neural_panel_layout.addWidget(hint(
+            "Experimental and hardware-dependent: needs Vulkan features "
+            "checked at launch plus a public model package (model.ofg and a "
+            "matching gate JSON). Missing or unsupported files refuse to "
+            "start the neural path or fall back, leaving the EASU baseline "
+            "intact. HDR/10-bit paths stay EASU/RCAS. Stored under [scaler] "
+            "in conf.toml; restart openfg-scaler to apply."))
+
+        package_row = QtWidgets.QHBoxLayout()
+        package_row.addWidget(QtWidgets.QLabel("Installed package:"))
+        self.scaler_package = QtWidgets.QComboBox()
+        self.scaler_package.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.scaler_package.setToolTip(
+            "Model packages found in the OpenFG models folder "
+            "(~/.local/share/openfg/models). Selecting one fills the model "
+            "and gate paths below; use Custom to browse elsewhere.")
+        package_row.addWidget(self.scaler_package, 1)
+        open_models = QtWidgets.QPushButton("Open folder")
+        open_models.setToolTip(
+            "Open the OpenFG models folder (place downloaded public model "
+            "packages here as subfolders containing model.ofg and gate JSON).")
+        open_models.clicked.connect(self.open_scaler_models_folder)
+        package_row.addWidget(open_models)
+        neural_panel_layout.addLayout(package_row)
+
+        model_row = QtWidgets.QHBoxLayout()
+        model_row.addWidget(QtWidgets.QLabel("Model (.ofg):"))
+        self.scaler_model = QtWidgets.QLineEdit(
+            str(self.config.get("scaler_model", "")))
+        self.scaler_model.setCursorPosition(0)
+        self.scaler_model.setPlaceholderText(
+            "path/to/openfg-spatial-2x-v7-residual-synthetic/model.ofg")
+        self.scaler_model.setToolTip(
+            "Native OpenFG model file from a downloaded public package.")
+        model_row.addWidget(self.scaler_model, 1)
+        browse_model = QtWidgets.QPushButton("Browse…")
+        browse_model.clicked.connect(self.browse_scaler_model)
+        model_row.addWidget(browse_model)
+        neural_panel_layout.addLayout(model_row)
+
+        gate_row = QtWidgets.QHBoxLayout()
+        gate_row.addWidget(QtWidgets.QLabel("Gate (.json):"))
+        self.scaler_gate = QtWidgets.QLineEdit(
+            str(self.config.get("scaler_gate", "")))
+        self.scaler_gate.setCursorPosition(0)
+        self.scaler_gate.setPlaceholderText(
+            "path/to/.../gate-synthetic-q0.json")
+        self.scaler_gate.setToolTip(
+            "Tile gate JSON shipped with the matching model package; its "
+            "scale must match the model.")
+        gate_row.addWidget(self.scaler_gate, 1)
+        browse_gate = QtWidgets.QPushButton("Browse…")
+        browse_gate.clicked.connect(self.browse_scaler_gate)
+        gate_row.addWidget(browse_gate)
+        neural_panel_layout.addLayout(gate_row)
+
+        self.scaler_model_status = QtWidgets.QLabel("")
+        self.scaler_model_status.setWordWrap(True)
+        self.scaler_model_status.setStyleSheet(
+            "color:#9aa0a6; font-size:11px;")
+        neural_panel_layout.addWidget(self.scaler_model_status)
+
+        neural_form = QtWidgets.QFormLayout()
+        neural_form.setFieldGrowthPolicy(
+            QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.scaler_preset = QtWidgets.QComboBox()
+        for value, label in (
+            ("low-cost", "Low cost · 25% of candidate tiles"),
+            ("balanced", "Balanced · 40% of candidate tiles (default)"),
+            ("quality", "Quality · 50% of candidate tiles"),
+        ):
+            self.scaler_preset.addItem(label, value)
+        _set_combo_data(self.scaler_preset,
+                        self.config.get("scaler_preset", "balanced"))
+        self.scaler_preset.setToolTip(
+            "Controls how many moving/detailed candidate tiles may receive "
+            "neural refinement before the hard area cap. Balanced is the "
+            "validated default.")
+        neural_form.addRow("Tile budget preset:", self.scaler_preset)
+
+        self.scaler_max_neural_area = QtWidgets.QDoubleSpinBox()
+        self.scaler_max_neural_area.setRange(0.0, 100.0)
+        self.scaler_max_neural_area.setDecimals(1)
+        self.scaler_max_neural_area.setSingleStep(0.5)
+        self.scaler_max_neural_area.setSuffix(" %")
+        self.scaler_max_neural_area.setValue(
+            max(0.0, min(100.0, float(
+                self.config.get("scaler_max_neural_area", 0.06)) * 100.0)))
+        self.scaler_max_neural_area.setToolTip(
+            "Hard cap on the fraction of the frame refined by the neural "
+            "model (default 6%). Lower is faster and subtler; higher lets "
+            "more tiles use neural detail.")
+        neural_form.addRow("Max neural area:", self.scaler_max_neural_area)
+
+        self.scaler_detail_gain = QtWidgets.QDoubleSpinBox()
+        self.scaler_detail_gain.setRange(0.0, 4.0)
+        self.scaler_detail_gain.setDecimals(2)
+        self.scaler_detail_gain.setSingleStep(0.05)
+        self.scaler_detail_gain.setValue(
+            float(self.config.get("scaler_detail_gain", 1.0)))
+        self.scaler_detail_gain.setToolTip(
+            "Scales the predicted neural residual before blending (0..4; "
+            "default 1.0). Higher values add more neural detail; 1.25 was a "
+            "mild LPIPS improvement on GravityMark reference pairs.")
+        neural_form.addRow("Detail gain:", self.scaler_detail_gain)
+
+        self.scaler_neural_sharpen = QtWidgets.QDoubleSpinBox()
+        self.scaler_neural_sharpen.setRange(0.0, 4.0)
+        self.scaler_neural_sharpen.setDecimals(2)
+        self.scaler_neural_sharpen.setSingleStep(0.05)
+        self.scaler_neural_sharpen.setValue(
+            float(self.config.get("scaler_neural_sharpen", 0.0)))
+        self.scaler_neural_sharpen.setToolTip(
+            "Masked 5-tap unsharp pass inside neural-blended tiles only "
+            "(0..4; default 0 = off). 0.5 was a mild quality improvement; "
+            "stronger values trade PSNR for crispness.")
+        neural_form.addRow("Neural sharpen:", self.scaler_neural_sharpen)
+
+        self.scaler_flicker_weight = QtWidgets.QDoubleSpinBox()
+        self.scaler_flicker_weight.setRange(0.0, 100.0)
+        self.scaler_flicker_weight.setDecimals(1)
+        self.scaler_flicker_weight.setSingleStep(0.5)
+        self.scaler_flicker_weight.setValue(
+            max(0.0, float(self.config.get("scaler_flicker_weight", 0.0))))
+        self.scaler_flicker_weight.setToolTip(
+            "Optional temporal high-frequency flicker penalty weight "
+            "(0 = off; GravityMark test value 8). Penalises only near-complete "
+            "tile flips, leaving normal motion/detail mostly untouched.")
+        neural_form.addRow("Flicker weight:", self.scaler_flicker_weight)
+
+        self.scaler_tile_size = QtWidgets.QSpinBox()
+        self.scaler_tile_size.setRange(8, 256)
+        self.scaler_tile_size.setSingleStep(8)
+        self.scaler_tile_size.setSuffix(" px")
+        self.scaler_tile_size.setValue(
+            max(8, min(256, int(self.config.get("scaler_tile_size", 16)))))
+        self.scaler_tile_size.setToolTip(
+            "Fine neural tile size in low-resolution pixels (multiple of 8, "
+            "default 16; the fine DCT/motion path is tuned for 16).")
+        neural_form.addRow("Tile size:", self.scaler_tile_size)
+        neural_panel_layout.addLayout(neural_form)
+
+        neural_buttons = QtWidgets.QHBoxLayout()
+        reset_neural = QtWidgets.QPushButton("Reset neural defaults")
+        reset_neural.setToolTip(
+            "Reset preset/tuning controls to the validated neutral defaults; "
+            "the model paths and opt-in stay as selected.")
+        reset_neural.clicked.connect(self.reset_scaler_neural_defaults)
+        neural_buttons.addWidget(reset_neural)
+        neural_buttons.addStretch(1)
+        neural_panel_layout.addLayout(neural_buttons)
+        neural_layout.addWidget(self.scaler_neural_panel)
+        root.addWidget(neural_group)
+
+        self._scaler_packages = []
+        self._refresh_scaler_packages(select_current=True)
+        self._scaler_neural_toggled(
+            self.scaler_neural_enabled.isChecked())
+        self.scaler_neural_enabled.toggled.connect(
+            self._scaler_neural_toggled)
+        self.scaler_package.currentIndexChanged.connect(
+            self._scaler_package_changed)
+        self.scaler_model.textChanged.connect(
+            self._update_scaler_model_status)
+        self.scaler_gate.textChanged.connect(
+            self._update_scaler_model_status)
 
         # In-game overlay customization
         overlay_group = QtWidgets.QGroupBox("In-game overlay")
@@ -2122,6 +2690,250 @@ class MainWindow(QtWidgets.QMainWindow):
             text = widget.toolTip()
             if text:
                 widget.setToolTip(wrap_tooltip(text))
+
+    def _scaler_neural_toggled(self, checked: bool) -> None:
+        if not hasattr(self, "scaler_neural_panel"):
+            return
+        self.scaler_neural_panel.setVisible(bool(checked))
+        self.scaler_neural_off_hint.setVisible(not checked)
+        self.scaler_baseline_filter.setEnabled(not checked)
+        self._update_scaler_model_status()
+
+    def _refresh_scaler_packages(self, select_current: bool = False) -> None:
+        if not hasattr(self, "scaler_package"):
+            return
+        self._scaler_packages = discover_model_packages()
+        combo = self.scaler_package
+        combo.blockSignals(True)
+        combo.clear()
+        if not self._scaler_packages:
+            combo.addItem(
+                "No packages in models folder — browse below", "")
+        else:
+            combo.addItem("Choose an installed package…", "")
+            for package in self._scaler_packages:
+                scale = package.get("scale")
+                prefix = f"{scale}x · " if scale else ""
+                combo.addItem(f"{prefix}{package['name']}",
+                              str(package["directory"]))
+        combo.addItem("Custom / browse below…", "__custom__")
+        if select_current:
+            model_text = self.scaler_model.text().strip()
+            parent = (str(Path(model_text).expanduser().parent)
+                      if model_text else "")
+            index = combo.findData(parent) if parent else -1
+            if index < 0:
+                index = combo.findData("__custom__")
+            combo.setCurrentIndex(max(0, index))
+        combo.blockSignals(False)
+
+    def _scaler_package_changed(self, _index: int) -> None:
+        directory = self.scaler_package.currentData()
+        if not directory or directory == "__custom__":
+            return
+        for package in self._scaler_packages:
+            if str(package["directory"]) == directory:
+                self.scaler_model.setText(str(package["model"]))
+                self.scaler_model.setCursorPosition(0)
+                if package.get("gate") is not None:
+                    self.scaler_gate.setText(str(package["gate"]))
+                    self.scaler_gate.setCursorPosition(0)
+                break
+
+    def _update_scaler_model_status(self, *_args) -> None:
+        if not hasattr(self, "scaler_model_status"):
+            return
+        model_text = self.scaler_model.text().strip()
+        gate_text = self.scaler_gate.text().strip()
+        color = "#9aa0a6"
+        if not model_text and not gate_text:
+            text = (
+                "No model selected. Put downloaded public packages in "
+                f"{short_path(models_dir())} (subfolders with model.ofg and "
+                "gate JSON) or browse to the files.")
+        elif not model_text or not gate_text:
+            missing = "model (.ofg)" if not model_text else "gate (.json)"
+            text = f"Select the {missing} file to complete the package."
+            color = "#e0b05a"
+        else:
+            details = scaler_model_details(model_text, gate_text)
+            missing = []
+            if not details["model_exists"]:
+                missing.append(f"model {short_path(details['model'])}")
+            if not details["gate_exists"]:
+                missing.append(f"gate {short_path(details['gate'])}")
+            if missing:
+                text = "Missing file: " + " · ".join(missing)
+                color = "#e06c75"
+            else:
+                parts = []
+                scale = details.get("scale")
+                if scale:
+                    parts.append(f"Detected {scale}x package")
+                if details.get("name"):
+                    parts.append(details["name"])
+                if details.get("version"):
+                    parts.append(details["version"])
+                size_kb = max(1, details["model"].stat().st_size // 1024)
+                suffix = (f"model {size_kb} KB · gate "
+                          f"{details['gate'].name}")
+                if parts:
+                    text = " · ".join(parts) + " — " + suffix
+                else:
+                    text = f"Model and gate found — {suffix}"
+                if not scale:
+                    text += (" · scale not reported in metadata; make sure "
+                             "input/output match the model")
+                    color = "#e0b05a"
+                else:
+                    color = "#7ec699"
+        self.scaler_model_status.setText(text)
+        self.scaler_model_status.setStyleSheet(
+            f"color:{color}; font-size:11px;")
+
+    def browse_scaler_model(self) -> None:
+        start = models_dir()
+        model_text = self.scaler_model.text().strip()
+        if model_text:
+            parent = Path(model_text).expanduser().parent
+            if parent.is_dir():
+                start = parent
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Choose neural model", str(start),
+            "OpenFG neural model (*.ofg);;All files (*)")
+        if not path:
+            return
+        self.scaler_model.setText(path)
+        self.scaler_model.setCursorPosition(0)
+        package = inspect_model_package(Path(path).parent)
+        if (package is not None and package.get("gate") is not None and
+                Path(path).name == "model.ofg"):
+            self.scaler_gate.setText(str(package["gate"]))
+            self.scaler_gate.setCursorPosition(0)
+        self._refresh_scaler_packages(select_current=True)
+
+    def browse_scaler_gate(self) -> None:
+        start = models_dir()
+        model_text = self.scaler_model.text().strip()
+        if model_text:
+            parent = Path(model_text).expanduser().parent
+            if parent.is_dir():
+                start = parent
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Choose tile gate", str(start),
+            "Gate JSON (*.json);;All files (*)")
+        if not path:
+            return
+        self.scaler_gate.setText(path)
+        self.scaler_gate.setCursorPosition(0)
+
+    def open_scaler_models_folder(self) -> None:
+        directory = models_dir()
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self._set_status(
+                f"Cannot create {directory}: {error}", True)
+            return
+        QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(str(directory)))
+
+    def reset_scaler_neural_defaults(self) -> None:
+        _set_combo_data(self.scaler_preset, "balanced")
+        self.scaler_max_neural_area.setValue(6.0)
+        self.scaler_detail_gain.setValue(1.0)
+        self.scaler_neural_sharpen.setValue(0.0)
+        self.scaler_flicker_weight.setValue(0.0)
+        self.scaler_tile_size.setValue(16)
+        self._set_status(
+            "Neural tuning reset to defaults. Use Save to keep them.")
+
+    def _collect_scaler(self) -> dict:
+        neural = self.scaler_neural_enabled.isChecked()
+        return {
+            "scaler_neural_enabled": neural,
+            "scaler_filter": (
+                "hybrid" if neural
+                else self.scaler_baseline_filter.currentData()),
+            "scaler_preset": self.scaler_preset.currentData(),
+            "scaler_tile_size": int(self.scaler_tile_size.value()),
+            "scaler_sharpness": float(self.scaler_sharpness.value()),
+            "scaler_detail_gain": float(self.scaler_detail_gain.value()),
+            "scaler_neural_sharpen": float(
+                self.scaler_neural_sharpen.value()),
+            "scaler_flicker_weight": float(
+                self.scaler_flicker_weight.value()),
+            "scaler_max_neural_area": round(
+                float(self.scaler_max_neural_area.value()) / 100.0, 6),
+            "scaler_model": self.scaler_model.text().strip(),
+            "scaler_gate": self.scaler_gate.text().strip(),
+        }
+
+    def _load_scaler_config(self) -> None:
+        if not hasattr(self, "scaler_neural_enabled"):
+            return
+        c = self.config
+        configured_filter = str(c.get("scaler_filter", "easu+rcas"))
+        if configured_filter not in ("easu", "easu+rcas", "passthrough"):
+            configured_filter = "easu+rcas"
+        _set_combo_data(self.scaler_baseline_filter, configured_filter)
+        self.scaler_sharpness.setValue(
+            float(c.get("scaler_sharpness", 4.0)))
+        self.scaler_neural_enabled.blockSignals(True)
+        self.scaler_neural_enabled.setChecked(
+            bool(c.get("scaler_neural_enabled", False)))
+        self.scaler_neural_enabled.blockSignals(False)
+        self.scaler_model.setText(str(c.get("scaler_model", "")))
+        self.scaler_model.setCursorPosition(0)
+        self.scaler_gate.setText(str(c.get("scaler_gate", "")))
+        self.scaler_gate.setCursorPosition(0)
+        _set_combo_data(self.scaler_preset,
+                        c.get("scaler_preset", "balanced"))
+        self.scaler_max_neural_area.setValue(max(0.0, min(100.0, float(
+            c.get("scaler_max_neural_area", 0.06)) * 100.0)))
+        self.scaler_detail_gain.setValue(
+            float(c.get("scaler_detail_gain", 1.0)))
+        self.scaler_neural_sharpen.setValue(
+            float(c.get("scaler_neural_sharpen", 0.0)))
+        self.scaler_flicker_weight.setValue(max(0.0, float(
+            c.get("scaler_flicker_weight", 0.0))))
+        self.scaler_tile_size.setValue(
+            max(8, min(256, int(c.get("scaler_tile_size", 16)))))
+        self._refresh_scaler_packages(select_current=True)
+        self._scaler_neural_toggled(
+            self.scaler_neural_enabled.isChecked())
+
+    def check_scaler_setup(self) -> None:
+        config = self._collect()
+        if not self._validate_widgets(config):
+            return
+        QtWidgets.QApplication.setOverrideCursor(
+            QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            ok, text = run_scaler_check(config)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        box = QtWidgets.QMessageBox(self)
+        box.setWindowTitle("Scaler setup check")
+        box.setIcon(QtWidgets.QMessageBox.Information if ok
+                    else QtWidgets.QMessageBox.Warning)
+        mode = ("neural hybrid" if config.get("scaler_neural_enabled")
+                else "EASU + RCAS baseline")
+        box.setText(
+            f"Setup test passed for {mode}." if ok else
+            f"Setup test failed for {mode}.")
+        box.setDetailedText(text)
+        box.exec()
+
+    def open_scaler_launcher(self) -> None:
+        dialog = ScalerLaunchDialog(self, self._collect())
+        if dialog.exec() != QtWidgets.QDialog.Accepted:
+            return
+        log_text = (short_path(dialog.log_path)
+                    if dialog.log_path is not None else "scaler.log")
+        self._set_status(
+            f"Launched openfg-scaler (pid {dialog.launched_pid}). Pick the "
+            f"game window in the portal prompt. Log: {log_text}")
 
     def _gate_toggled(self, checked: bool) -> None:
         if self._loading_gate:
@@ -3096,6 +3908,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "hotkey_toggle_overlay": self._hotkey_text("hotkey_toggle_overlay"),
             "hotkey_pause_generation": self._hotkey_text("hotkey_pause_generation"),
             "hotkey_toggle_osd": self._hotkey_text("hotkey_toggle_osd"),
+            **self._collect_scaler(),
         }
 
     def _hotkey_text(self, key: str) -> str:
@@ -3122,6 +3935,20 @@ class MainWindow(QtWidgets.QMainWindow):
         if config["video_target_fps"] != 0 and config["video_target_fps"] < 20:
             self._set_status("Video target FPS must be 0 (always) or at least 20.", True)
             return False
+        if config.get("scaler_neural_enabled"):
+            details = scaler_model_details(
+                str(config.get("scaler_model", "")),
+                str(config.get("scaler_gate", "")))
+            if not details["model_exists"]:
+                self._set_status(
+                    "Neural upscaling needs an existing model file "
+                    "(.ofg). Choose a package or disable the opt-in.", True)
+                return False
+            if not details["gate_exists"]:
+                self._set_status(
+                    "Neural upscaling needs an existing gate JSON. Choose a "
+                    "package or disable the opt-in.", True)
+                return False
         return True
 
     def populate_overlay_themes(self, selected="default") -> None:
@@ -3752,6 +4579,7 @@ If display detection fails, add OPENFG_REFRESH=165.
         self.video_safe.setChecked(self.config["video_safe"])
         for key, edit in self.hotkey_edits.items():
             edit.setKeySequence(QtGui.QKeySequence(self.config[key]))
+        self._load_scaler_config()
         self._update_cap_state()
 
 

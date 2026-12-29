@@ -230,6 +230,81 @@ def profiles_dir() -> Path:
     return base / "openfg" / "profiles"
 
 
+def models_dir() -> Path:
+    """Directory for downloaded public openfg-scaler model packages."""
+    override = os.environ.get("OPENFG_MODELS_DIR")
+    if override:
+        return Path(override).expanduser()
+    data = os.environ.get("XDG_DATA_HOME")
+    base = Path(data).expanduser() if data else (
+        Path.home() / ".local" / "share")
+    return base / "openfg" / "models"
+
+
+def _read_json_quiet(path: Path) -> dict:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def inspect_model_package(directory: Path | str) -> dict | None:
+    """Read model.ofg plus its gate/metadata from a package directory."""
+    directory = Path(directory).expanduser()
+    model = directory / "model.ofg"
+    if not model.is_file():
+        return None
+    gate = None
+    for name in ("gate-synthetic-q0.json", "gate.json"):
+        candidate = directory / name
+        if candidate.is_file():
+            gate = candidate
+            break
+    if gate is None:
+        gates = sorted(directory.glob("gate*.json"))
+        if gates:
+            gate = gates[0]
+    metadata = _read_json_quiet(directory / "config.json")
+    gate_data = _read_json_quiet(gate) if gate is not None else {}
+    scale = None
+    for source in (metadata, gate_data):
+        value = source.get("scale")
+        if isinstance(value, int) and not isinstance(value, bool) and \
+                2 <= value <= 4:
+            scale = value
+            break
+    return {
+        "name": str(metadata.get("name") or directory.name),
+        "directory": directory,
+        "model": model,
+        "gate": gate,
+        "scale": scale,
+        "version": str(metadata.get("version") or ""),
+        "status": str(metadata.get("status") or ""),
+        "license": str(metadata.get("license") or ""),
+    }
+
+
+def discover_model_packages() -> list[dict]:
+    """List installed model packages under models_dir()."""
+    root = models_dir()
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return []
+    packages = []
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        package = inspect_model_package(entry)
+        if package is not None and package.get("gate") is not None:
+            packages.append(package)
+    packages.sort(key=lambda item: (
+        item.get("scale") or 99, item["name"].lower()))
+    return packages
+
+
 def autostart_path() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     return base / "autostart" / "openfg-tray.desktop"

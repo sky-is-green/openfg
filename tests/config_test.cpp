@@ -60,6 +60,7 @@ performance_mode = false
 safe = true
 
 [scaler]
+neural_enabled = true
 filter = "hybrid"
 preset = "quality"
 tile_size = 16
@@ -127,6 +128,8 @@ int main() {
     expect(parsed.config.overlayOptions.items.size() == 3 &&
         parsed.config.overlayOptions.items[1] == "frametime",
         "overlay items parsed");
+    expect(parsed.config.scaler.neuralEnabled,
+        "scaler neural opt-in parsed");
     expect(parsed.config.scaler.filter == "hybrid", "scaler filter parsed");
     expect(parsed.config.scaler.preset == "quality", "scaler preset parsed");
     expect(parsed.config.scaler.tileSize == 16, "scaler tile size parsed");
@@ -156,6 +159,9 @@ int main() {
 
     const auto defaults = parse("[openfg]\nenabled = true\n", "defaults.toml");
     expect(defaults.error.empty(), "minimal config parses");
+    expect(!defaults.config.scaler.neuralEnabled &&
+        defaults.config.scaler.filter == "easu+rcas",
+        "neural upscaling defaults to opt-out baseline");
     expect(defaults.config.pacing == "adaptive",
         "pacing defaults to adaptive");
     const auto autoFill = parse("[openfg]\nenabled = true\nfill_fps = -1\n",
@@ -252,7 +258,8 @@ int main() {
         roundTrip.config.overlayOptions.singleLine &&
         roundTrip.config.overlayOptions.items.size() == 3,
         "round-trip keeps overlay customization");
-    expect(roundTrip.config.scaler.filter == "hybrid" &&
+    expect(roundTrip.config.scaler.neuralEnabled &&
+        roundTrip.config.scaler.filter == "hybrid" &&
         roundTrip.config.scaler.preset == "quality" &&
         roundTrip.config.scaler.sharpness == 2.5F &&
         roundTrip.config.scaler.detailGain == 1.25F &&
@@ -326,6 +333,15 @@ int main() {
         "detail_gain = 9.0");
     expect(!parse(badScaler, "bad-scaler.toml").error.empty(),
         "an out-of-range scaler detail gain is rejected");
+
+    std::string missingModel{CONFIG};
+    const auto modelPosition = missingModel.find(
+        "model = \"/models/v6/model.ofg\"");
+    missingModel.replace(modelPosition,
+        std::string("model = \"/models/v6/model.ofg\"").size(),
+        "model = \"\"");
+    expect(!parse(missingModel, "missing-model.toml").error.empty(),
+        "neural opt-in without a model is rejected");
 
     std::string broken{CONFIG};
     const auto position = broken.find("multiplier = 4");

@@ -430,12 +430,36 @@ off until tuned per preference.
 
 `openfg-scaler` loads `[scaler]` defaults from the OpenFG config file
 (`$OPENFG_CONFIG`, else `$XDG_CONFIG_HOME/openfg/conf.toml`) with
-`CLI > config > preset/default` precedence. Supported keys: `filter`, `preset`,
-`tile_size`, `sharpness`, `detail_gain`, `neural_sharpen`, `flicker_weight`,
-`max_neural_area`, `model`, and `gate`. Config-sourced hybrid model/gate/tuning
-values are cleared or reset when CLI flags override `--filter` to a non-hybrid
-path; explicit CLI tuning flags on a non-hybrid filter still error. GUI/tray
-controls for these keys are not wired yet.
+`CLI > config > preset/default` precedence. Supported keys:
+`neural_enabled`, `filter`, `preset`, `tile_size`, `sharpness`, `detail_gain`,
+`neural_sharpen`, `flicker_weight`, `max_neural_area`, `model`, and `gate`.
+Config-sourced hybrid model/gate/tuning values are cleared or reset when CLI
+flags override `--filter` to a non-hybrid path; explicit CLI tuning flags on a
+non-hybrid filter still error.
+
+**Opt-in separation.** EASU+RCAS is the safe baseline. Neural upscaling is
+experimental and requires `neural_enabled = true` before a config-sourced
+`filter = "neural"` or `"hybrid"` is used. Without the opt-in, `openfg-scaler`
+prints a warning and runs EASU+RCAS; an explicit command-line `--filter
+neural|hybrid` still works (for power users/tests) and can reuse stored
+model/gate paths. This keeps people who do not want neural work, or whose GPU
+lacks the needed features, on the baseline. No model weights or game captures
+are bundled.
+
+`openfg Control` now separates the baseline and neural controls into two
+groups: **Companion scaler baseline · EASU + RCAS** (baseline filter and RCAS
+sharpness) and **Neural upscaling · experimental opt-in** (opt-in checkbox,
+package selector scanning `~/.local/share/openfg/models` or
+`OPENFG_MODELS_DIR`, model/gate browse, detected scale/package status, preset,
+max neural area, detail gain, neural sharpen, flicker weight and tile size).
+"Check setup" runs a short animated synthetic test of the selected path on the
+local GPU; "Launch scaler…" opens a capture-geometry dialog (PipeWire game
+window or monitor, input/crop/output sizes, fullscreen, optional GPU) and
+starts `openfg-scaler` with explicit current settings, logging to
+`$XDG_STATE_HOME/openfg/scaler.log`. The plain and TUI CLI config editors expose
+the same keys in a Companion scaler / neural upscaling group. GUI saves write
+all `[scaler]` keys, and profiles preserve them. Tray controls do not configure
+the scaler.
 
 ### Integer scales x2 / x3 / x4
 
@@ -498,7 +522,9 @@ area cap; full model metrics are in the package model cards):
   motion-gated DCT selection, bit-exact EASU outside selected tiles,
   detail-gain/neural-sharpen isolation, `[scaler]` config/CLI precedence, and
   scale-3/4 hybrid/full-neural execution with synthetic constant-output
-  models.
+  models. `tools/test_openfg_config.py` covers GUI config scaler round-trips,
+  opt-in defaults, model-package discovery and launch-argument construction;
+  `tools/test_openfg_cli_ui.py` covers the CLI scaler config group.
 - `tools/test_hybrid_v7.py` (local, skip 77 without the three v7 packages)
   checks package test-vector parity for x2/x3/x4 (max 1 LSB), gate/model scale
   mismatch rejection, sparse selection, and bit-exact EASU outside selected

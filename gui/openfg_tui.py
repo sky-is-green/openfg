@@ -2734,6 +2734,7 @@ class TuiApp:
             "gate": "Gate & pacing",
             "video": "Video profile",
             "hotkeys": "Global hotkeys",
+            "scaler": "Scaler / neural",
         }
         for idx, section in enumerate(self.config_section_names):
             if row >= ly + lh:
