@@ -103,7 +103,7 @@ The original gate path is kept for compatibility, unit/vector tests and
 optional OOD/frame-level abstention:
 
 1. `gate_fuse_low` and `gate_fuse_high`: low and EASU luma/feature maps.
-2. `gate_bicubic_diff` and `gate_diff_grad`: Catmull-Rom 2x comparison.
+2. `gate_bicubic_diff` and `gate_diff_grad`: scale-aware Catmull-Rom comparison (2x/3x/4x).
 3. `gate_reduce_stats` and `gate_reduce_pct`: 31 per-tile features
    (means/variances/fractions/anisotropy and p10/p90 histograms).
 4. Portable logistic gate JSON scoring, optional Mahalanobis `ood` config,
@@ -111,7 +111,10 @@ optional OOD/frame-level abstention:
    `GateSelector` causal smoothing/hysteresis/scene-cut reset.
 
 Legacy mode requires `--tile-size 128` and uses the cached `GateFeaturePass`
-for 128px tiles. The fixed test vector remains in
+for 128px tiles. The gate JSON carries an optional `scale` field (default 2
+for legacy files); the runtime rejects a gate/model scale mismatch. Gate
+feature parity against the training reference is within 1.6e-4 for scales
+2/3/4. The fixed test vector remains in
 `openfg-models/gate-v1/test-vector/` (game-derived, local only). The high-res
 feature stage is skipped in the active motion path unless OOD/frame-gate
 checks are enabled.
@@ -125,15 +128,14 @@ checks are enabled.
   EASU/RCAS baseline in place.
 - Optional OOD/frame-gate rejection is bit-exact EASU and resets selection
   history.
-- The v6 residual model is trained on synthetic/permissive data; there is no
-  bundled universal OOD/frame abstention. Keep the legacy gate's optional
+- The v7 x2/x3/x4 residual models are trained on synthetic/permissive data;
+  there is no bundled universal OOD/frame abstention. Keep the legacy gate's optional
   `min_score`/frame-gate settings opt-in and validate per game.
 - Residual history was prototyped and rejected: on 40 real GravityMark paired
   frames, motion-compensated residual blending with integer 64px flow
   consistently worsened PSNR/SSIM/LPIPS; it was removed rather than kept as
   dead complexity.
-- HDR/10-bit remains on EASU/RCAS fallback; spatial x3/x4 neural is not
-  implemented yet.
+- HDR/10-bit remains on EASU/RCAS fallback.
 
 ## Validation and measurements
 

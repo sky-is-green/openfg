@@ -936,6 +936,16 @@ struct HybridUpscaler::Impl {
         gateModel = loadGateModel(options.gatePath, error);
         if (!gateModel.valid)
             throw std::runtime_error(error);
+        std::filesystem::path modelPath(options.modelPath);
+        std::error_code ec;
+        if (std::filesystem::is_directory(modelPath, ec))
+            modelPath /= "model.ofg";
+        neural = std::make_unique<NeuralTileRenderer>(runtime, modelPath.string());
+        if (gateModel.outputScale != neural->scale())
+            throw std::runtime_error(
+                "gate model scale " + std::to_string(gateModel.outputScale) +
+                " does not match neural model scale " +
+                std::to_string(neural->scale()));
         GateSelectorConfig selectorConfig = options.selector;
         if (gateModel.hasMinScore)
             selectorConfig.minScore = gateModel.minScore;
@@ -964,13 +974,9 @@ struct HybridUpscaler::Impl {
                     "frame gate threshold must be 0..1");
             frameGateEnabled = true;
         }
-        std::filesystem::path modelPath(options.modelPath);
-        std::error_code ec;
-        if (std::filesystem::is_directory(modelPath, ec))
-            modelPath /= "model.ofg";
-        neural = std::make_unique<NeuralTileRenderer>(runtime, modelPath.string());
         gatePass = std::make_unique<GateFeaturePass>(
-            runtime, input.width, input.height, 128, options.tileSize);
+            runtime, input.width, input.height, 128, options.tileSize,
+            neural->scale());
         preparePool = vkutil::createCommandPool(
             runtime.dld, *runtime.device, runtime.queueFamily, true);
         prepareCommand = vkutil::createCommandBuffer(
@@ -988,7 +994,8 @@ struct HybridUpscaler::Impl {
         inputExtent = input;
         outputExtent = output;
         if (input.width != 0 && input.height != 0)
-            gatePass->resize(input.width, input.height, 128, options.tileSize);
+            gatePass->resize(input.width, input.height, 128, options.tileSize,
+                neural->scale());
         const uint32_t modelScale = neural->scale();
         supported = input.width != 0 && input.height != 0 &&
             output.width == input.width * modelScale &&

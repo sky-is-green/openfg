@@ -20,8 +20,8 @@ Implemented in `openfg-scaler`:
 - `--crop WxH+X+Y` for window decorations and monitor sub-rectangles.
 - Headless presenter with an RGBA8 frame dump for deterministic tests.
 - `--filter passthrough` for a native/A-B and latency reference.
-- Optional `--filter neural` for a 2x `.ofg` model, with an ncnn `.param`
-  validation path.
+- Optional `--filter neural` for a full-image 2x/3x/4x `.ofg` model, with an
+  ncnn `.param` validation path.
 - `--filter hybrid`: EASU+RCAS full-screen baseline plus selective neural
   refinement on a fine 16-pixel low-resolution tile grid. The active path uses
   motion scheduling, a tile-aligned DCT high-frequency detail detector,
@@ -44,7 +44,8 @@ Implemented in `openfg-scaler`:
   counts and optional progress output.
 
 Not in this slice: HDR/VRR, explicit PipeWire sync, the Gamescope capture
-backend, neural x3/x4 models and faster neural convolution kernels. Real-game
+backend, and faster neural convolution kernels (v7 sparse Vulkan latency is
+still ~10x the PyTorch 6%-patch reference). Real-game
 debug and clean passes have been run manually; automated game validation and
 HUD/UI coverage still need more captures.
 
@@ -137,7 +138,7 @@ These are performance modes, not quality modes:
 Spatial upscaling cannot recover missing detail, so neither mode matches a
 native 1440p render. A **quality** mode means native resolution or a
 neural/higher-quality upscaler; the EASU path is not a quality mode and the
-v6 residual hybrid is a local synthetic candidate, not a universal shipping
+v7 x2/x3/x4 residual hybrid is a synthetic/permissive candidate, not a universal shipping
 model.
 
 `--filter passthrough` is a diagnostic reference: it presents the captured
@@ -153,8 +154,8 @@ softer. `--filter easu` disables RCAS entirely for the cleanest edges.
 
 Run a game at a lower internal resolution, upscale it to the display, and
 present it fullscreen with predictable latency. EASU, the v0 full-neural
-spatial path and the v6 EASU-anchored residual hybrid are implemented; a
-trained capture-based temporal model remains a research branch.
+spatial path and the v7 x2/x3/x4 EASU-anchored residual hybrid are implemented;
+a trained capture-based temporal model remains a research branch.
 
 ## Non-goals
 
@@ -309,16 +310,37 @@ full frame through the zero-copy Vulkan backend. The full-frame path measured
 the RX 7900 XT in earlier tests; the optional ncnn `.param` path is a
 CPU-readback validation backend (~32 ms p50) and is not the production path.
 
-The current hybrid backend uses the **v6 EASU-anchored residual** model
-(`spatial-2x-v6-residual-synthetic`, synthetic/permissive package; weights:
-<https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>). It
-takes six input channels — low-resolution RGB plus the 2x2 box-downsampled
-quantized EASU baseline — and outputs a PixelShuffle 2x signed residual
-clamped to a lower bound of `-0.01`, which is added to the live EASU baseline.
-Because the residual is anchored to EASU, unselected pixels can copy the EASU
-result bit-for-bit. The runtime loader and tiled/composite path accept 2x, 3x
-and 4x residual models (and up to 64 channels); the current v6 package is 2x
-and residual models are accepted only by `--filter hybrid`.
+The current hybrid backend uses the **v7 EASU-anchored residual family**
+(48 channels, 5 residual blocks, 6 input channels; 215,676 / 222,171 / 231,264
+parameters at 2/3/4x; synthetic/permissive packages):
+
+- 2x: <https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v7-residual-synthetic>
+- 3x: <https://huggingface.co/SkyIsNotGreen/openfg-spatial-3x-v7-residual-synthetic>
+- 4x: <https://huggingface.co/SkyIsNotGreen/openfg-spatial-4x-v7-residual-synthetic>
+
+The model takes six input channels — low-resolution RGB plus the scale x scale
+box-downsampled quantized EASU baseline — and outputs a PixelShuffle
+scale-matched signed residual clamped below at `-0.01`, added to the live
+EASU baseline. Because the residual is anchored to EASU, unselected pixels
+copy the EASU result bit-for-bit. The runtime loader and tiled/composite path
+accept scale 2/3/4 residual models, channels up to 64 (v7 uses 48), and the
+scale-aware gate JSON contract; residual models are accepted only by
+`--filter hybrid`.
+
+Synthetic demo strips from the public package test vectors (EASU / v7 hybrid /
+reference): [2x](assets/neural-v7/x2.jpg), [3x](assets/neural-v7/x3.jpg),
+[4x](assets/neural-v7/x4.jpg).
+
+The sparse runtime's active-block halo is derived from network depth (12
+convolution layers for 5 residual blocks need a 2-block/16px low-res halo,
+versus 1 block for the 3-block v6 network). Scale-aware gate features match
+the training reference within 1.6e-4 across scales 2/3/4. Revision timings on
+the local 40-frame GravityMark validation sequences (balanced preset, RX 7900
+XT, 0000:07:00.0) are x2 GPU p50 8.14 ms / prepare 0.53 ms; x3 3.55 / 0.25 ms;
+x4 3.55 / 0.36 ms (EASU baseline 0.20 / 0.09 / 0.26 ms). The training
+reference 6%-patch PyTorch latency is 0.82 / 0.75 / 0.75 ms, so the fp32 scalar
+convolution kernel is the main remaining performance gap; see [OPENFG-WHITEPAPER.md](OPENFG-WHITEPAPER.md) and the model cards for
+full-model metrics.
 
 ### Fine-grid hybrid attention
 
@@ -382,13 +404,13 @@ controls for these keys are not wired yet.
 
 ### Integer scales x2 / x3 / x4
 
-The current v6 spatial neural model is 2x (validated targets 720p -> 1440p
-and 1080p -> 4K); 1080p -> 1440p (1.33x) and other fractional ratios remain
-EASU/RCAS. The hybrid runtime now supports models at integer scales 2/3/4
-(loader, tiled prepare/shuffle, mask/composite coordinate mapping, output
-extent checks), pending dedicated 3x/4x training runs. EASU+RCAS itself
-supports generic output ratios via `--scale 1..4` / `--output WxH`. Measured
-EASU+RCAS GPU p50 on the deterministic test pattern
+The v7 family provides dedicated integer-scale models 2x (720p -> 1440p,
+1080p -> 4K), 3x (360p -> 1080p) and 4x (360p -> 1440p); fractional ratios
+such as 1080p -> 1440p remain EASU/RCAS. The hybrid runtime supports scales
+2/3/4 through the loader, tiled prepare/shuffle, mask/composite mapping and
+gate feature slicing, with the gate JSON's embedded `scale` checked against
+the model. EASU+RCAS itself supports generic output ratios via `--scale 1..4`
+/ `--output WxH`. Measured EASU+RCAS GPU p50 on the deterministic test pattern
 (RX 7900 XT, headless, 60 frames):
 
 | Source -> output | Ratio | EASU+RCAS GPU p50 |
@@ -413,12 +435,22 @@ x3/x4 two-stage prototype benchmark (GravityMark default-camera frames
 | x4 two-stage EASU | 22.61 | 0.8538 | 0.2833 | ~0.61 ms |
 | x4 two-stage hybrid | **22.69** | **0.8549** | 0.2821 | 0.24 prep + ~0.79 ms |
 
-Two-stage hybrid gives small PSNR/SSIM gains at x3/x4 but loses to direct
-EASU on LPIPS and costs roughly 2-4x the GPU work, so the two-stage path is
-not used; direct EASU/RCAS remains the x3/x4 fallback. Dedicated 3x/4x
-residual models are the planned path, and the runtime is already
-scale-generalized (validated with synthetic scale-3/4 test models); trained
-packages are pending from the training lane.
+Two-stage hybrid gave small PSNR/SSIM gains at x3/x4 but lost to direct EASU
+on LPIPS and cost roughly 2-4x the GPU work, so it is not used. Dedicated v7
+3x/4x residual packages replace it; EASU/RCAS remains the full-screen baseline
+and HDR/unsupported-ratio fallback.
+
+Runtime sparse hybrid quality on GravityMark frames 19/29/39 (balanced, 6%
+area cap; full model metrics are in the package model cards):
+
+| Scale / output | Method | PSNR | SSIM | LPIPS | DISTS |
+|---|---|---:|---:|---:|---:|
+| 2x 720p -> 1440p | EASU | 27.893 | 0.95679 | 0.09909 | 0.03021 |
+| 2x 720p -> 1440p | sparse v7 | **28.142** | **0.95965** | **0.09430** | **0.02757** |
+| 3x 360p -> 1080p | EASU | 22.975 | 0.87261 | 0.22219 | 0.10417 |
+| 3x 360p -> 1080p | sparse v7 | **23.024** | **0.87652** | **0.21594** | **0.10097** |
+| 4x 360p -> 1440p | EASU | 22.586 | 0.85085 | 0.27990 | 0.11820 |
+| 4x 360p -> 1440p | sparse v7 | **22.666** | **0.85455** | **0.27449** | **0.11510** |
 
 ### Validation and measured results
 
@@ -432,6 +464,10 @@ packages are pending from the training lane.
   detail-gain/neural-sharpen isolation, `[scaler]` config/CLI precedence, and
   scale-3/4 hybrid/full-neural execution with synthetic constant-output
   models.
+- `tools/test_hybrid_v7.py` (local, skip 77 without the three v7 packages)
+  checks package test-vector parity for x2/x3/x4 (max 1 LSB), gate/model scale
+  mismatch rejection, sparse selection, and bit-exact EASU outside selected
+  tiles for every multiplier.
 - GravityMark real-content checks: DCT detail detector captured 34.65% of
   positive neural gain at 6% vs 30.20% for the prior `hf1_max` detector on 12
   real 1440p-reference frames; calibrated flicker weight 8 preserved 99.8% of

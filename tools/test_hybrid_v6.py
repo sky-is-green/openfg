@@ -171,6 +171,7 @@ def main():
 
         # Scale 2/3/4 runtime generalization: synthetic zero-weight models
         # with constant residual tail biases (0.1, 0.2, 0.3).
+        import json
         import struct
         small_h, small_w = 360, 640
         sy, sx = np.mgrid[0:small_h, 0:small_w]
@@ -210,13 +211,17 @@ def main():
             vmodel = tmp / f"dummy-v1-s{scale}.ofg"
             make_dummy(scale, "easu", pmodel)
             make_dummy(scale, "v1", vmodel)
+            pgate = tmp / f"gate-s{scale}.json"
+            gate_data = json.loads(gate.read_text(encoding="utf-8"))
+            gate_data["scale"] = scale
+            pgate.write_text(json.dumps(gate_data), encoding="utf-8")
             ow, oh = small_w * scale, small_h * scale
             hpath = tmp / f"scale{scale}.rgba"
             sout = run([str(binary), "--headless", "--source", "file",
                 "--source-file", str(sseq), "--input", "640x360",
                 "--output", f"{ow}x{oh}", "--filter", "hybrid",
                 "--preset", "balanced", "--model", str(pmodel),
-                "--gate", str(gate), "--frames", "8", "--stats", "0",
+                "--gate", str(pgate), "--frames", "8", "--stats", "0",
                 "--dump", str(hpath)]).stdout
             if "0 neural frame(s)" in sout or not hpath.exists() or \
                     hpath.stat().st_size != ow * oh * 4:

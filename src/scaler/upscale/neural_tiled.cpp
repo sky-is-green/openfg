@@ -22,7 +22,6 @@ namespace {
 constexpr uint32_t kRelu = 1U;
 constexpr uint32_t kResidual = 2U;
 constexpr uint32_t kMaxChannels = 64;
-constexpr uint32_t kMaxMaskTiles = 512;
 
 struct OfgHeader {
     char magic[8];
@@ -777,6 +776,11 @@ struct NeuralTileRenderer::Impl {
                 }
             }
         }
+        // Conv chain depth is head + 2*blocks + tail = 2*blocks + 2; every
+        // 3x3 layer adds one low-res pixel of receptive field on each side.
+        // Expand in whole 8-pixel blocks to cover that radius.
+        const uint32_t haloBlocks = std::max<uint32_t>(
+            1U, (2U * blocks + 2U + 7U) / 8U);
         std::vector<uint8_t> expandedMask = baseMask;
         std::vector<uint32_t> baseList;
         std::vector<uint32_t> expandedList;
@@ -787,8 +791,10 @@ struct NeuralTileRenderer::Impl {
                 if (!baseMask[block])
                     continue;
                 baseList.push_back(block);
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) {
+                for (int dy = -int(haloBlocks);
+                     dy <= int(haloBlocks); ++dy) {
+                    for (int dx = -int(haloBlocks);
+                         dx <= int(haloBlocks); ++dx) {
                         const int nx = int(bx) + dx;
                         const int ny = int(by) + dy;
                         if (nx < 0 || ny < 0 ||

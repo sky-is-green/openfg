@@ -33,6 +33,10 @@ struct GateModel {
     /// Optional recommended minimum tile score carried by the gate JSON.
     float minScore{};
     bool hasMinScore{};
+    /// Output scale plate the gate was trained for (2..4; default 2 for
+    /// legacy gate JSON files that do not carry a scale field).
+    uint32_t outputScale{2};
+    bool hasOutputScale{};
 
     /// Probability that the tile is a neural win, from 31 canonical features.
     float score(const float* features) const;

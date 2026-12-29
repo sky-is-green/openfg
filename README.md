@@ -38,7 +38,7 @@ design.
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
-| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional 2x neural model or v6 EASU-anchored residual hybrid on a fine 16px grid (motion scheduling, DCT detail attention, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
+| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (motion scheduling, DCT detail attention, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
 ## Quick start
@@ -353,7 +353,7 @@ Modes are deliberately labelled by cost, not by quality:
 | **Performance** | 1080p -> 1440p | EASU + RCAS; playable, but not a native-quality image |
 | **Ultra performance** | 720p -> 1440p | 4x pixel increase; visibly soft/noisy on high-detail scenes |
 | **Native reference** | source = output, `--filter passthrough` | No spatial upscale; for A/B and latency |
-| **Quality** | native 1440p or neural | Native is not a scaler mode; the v6 residual hybrid is a local synthetic candidate, not a universal shipping model |
+| **Quality** | native 1440p or neural | Native is not a scaler mode; the v7 x2/x3/x4 residual hybrid is a synthetic/permissive candidate, not a universal shipping model |
 
 The PipeWire path requests DMA-BUF, fixates the negotiated DRM modifier,
 announces a single buffer block, caches imported images and falls back to
@@ -381,8 +381,8 @@ Measured on the RX 7900 XT with GravityMark 1.89 as a 1080p window, upscaled to
 
 The current EASU result matches `scaler-gpu` within 1 LSB on the self-test
 vector. 1080p is the performance option; 720p is ultra performance. Neither is
-a quality mode. Native 1440p remains the reference; the v6 EASU-anchored
-residual hybrid is the current neural candidate (2x only). See
+a quality mode. Native 1440p remains the reference; the v7 EASU-anchored
+residual hybrid is the current neural candidate at x2/x3/x4. See
 [docs/SCALER.md](docs/SCALER.md) for interfaces, validation and the remaining
 real-game/VRR/HDR work.
 
@@ -438,16 +438,46 @@ The optional ncnn backend remains available for validation with a `.param`
 model, but it reads the frame back through CPU memory and measured about
 32 ms p50 at 720p -> 1440p. It is not the production path.
 
-### Neural v6 EASU-anchored residual hybrid (current candidate)
+### Neural v7 EASU-anchored residual hybrid (x2/x3/x4 candidate)
 
-The current neural candidate is a synthetic/permissive v6 residual model
-(`spatial-2x-v6-residual-synthetic`; weights package:
-<https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>): six input channels (low RGB plus the
-2x2 box-downsampled quantized EASU baseline) and a PixelShuffle 2x signed
-residual, clamped from below and added to the live EASU baseline. The v6
-package is 2x; the hybrid runtime accepts scale 2/3/4 packages, and residual
-models are consumed through `--filter hybrid` (plain `--filter neural`
-rejects residual `.ofg` models).
+The current neural family is three matched synthetic/permissive v7 residual
+packages (48 channels, 5 residual blocks; 215,676 / 222,171 / 231,264
+parameters at 2/3/4x):
+
+| scale | package | Hugging Face |
+|---:|---|---|
+| 2x | `openfg-spatial-2x-v7-residual-synthetic` | <https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v7-residual-synthetic> |
+| 3x | `openfg-spatial-3x-v7-residual-synthetic` | <https://huggingface.co/SkyIsNotGreen/openfg-spatial-3x-v7-residual-synthetic> |
+| 4x | `openfg-spatial-4x-v7-residual-synthetic` | <https://huggingface.co/SkyIsNotGreen/openfg-spatial-4x-v7-residual-synthetic> |
+
+Each model takes six input channels (low RGB plus the scale x scale
+box-downsampled quantized EASU+RCAS4 baseline) and predicts a PixelShuffle
+scale-matched signed residual, clamped from below at -0.01 and added to the
+live EASU baseline. Residual models are consumed through `--filter hybrid`
+(plain `--filter neural` rejects v2 residual `.ofg` files). Held-out
+synthetic-v5 test results (256 frames, 8 families):
+
+| scale | model | PSNR | SSIM | LPIPS | DISTS |
+|---:|---|---:|---:|---:|---:|
+| 2x | EASU+RCAS4 | 27.380 | 0.8942 | 0.18157 | 0.11158 |
+| 2x | **v7** | **28.575** | **0.9250** | **0.11066** | **0.08661** |
+| 3x | EASU+RCAS4 | 27.206 | 0.8925 | 0.23437 | 0.11834 |
+| 3x | **v7** | **28.325** | **0.9195** | **0.14751** | **0.09497** |
+| 4x | EASU+RCAS4 | 25.867 | 0.8617 | 0.28300 | 0.13766 |
+| 4x | **v7** | **26.719** | **0.8869** | **0.18298** | **0.11615** |
+
+Per-multiplier synthetic demo strips (public package test-vector frame;
+EASU / v7 hybrid / reference): [2x](docs/assets/neural-v7/x2.jpg),
+[3x](docs/assets/neural-v7/x3.jpg), [4x](docs/assets/neural-v7/x4.jpg).
+
+Sparse runtime on the local 40-frame GravityMark validation sequence (balanced
+preset, RX 7900 XT): x2 GPU p50 8.14 ms, prepare 0.53 ms; x3 3.55 ms / 0.25 ms;
+x4 3.55 ms / 0.36 ms. This is slower than the v6 path because the model is
+~8.6x larger per pixel; the sparse runtime is correct and test-vector parity
+is within 1 LSB, but further kernel work (FP16/register tiling or Winograd) is
+needed to match the PyTorch 0.75-0.82 ms 6%-patch reference. Full-model
+GravityMark and synthetic metrics plus provenance are in each package model
+card.
 
 `--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
 residual model only on a fine **16-pixel low-resolution tile grid** (3,600
@@ -509,14 +539,15 @@ attention placement, and the clean pass was visually reviewed with no seams,
 ghosting, shimmer or HUD issues reported. Residual history was prototyped and
 rejected on real GravityMark pairs (it worsened PSNR/SSIM/LPIPS) and removed.
 
-The current v6 model is 2x (720p -> 1440p, 1080p -> 4K); 1080p -> 1440p
-remains EASU/RCAS. The runtime is now scale-generalized to load 2x, 3x or 4x
-residual `.ofg` packages (including larger channel counts), while dedicated
-3x/4x models are being trained. A GravityMark two-stage prototype for x3/x4
-(2x hybrid -> EASU/RCAS) gave small PSNR/SSIM gains but worse LPIPS than direct
-EASU/RCAS at ~2-4x GPU cost, so x3/x4 currently stays EASU-only until those
-dedicated models arrive. See [docs/SCALER.md](docs/SCALER.md) and the neural
-section of [docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
+The current v7 family covers integer scales 2x, 3x and 4x (for example
+720p -> 1440p, 360p -> 1080p, 360p -> 1440p); fractional ratios such as
+1080p -> 1440p remain EASU/RCAS. The gate JSON now carries its matching
+`scale` and the legacy 31-feature gate feature pass is scale-aware; the
+active fine-grid DCT path is scale-parametric through the residual model.
+The earlier GravityMark two-stage x3/x4 prototype lost to direct EASU on LPIPS
+at 2-4x GPU cost and is not used; dedicated v7 x3/x4 models replace it. See
+[docs/SCALER.md](docs/SCALER.md) and the neural section of
+[docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md).
 
 Defaults can also be stored in the `[scaler]` section of `conf.toml`
 (`filter`, `preset`, `tile_size`, `sharpness`, `detail_gain`, `neural_sharpen`,
@@ -772,7 +803,7 @@ Companion scaler:
   at 720p/60 tiles; validated against the fixed vector and the 60-tile C++
   reference.
 - [x] Runtime hybrid: legacy 31-feature gate path plus current fine-grid
-  v6 residual hybrid (16px tiles, DCT detail attention, motion/heavy-pan
+  v7 x2/x3/x4 residual hybrid (16px tiles, DCT detail attention, motion/heavy-pan
   scheduling, optional flicker deadzone, `--detail-gain`/`--neural-sharpen`
   tuning and EASU bit-exact fallbacks); validated on live Spyro and
   GravityMark sequences.

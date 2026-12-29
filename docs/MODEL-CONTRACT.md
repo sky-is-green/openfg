@@ -75,7 +75,7 @@ Optional fields:
 ## Geometry
 
 The runtime supports OFG model scales **2, 3 and 4** and requires
-`output = input * scale` (the current public v0/v6 packages are 2x):
+`output = input * scale` (the current public v7 family covers x2, x3 and x4):
 
 - 720p -> 1440p is the intended 2x performance point.
 - 1080p -> 4K is another 2x point; the 1440p display then downscales.
@@ -184,9 +184,17 @@ it:
   redistributable; game captures and game-derived checkpoints stay out of both
   repositories.
 
-The current v6 package is at
+The current v7 public packages are:
+
+- 2x: <https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v7-residual-synthetic>
+- 3x: <https://huggingface.co/SkyIsNotGreen/openfg-spatial-3x-v7-residual-synthetic>
+- 4x: <https://huggingface.co/SkyIsNotGreen/openfg-spatial-4x-v7-residual-synthetic>
+
+The earlier v6 2x package remains at
 <https://huggingface.co/SkyIsNotGreen/openfg-spatial-2x-v6-residual-synthetic>
-(code and runtime docs: <https://github.com/sky-is-green/openfg>).
+(code and runtime docs: <https://github.com/sky-is-green/openfg>). Gate JSON
+files carry an optional top-level `scale` (2/3/4; legacy files default to 2)
+which the runtime checks against the loaded model scale.
 
 ## Acceptance
 

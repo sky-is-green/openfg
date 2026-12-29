@@ -96,6 +96,16 @@ public:
                     return false;
                 }
                 model.hasMinScore = true;
+            } else if (key == "scale") {
+                float value = 0.0F;
+                if (!parseFloat(value) || !std::isfinite(value) ||
+                    value != std::floor(value) || value < 2.0F ||
+                    value > 4.0F) {
+                    error = "invalid gate scale (expected 2, 3 or 4)";
+                    return false;
+                }
+                model.outputScale = static_cast<uint32_t>(value);
+                model.hasOutputScale = true;
             } else if (key == "ood") {
                 if (!parseOod(model, error))
                     return false;

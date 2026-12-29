@@ -94,7 +94,7 @@ struct TilePush {
     uint32_t width;
     uint32_t height;
     uint32_t tile;
-    uint32_t pad;
+    uint32_t scale;
 };
 
 struct BicubicPush {
@@ -102,6 +102,7 @@ struct BicubicPush {
     uint32_t lowHeight;
     uint32_t highWidth;
     uint32_t highHeight;
+    uint32_t scale;
 };
 
 struct Gaussian {
@@ -388,6 +389,7 @@ struct GateFeaturePass::Impl {
     Runtime& runtime;
     uint32_t lowWidth{};
     uint32_t lowHeight{};
+    uint32_t scale{2};
     uint32_t tile{};
     uint32_t tilesX{};
     uint32_t tilesY{};
@@ -450,10 +452,10 @@ struct GateFeaturePass::Impl {
     bool inputSwap{};
 
     Impl(Runtime& runtime_, uint32_t width, uint32_t height, uint32_t tile_,
-         uint32_t fineTile_)
+         uint32_t fineTile_, uint32_t scale_)
         : runtime{runtime_}
     {
-        setGeometry(width, height, tile_, fineTile_);
+        setGeometry(width, height, tile_, fineTile_, scale_);
         sampler = vkutil::createSampler(
             runtime.dld, *runtime.device,
             vk::SamplerAddressMode::eClampToEdge,
@@ -484,13 +486,17 @@ struct GateFeaturePass::Impl {
     }
 
     void setGeometry(uint32_t width, uint32_t height, uint32_t tile_,
-                     uint32_t fineTile_)
+                     uint32_t fineTile_, uint32_t scale_)
     {
         if (width == 0 || height == 0 || tile_ == 0 || fineTile_ == 0)
             throw std::runtime_error(
                 "gate feature pass needs non-zero extents and tile");
+        if (scale_ < 2 || scale_ > 4)
+            throw std::runtime_error(
+                "gate feature pass scale must be 2, 3 or 4");
         lowWidth = width;
         lowHeight = height;
+        scale = scale_;
         tile = tile_;
         fineTileSize = fineTile_;
         tilesX = (lowWidth + tile - 1) / tile;
@@ -608,7 +614,7 @@ struct GateFeaturePass::Impl {
         const auto lowPixels =
             static_cast<size_t>(lowWidth) * lowHeight;
         const auto highPixels =
-            static_cast<size_t>(lowWidth) * lowHeight * 4;
+            static_cast<size_t>(lowWidth) * lowHeight * scale * scale;
         const vk::DeviceSize lowBytes =
             static_cast<vk::DeviceSize>(lowPixels * sizeof(float));
         const vk::DeviceSize highBytes =
@@ -757,8 +763,8 @@ struct GateFeaturePass::Impl {
         }
         const uint32_t lowX = (lowWidth + 7) / 8;
         const uint32_t lowY = (lowHeight + 7) / 8;
-        const uint32_t highWidth = lowWidth * 2;
-        const uint32_t highHeight = lowHeight * 2;
+        const uint32_t highWidth = lowWidth * scale;
+        const uint32_t highHeight = lowHeight * scale;
         const uint32_t highX = (highWidth + 7) / 8;
         const uint32_t highY = (highHeight + 7) / 8;
 
@@ -777,9 +783,9 @@ struct GateFeaturePass::Impl {
         };
         std::memcpy(highBlur.weights, highGaussian.weights,
             sizeof(highBlur.weights));
-        const TilePush tilePush{lowWidth, lowHeight, tile, 0};
+        const TilePush tilePush{lowWidth, lowHeight, tile, scale};
         const BicubicPush bicubicPush{
-            lowWidth, lowHeight, highWidth, highHeight
+            lowWidth, lowHeight, highWidth, highHeight, scale
         };
         const MotionPush motionPush{
             lowWidth, lowHeight, kMotionTile, motionTilesX,
@@ -874,9 +880,12 @@ struct GateFeaturePass::Impl {
             const auto lowSize =
                 static_cast<size_t>(lowWidth) * lowHeight * 4;
             const auto highSize =
-                static_cast<size_t>(lowWidth) * lowHeight * 4 * 4;
+                static_cast<size_t>(lowWidth) * lowHeight * 4 *
+                scale * scale;
             const vk::Extent2D lowExtent{lowWidth, lowHeight};
-            const vk::Extent2D highExtent{lowWidth * 2, lowHeight * 2};
+            const vk::Extent2D highExtent{
+                lowWidth * scale, lowHeight * scale
+            };
             const auto usage = vk::ImageUsageFlagBits::eTransferDst |
                 vk::ImageUsageFlagBits::eSampled;
             // The standalone path treats uploadInputs as a fresh upload.
@@ -1017,10 +1026,11 @@ GateFeaturePass::GateFeaturePass(
     uint32_t lowWidth,
     uint32_t lowHeight,
     uint32_t tile,
-    uint32_t fineTile
+    uint32_t fineTile,
+    uint32_t scale
 )
     : impl_{std::make_unique<Impl>(
-          runtime, lowWidth, lowHeight, tile, fineTile)}
+          runtime, lowWidth, lowHeight, tile, fineTile, scale)}
 {
 }
 
@@ -1071,21 +1081,28 @@ uint32_t GateFeaturePass::fineTileSize() const
     return impl_->fineTileSize;
 }
 
+uint32_t GateFeaturePass::scale() const
+{
+    return impl_->scale;
+}
+
 void GateFeaturePass::resize(
     uint32_t lowWidth,
     uint32_t lowHeight,
     uint32_t tile,
-    uint32_t fineTile
+    uint32_t fineTile,
+    uint32_t scale
 )
 {
     auto& impl = *impl_;
     if (lowWidth == impl.lowWidth && lowHeight == impl.lowHeight &&
-        tile == impl.tile && fineTile == impl.fineTileSize)
+        tile == impl.tile && fineTile == impl.fineTileSize &&
+        scale == impl.scale)
         return;
     impl.runtime.device->waitIdle(impl.runtime.dld);
     impl.destroyUploadedImages();
     impl.destroyBuffers();
-    impl.setGeometry(lowWidth, lowHeight, tile, fineTile);
+    impl.setGeometry(lowWidth, lowHeight, tile, fineTile, scale);
     impl.createResources();
 }
 
@@ -1172,12 +1189,20 @@ bool extractGateFeatures(
     double* gpuMilliseconds
 ) {
     try {
+        uint32_t scale = 0;
+        for (uint32_t candidate = 2; candidate <= 4; ++candidate) {
+            if (highWidth == lowWidth * candidate &&
+                highHeight == lowHeight * candidate) {
+                scale = candidate;
+                break;
+            }
+        }
         if (!lowRgba || !easuRgba || lowWidth == 0 || lowHeight == 0 ||
-            tile == 0 || highWidth != lowWidth * 2 ||
-            highHeight != lowHeight * 2)
+            tile == 0 || scale == 0)
             throw std::runtime_error(
-                "gate features need non-zero 2x low/EASU images");
-        GateFeaturePass pass(runtime, lowWidth, lowHeight, tile);
+                "gate features need non-zero matching 2x/3x/4x "
+                "low/EASU images");
+        GateFeaturePass pass(runtime, lowWidth, lowHeight, tile, 16, scale);
         if (!pass.uploadInputs(lowRgba, easuRgba, error))
             return false;
 

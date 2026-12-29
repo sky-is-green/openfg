@@ -57,7 +57,8 @@ public:
         uint32_t lowWidth,
         uint32_t lowHeight,
         uint32_t tile,
-        uint32_t fineTile = 16
+        uint32_t fineTile = 16,
+        uint32_t scale = 2
     );
     ~GateFeaturePass();
 
@@ -68,7 +69,8 @@ public:
         uint32_t lowWidth,
         uint32_t lowHeight,
         uint32_t tile,
-        uint32_t fineTile = 16
+        uint32_t fineTile = 16,
+        uint32_t scale = 2
     );
 
     /// Upload tightly packed RGBA8 low and EASU images for standalone/tests.
@@ -127,6 +129,7 @@ public:
     uint32_t lowHeight() const;
     uint32_t tile() const;
     uint32_t fineTileSize() const;
+    uint32_t scale() const;
 
 private:
     struct Impl;

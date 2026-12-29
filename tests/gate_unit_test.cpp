@@ -177,6 +177,19 @@ void testModel()
     error.clear();
     expect(!loadGateModel(path.string(), error).valid,
         "gate rejects out-of-range min_score");
+    writeFile(path, makeGateJson(names, mean, scale, coef, intercept,
+        "", "\"scale\": 3"));
+    error.clear();
+    const GateModel scaleModel = loadGateModel(path.string(), error);
+    expect(scaleModel.valid && scaleModel.hasOutputScale &&
+        scaleModel.outputScale == 3, "gate scale 3 loads");
+    expect(model.outputScale == 2 && !model.hasOutputScale,
+        "legacy gate defaults to scale 2");
+    writeFile(path, makeGateJson(names, mean, scale, coef, intercept,
+        "", "\"scale\": 5"));
+    error.clear();
+    expect(!loadGateModel(path.string(), error).valid,
+        "gate rejects out-of-range scale");
     std::filesystem::remove(path);
 }
 

@@ -258,6 +258,12 @@ real games; it is the shipped default. `tools/hud_bench.py` is the targeted
 regression test for the static-UI mask that removes doubled HUD text on
 generated frames.
 
+Local neural actions: `tools/test_hybrid_v7.py` validates the three v7
+x2/x3/x4 packages against their fixed test vectors (within 1 LSB), rejects a
+gate/model scale mismatch, and checks sparse selection plus bit-exact EASU
+outside selected fine tiles for every multiplier. `tools/test_hybrid_v6.py`
+keeps the earlier v6/legacy scale-generalization regression coverage.
+
 ## What to report
 
 Open an issue with:

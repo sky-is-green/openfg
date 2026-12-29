@@ -80,11 +80,42 @@ void main()
     const uint index = uint(pixel.y) * pc.width + uint(pixel.x);
     const ivec2 origin = ivec2(gl_LocalInvocationID.xy);
 
-    for (uint channelBase = gl_LocalInvocationID.z * 5u;
+    if (pc.outChannels == 48u) {
+        const uint channelBase = gl_LocalInvocationID.z * 12u;
+        float accum[12];
+        for (uint j = 0u; j < 12u; ++j)
+            accum[j] = layer.weights[pc.biasOffset + channelBase + j];
+        for (uint inChannel = 0u;
+             inChannel < pc.inChannels; ++inChannel) {
+            const uint tileBase = inChannel * kTile * kTile +
+                uint(origin.y) * kTile + uint(origin.x);
+            float taps[9];
+            for (uint k = 0u; k < 9u; ++k)
+                taps[k] = tile[tileBase + (k / 3u) * kTile + (k % 3u)];
+            for (uint j = 0u; j < 12u; ++j) {
+                const uint weightBase = pc.weightOffset +
+                    ((channelBase + j) * pc.inChannels + inChannel) * 9u;
+                for (uint k = 0u; k < 9u; ++k)
+                    accum[j] += taps[k] * layer.weights[weightBase + k];
+            }
+        }
+        for (uint j = 0u; j < 12u; ++j) {
+            const uint outChannel = channelBase + j;
+            float sum = accum[j];
+            if ((pc.flags & kReLU) != 0u)
+                sum = max(sum, 0.0);
+            if ((pc.flags & kResidual) != 0u)
+                sum += residualPlanes.values[outChannel * spatial + index];
+            outputPlanes.values[outChannel * spatial + index] = sum;
+        }
+        return;
+    }
+    const uint kOutPerThread = 12u;
+    for (uint channelBase = gl_LocalInvocationID.z * kOutPerThread;
          channelBase < pc.outChannels;
-         channelBase += 20u) {
-        float accum[5];
-        for (uint j = 0u; j < 5u; ++j) {
+         channelBase += 4u * kOutPerThread) {
+        float accum[kOutPerThread];
+        for (uint j = 0u; j < kOutPerThread; ++j) {
             const uint outChannel = channelBase + j;
             accum[j] = outChannel < pc.outChannels
                 ? layer.weights[pc.biasOffset + outChannel]
@@ -99,7 +130,7 @@ void main()
             for (uint k = 0u; k < 9u; ++k)
                 taps[k] = tile[tileBase + (k / 3u) * kTile + (k % 3u)];
 
-            for (uint j = 0u; j < 5u; ++j) {
+            for (uint j = 0u; j < kOutPerThread; ++j) {
                 const uint outChannel = channelBase + j;
                 if (outChannel >= pc.outChannels)
                     continue;
@@ -110,7 +141,7 @@ void main()
             }
         }
 
-        for (uint j = 0u; j < 5u; ++j) {
+        for (uint j = 0u; j < kOutPerThread; ++j) {
             const uint outChannel = channelBase + j;
             if (outChannel >= pc.outChannels)
                 continue;

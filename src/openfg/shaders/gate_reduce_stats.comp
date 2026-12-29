@@ -26,7 +26,7 @@ layout(push_constant) uniform Push {
     uint width;
     uint height;
     uint tile;
-    uint pad;
+    uint scale;
 } pc;
 
 shared float partial[27][256];
@@ -43,10 +43,10 @@ void main()
     const uint y = tileY * pc.tile;
     const uint w = min(pc.tile, pc.width - x);
     const uint h = min(pc.tile, pc.height - y);
-    const uint hx = x * 2;
-    const uint hy = y * 2;
-    const uint hw = w * 2;
-    const uint hh = h * 2;
+    const uint hx = x * pc.scale;
+    const uint hy = y * pc.scale;
+    const uint hw = w * pc.scale;
+    const uint hh = h * pc.scale;
     const uint tid = gl_LocalInvocationID.x;
     const uint tx = tid & 15u;
     const uint ty = tid >> 4u;
@@ -111,7 +111,7 @@ void main()
 
     for (uint yy = ty; yy < hh; yy += 16u) {
         for (uint xx = tx; xx < hw; xx += 16u) {
-            const uint index = (hy + yy) * (pc.width * 2) + hx + xx;
+            const uint index = (hy + yy) * (pc.width * pc.scale) + hx + xx;
             const float luma = easuLuma.values[index];
             easuLumaSum += luma;
             easuLumaSquare += luma * luma;

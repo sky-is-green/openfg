@@ -108,6 +108,18 @@ int main(int argc, char** argv)
             lowPath, static_cast<size_t>(width) * height * 4);
         const auto easu = readFile(
             easuPath, static_cast<size_t>(outWidth) * outHeight * 4);
+        uint32_t scale = 0;
+        for (uint32_t candidate = 2; candidate <= 4; ++candidate) {
+            if (outWidth == width * candidate &&
+                outHeight == height * candidate) {
+                scale = candidate;
+                break;
+            }
+        }
+        if (scale == 0)
+            throw std::runtime_error(
+                "out-width/out-height must be an integer 2x/3x/4x of "
+                "width/height");
         const uint32_t tileCount =
             ((width + tile - 1) / tile) * ((height + tile - 1) / tile);
 
@@ -121,7 +133,7 @@ int main(int argc, char** argv)
         std::string error;
         const auto setupStarted = std::chrono::steady_clock::now();
         openfg::scaler::GateFeaturePass pass(
-            *runtime, width, height, tile);
+            *runtime, width, height, tile, 16, scale);
         if (!pass.uploadInputs(low.data(), easu.data(), error))
             throw std::runtime_error(error);
         auto commandPool = vkutil::createCommandPool(

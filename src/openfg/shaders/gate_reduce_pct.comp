@@ -37,7 +37,7 @@ layout(push_constant) uniform Push {
     uint width;
     uint height;
     uint tile;
-    uint pad;
+    uint scale;
 } pc;
 
 const uint kBins = 128u;
@@ -88,8 +88,8 @@ float sampleValue(
     }
     const uint sx = sampleIndex % highColumns;
     const uint sy = sampleIndex / highColumns;
-    const uint index = (y * 2u + sy * 4u) * (pc.width * 2u) +
-        x * 2u + sx * 4u;
+    const uint index = (y * pc.scale + sy * 4u) * (pc.width * pc.scale) +
+        x * pc.scale + sx * 4u;
     if (array == 3u)
         return easuGradient.values[index];
     if (array == 4u)
@@ -141,8 +141,8 @@ void main()
     const uint y = tileY * pc.tile;
     const uint w = min(pc.tile, pc.width - x);
     const uint h = min(pc.tile, pc.height - y);
-    const uint hw = w * 2u;
-    const uint hh = h * 2u;
+    const uint hw = w * pc.scale;
+    const uint hh = h * pc.scale;
     const uint tid = gl_LocalInvocationID.x;
     const uint lowColumns = (w + 3u) / 4u;
     const uint lowRows = (h + 3u) / 4u;

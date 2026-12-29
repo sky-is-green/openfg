@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Catmull-Rom 2x luma comparison between the low input and the EASU output.
+// Catmull-Rom scale-aware luma comparison between the low input and EASU output.
 
 #version 450
 
@@ -22,6 +22,7 @@ layout(push_constant) uniform Push {
     uint lowHeight;
     uint highWidth;
     uint highHeight;
+    uint scale;
 } pc;
 
 void main()
@@ -30,8 +31,9 @@ void main()
     if (pixel.x >= int(pc.highWidth) || pixel.y >= int(pc.highHeight))
         return;
 
-    const float sy = (float(pixel.y) + 0.5) * 0.5 - 0.5;
-    const float sx = (float(pixel.x) + 0.5) * 0.5 - 0.5;
+    const float inverseScale = 1.0 / float(max(1u, pc.scale));
+    const float sy = (float(pixel.y) + 0.5) * inverseScale - 0.5;
+    const float sx = (float(pixel.x) + 0.5) * inverseScale - 0.5;
     const int y0 = int(floor(sy));
     const int x0 = int(floor(sx));
 
