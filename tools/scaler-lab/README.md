@@ -240,6 +240,45 @@ python3 tools/scaler-lab/eval_board.py \
   --out-prefix ../openfg-runs/validation-board/candidate
 ```
 
+### v7 matched-family recipe (2x / 3x / 4x)
+
+The v7 packages use a two-stage recipe on top of the synthetic-v5 corpus:
+60 epochs of base training on the full 5,248-pair train split, followed by a
+12-epoch regularized fine-tune (lr `5e-5`) on the 1,749 plain single-method
+items (no noise/blur/compression/TAA tags) with an L2 penalty of 20 on the
+clamped residual, then a 0.75 residual scale baked into the tail weights for
+conservative native-pair behavior. The fine-tune remains fully local/synthetic
+and is reproducible from the base checkpoint:
+
+```sh
+python3 tools/scaler-lab/train_residual.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
+  --raw-cache ../openfg-datasets/synthetic-v5-2x-720p/raw-tiles \
+  --out ../openfg-runs/spatial-2x-finetune \
+  --arch easu_residual --scale 2 --channels 48 --blocks 5 --patch 128 \
+  --batch-size 8 --epochs 12 --lr 5e-5 --samples-per-image 1 \
+  --hud-weight 16 --lpips-weight 0.1 --grad-weight 0.5 \
+  --residual-l2-weight 20 --exclude-regex '\+' --ema-decay 0.999 \
+  --init ../openfg-runs/spatial-2x-v7-residual-synthetic/best.pt
+
+python3 tools/scaler-lab/make_gate_dataset.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --checkpoint ../openfg-runs/spatial-2x-v7-residual-synthetic/selected.pt \
+  --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
+  --scaler-gpu build/scaler-gpu --splits train,val,test \
+  --limit-per-scene 8 --out ../openfg-runs/spatial-2x-v7-residual-synthetic/gate-tiles-v7.npz
+python3 tools/scaler-lab/train_gate.py \
+  --tiles ../openfg-runs/spatial-2x-v7-residual-synthetic/gate-tiles-v7.npz \
+  --out ../openfg-runs/spatial-2x-v7-residual-synthetic/gate-synthetic-v7.joblib \
+  --target-quantile 0.5 --logistic-c 1.0 \
+  --drop-features easu_hf_ratio,easu_grad_ratio
+```
+
+The package's `provenance.json`, `metrics.json`, model card and README are
+assembled from local synthetic-only evaluation outputs; GravityMark and
+game-frame checks stay local and are never packaged.
+
 Model packages must pass `python3 tools/model-contract.py <package> \
 --require-expected`. Keep checkpoints and local game-derived artifacts out of
 the repository.
