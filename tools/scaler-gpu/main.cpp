@@ -125,19 +125,6 @@ Image createImage(
     return result;
 }
 
-Staging makeStaging(
-    const vk::detail::DispatchLoaderDynamic& dld,
-    const vk::PhysicalDevice& physdev,
-    const vk::Device& device,
-    vk::BufferUsageFlags usage,
-    const void* data,
-    size_t size
-) {
-    auto [buffer, memory] = vkutil::createBuffer(
-        dld, device, physdev, usage, data, size);
-    return { std::move(buffer), std::move(memory), size };
-}
-
 Staging makeHostStaging(
     const vk::detail::DispatchLoaderDynamic& dld,
     const vk::PhysicalDevice& physdev,
@@ -288,18 +275,6 @@ void recordDownload(
         vk::PipelineStageFlagBits::eTransfer,
         vk::PipelineStageFlagBits::eHost,
         {}, { hostBarrier }, {}, {}, dld);
-}
-
-std::vector<uint8_t> readStaging(
-    const vk::detail::DispatchLoaderDynamic& dld,
-    const vk::Device& device,
-    const Staging& staging
-) {
-    std::vector<uint8_t> data(static_cast<size_t>(staging.size));
-    void* mapped{device.mapMemory(*staging.memory, 0, staging.size, {}, dld)};
-    std::memcpy(data.data(), mapped, data.size());
-    device.unmapMemory(*staging.memory, dld);
-    return data;
 }
 
 void updateSet(
