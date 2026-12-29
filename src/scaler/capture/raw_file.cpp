@@ -12,9 +12,13 @@ namespace openfg::scaler {
 RawFrameSource::RawFrameSource(
     Runtime& runtime,
     vk::Extent2D extent,
-    std::string path
+    std::string path,
+    std::string timestampsPath
 )
-    : runtime_{runtime}, extent_{extent}, path_{std::move(path)}
+    : runtime_{runtime},
+      extent_{extent},
+      path_{std::move(path)},
+      timestampsPath_{std::move(timestampsPath)}
 {
     if (extent.width == 0 || extent.height == 0)
         throw std::runtime_error("raw frame source extent must be non-zero");
@@ -152,6 +156,13 @@ bool RawFrameSource::start(std::string& error)
         error = "cannot open raw frame stream " + path_;
         return false;
     }
+    if (!timestampsPath_.empty()) {
+        timestamps_.open(timestampsPath_);
+        if (!timestamps_) {
+            error = "cannot open timestamp stream " + timestampsPath_;
+            return false;
+        }
+    }
     started_ = true;
     return true;
 }
@@ -175,9 +186,19 @@ bool RawFrameSource::next(Frame& frame, std::string& error)
     frame.extent = extent_;
     frame.format = vk::Format::eR8G8B8A8Unorm;
     frame.sequence = ++sequence_;
-    frame.timestampNs = static_cast<uint64_t>(
+    uint64_t timestampNs = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (timestamps_.is_open()) {
+        std::string line;
+        if (std::getline(timestamps_, line)) {
+            try {
+                timestampNs = std::stoull(line);
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    frame.timestampNs = timestampNs;
     return true;
 }
 

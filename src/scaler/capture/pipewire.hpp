@@ -21,7 +21,9 @@ public:
         vk::Rect2D crop = {},
         bool cropSet = false,
         bool useDmaBuf = true,
-        bool forgetToken = false
+        bool forgetToken = false,
+        bool asyncGate = false,
+        std::string recordInputPath = {}
     );
     ~PipeWireSource() override;
 
@@ -29,6 +31,7 @@ public:
     bool next(Frame& frame, std::string& error) override;
     void stop() override;
     std::string description() const override;
+    bool supportsAsyncCapture() const override { return true; }
 
 private:
     struct Impl;

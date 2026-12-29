@@ -2,10 +2,11 @@
 
 `openfg-scaler --filter hybrid` keeps EASU/RCAS as the full-screen baseline
 and runs the neural residual model only on fine low-resolution tiles where it
-adds worthwhile detail. The current production path uses a cheap geometric
-detail detector on a 16-pixel fine grid plus temporal motion scheduling. The
-older 31-feature logistic gate remains available for the legacy
-`--motion-threshold 0` mode and for optional OOD/frame-level abstention.
+adds worthwhile detail. The current production path combines a 16-pixel DCT
+detail detector with a fine 16-pixel temporal-motion detector, region-growing
+selection and temporal persistence on the fine grid. The older 31-feature
+logistic gate remains available for the legacy `--motion-threshold 0` mode and
+for optional OOD/frame-level abstention.
 
 **Design intent:** EASU/RCAS stays the full-screen baseline. The neural model
 is not meant to replace EASU everywhere; it is routed only to tiles where it
@@ -20,25 +21,43 @@ missing detail. The product metric is the hybrid, not full-neural.
 - Fine grid: `16x16` low-resolution tiles by default (3,600 tiles at 720p,
   8,160 at 4K). `--tile-size` accepts 8..256 in multiples of 8.
 - Motion grid: `64x64` low-resolution tiles (240 tiles at 720p).
-- Output: `fineBuffer` one salience float per fine tile, `flickerBuffer` two
-  floats per fine tile (peak/mean relative signed-HF temporal change), and
-  `motionBuffer` six floats per motion tile (mean absolute luma difference,
-  changed-pixel fraction, dx, dy, motion-compensated residual, reserved).
-  The legacy 31-feature buffer remains available for `--motion-threshold 0`.
+- Output: `fineBuffer` one salience float per fine tile, `fineMotionBuffer`
+  six floats per fine tile (raw mean absolute luma difference, 3x3-smoothed
+  mean absolute luma difference, changed fractions above 2/255 and 4/255, and
+  maximum raw and smoothed differences), `flickerBuffer` two floats per fine
+  tile (peak/mean relative signed-HF temporal change), and `motionBuffer` six
+  floats per motion tile (mean absolute luma difference, changed-pixel
+  fraction, dx, dy, motion-compensated residual, reserved). The legacy
+  31-feature buffer remains available for `--motion-threshold 0`.
 
 ## Active path (`--motion-threshold > 0`)
 
-`prepare()` records EASU/RCAS plus the stage-1 attention passes in one compute
-submission and waits once:
+`prepare()` records the stage-1 attention passes in one submission and waits
+once. When PipeWire capture and a compute-only queue family are available,
+the prepare command is submitted on that compute queue with a timeline
+semaphore that waits for the capture-copy value, extending the capture wait
+overlap; EASU is then recorded in the main present command on the motion path
+so it is off the synchronous prepare critical path. The active motion path
+uses the lightweight `gate_luma` pass unless flicker or a debug CSV requires
+`gate_fuse_low`:
 
-1. `gate_fuse_low`: shared-memory pass from the low image to luma, Gaussian
-   high-frequency, local variance, Sobel/Laplacian, colour spread and
-   saturation. Also writes the signed high-frequency map used by flicker.
+1. `gate_luma` / `gate_fuse_low`: quantized luma from the low image; the fused
+   path also builds Gaussian high-frequency, local variance, Sobel/Laplacian,
+   colour spread/saturation and signed high-frequency maps for flicker/legacy
+   features.
 2. `gate_motion`: per 64px motion tile, full +/-8 px integer block-motion
    search on a 4x4 sample grid, changed-pixel fraction and motion-compensated
    luma residual. The previous luma map is double-buffered so workgroups do
-   not race while reading neighbours.
-3. `gate_dct` (fine tile 16): separable 16x16 orthonormal DCT per fine tile,
+   not race while reading neighbours. Global flow from moving tiles drives
+   heavy-pan fallback; per-tile stats remain available in debug logs.
+3. `gate_fine_motion`: per fine tile (16x16 default), raw luma difference and
+   a 3x3-smoothed luma difference between current and previous frames,
+   changed-pixel fractions above 2/255 and 4/255, and raw/smoothed peaks. The
+   common 16px path stages an 18x18 luma patch in shared memory per workgroup
+   so the 3x3 filter adds no global loads; larger fine tiles use the direct
+   loop. Smoothing suppresses TAA/dither noise so subtle coherent movement is
+   visible.
+4. `gate_dct` (fine tile 16): separable 16x16 orthonormal DCT per fine tile,
    scoring the outer radial band `u^2 + v^2 >= 13^2` as
    `rms_hf * sqrt(hf_fraction)` (scaled for the host scoring domain). An
    offline CV/oracle study found this beats a simple max high-pass detector:
@@ -47,33 +66,40 @@ submission and waits once:
    negative-gain tiles (10.87% vs 12.16%); on real GravityMark 1440p reference
    pairs it captured 34.65% vs 30.20% at 6% and 14.87% vs 11.36% at 2%.
    Non-16 fine tile sizes use `gate_fine` (max high-frequency fallback).
-4. `gate_flicker` (optional): motion-compensated signed-HF temporal
+5. `gate_flicker` (optional): motion-compensated signed-HF temporal
    derivative normalized as `abs(hf - hf_prev) /
-   (abs(hf) + abs(hf_prev) + 0.03)`. GravityMark calibration showed normal
-   moving render detail stays below about 0.95 while near-complete synthetic
-   flicker approaches 0.965-0.97. `--flicker-weight F` therefore applies a
-   deadzone penalty only above 0.96 (`excess = (peak - 0.96) / 0.04`,
-   multiplier `max(0.02, 1 - F * excess)`); default is 0 (off). The stage is
-   skipped unless the weight is non-zero or a debug CSV is open.
+   (abs(hf) + abs(hf_prev) + 0.03)`. `--flicker-weight F` applies a deadzone
+   penalty only above 0.96 (`excess = (peak - 0.96) / 0.04`, multiplier
+   `max(0.02, 1 - F * excess)`); default is 0 (off). Skipped unless the weight
+   is non-zero or a debug CSV is open.
 
 Host `prepare()` then schedules attention:
 
-- Activity: a motion tile is armed when its changed fraction reaches
-  `--motion-threshold` (default 0.005) and stays active for
-  `--activity-ms` (default 120 ms). `--settle-frames` requires consecutive
-  non-heavy frames before a tile is eligible.
-- Heavy pan: the median motion flow of moving tiles is compared against
-  `--heavy-pan-speed` (default 4.5 px/frame) for `--heavy-pan-frames` (default
-  3) coherent frames; while heavy, the frame falls back to EASU and history
-  resets. Alternating/direction-reversing motion resets the run, so shake is
-  not mistaken for a sustained pan.
-- Candidate fine tiles are those whose containing motion tile is eligible and
-  whose DCT salience is positive. Score = salience, optionally multiplied by
-  the flicker deadzone factor, `1.15x` previous-selection hysteresis, and a
-  bounded `1 + min(1, 8 * motion_residual)` boost.
-- Budget: `--preset balanced|quality|low-cost` maps to tile fraction
-  40/50/25% of candidates (`--tile-budget` overrides), capped by
-  `--max-neural-area` (default 0.06 = 6% of fine tiles, 216 tiles at 720p).
+- Fine-motion activity: compute `strength = smoothed_mean + 0.05 *
+  smoothed_peak`, smoothed over 3 frames. The noise floor is the per-frame
+  median strength; a fine tile is moving when `strength >= clamp(1.5 *
+  median, 0.0004, 0.002)`. Moving fine tiles are armed for `--activity-ms`
+  (default 120 ms) and need `--settle-frames` before becoming eligible. This
+  catches subtle movement that the coarse 64px changed-fraction gate misses.
+- Heavy pan: the median motion flow of coarse moving tiles is compared
+  against `--heavy-pan-speed` (default 4.5 px/frame) for
+  `--heavy-pan-frames` (default 3) coherent frames; while heavy, the frame
+  falls back to EASU and history resets. Alternating/direction-reversing
+  motion resets the run, so shake is not mistaken for a sustained pan.
+- Candidate seeds are eligible fine tiles with finite DCT salience. Score =
+  `max(0, salience) + 1e-6`, times the flicker penalty, times a relative
+  motion multiplier `1 + 0.30 * (min(8, strength / max(median, 0.0002)) - 1)`,
+  times `6x` previous-selection hysteresis.
+- Selection: initial heap contains seed tiles plus previously selected tiles
+  with positive rank; tiles are popped greedily, and each selected tile adds a
+  `2.0` adjacency bonus to in-bounds neighbours with positive rank (including
+  non-seed neighbours), so selected regions grow as coherent blobs and fill
+  around moving edges. Keeping previously selected tiles as persistent
+  candidates prevents static menu/UI items from blinking as nearby motion
+  seeds change. Budget is `--preset balanced|quality|low-cost` tile fraction
+  40/50/25% of eligible seeds (`--tile-budget` overrides), capped by
+  `--max-neural-area` (default 0.06 = 6% of fine tiles, 216 tiles at 720p)
+  and by seed count.
 
 `record()` runs the sparse tiled neural backend only on selected fine tiles
 (further sparse inside the convolution via per-8x8-block active lists), builds

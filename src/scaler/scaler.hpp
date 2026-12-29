@@ -19,6 +19,8 @@ struct Frame {
     vk::Format format{vk::Format::eUndefined};
     uint64_t sequence{};
     uint64_t timestampNs{};
+    vk::Semaphore gateSemaphore{};
+    uint64_t gateValue{};
 };
 
 /// Capture backends produce frames at the game/render resolution. The
@@ -36,6 +38,11 @@ public:
     /// Human-readable description used in logs (for example
     /// "pipewire monitor 1280x720 BGRA").
     virtual std::string description() const = 0;
+
+    /// True when the source can hold a previously returned frame while the
+    /// next frame is captured (rotating capture ring), allowing the presenter
+    /// fence wait to overlap the next capture.
+    virtual bool supportsAsyncCapture() const { return false; }
 };
 
 /// Spatial upscaler. It consumes a sampled image in

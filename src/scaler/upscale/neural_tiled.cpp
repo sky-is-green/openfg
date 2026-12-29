@@ -230,6 +230,9 @@ struct NeuralTileRenderer::Impl {
     vk::UniqueBuffer indirectBaseBuffer;
     vk::UniqueDeviceMemory indirectBaseMemory;
     void* indirectBaseMapped{};
+    vk::UniqueBuffer indirectHaloBuffer;
+    vk::UniqueDeviceMemory indirectHaloMemory;
+    void* indirectHaloMapped{};
     vk::UniqueBuffer indirectExpandedBuffer;
     vk::UniqueDeviceMemory indirectExpandedMemory;
     void* indirectExpandedMapped{};
@@ -580,7 +583,7 @@ struct NeuralTileRenderer::Impl {
         blocksX = (inputExtent.width + 7) / 8;
         blocksY = (inputExtent.height + 7) / 8;
         blockCount = blocksX * blocksY;
-        activeBufferSize = static_cast<vk::DeviceSize>(blockCount * 2) *
+        activeBufferSize = static_cast<vk::DeviceSize>(blockCount * 3) *
             sizeof(uint32_t);
         auto active = vkutil::createBuffer(runtime.dld, *runtime.device,
             runtime.physical, vk::BufferUsageFlagBits::eStorageBuffer,
@@ -599,6 +602,17 @@ struct NeuralTileRenderer::Impl {
                 3 * sizeof(uint32_t), {}, &indirectBaseMapped,
                 runtime.dld) != vk::Result::eSuccess)
             throw std::runtime_error("cannot map neural base dispatch buffer");
+        auto haloIndirect = vkutil::createBuffer(runtime.dld,
+            *runtime.device, runtime.physical,
+            vk::BufferUsageFlagBits::eIndirectBuffer, nullptr,
+            3 * sizeof(uint32_t));
+        indirectHaloBuffer = std::move(haloIndirect.first);
+        indirectHaloMemory = std::move(haloIndirect.second);
+        if (runtime.device->mapMemory(*indirectHaloMemory, 0,
+                3 * sizeof(uint32_t), {}, &indirectHaloMapped,
+                runtime.dld) != vk::Result::eSuccess)
+            throw std::runtime_error(
+                "cannot map neural halo dispatch buffer");
         auto expandedIndirect = vkutil::createBuffer(runtime.dld,
             *runtime.device, runtime.physical,
             vk::BufferUsageFlagBits::eIndirectBuffer, nullptr,
@@ -796,6 +810,8 @@ struct NeuralTileRenderer::Impl {
             runtime.device->unmapMemory(*activeMemory, runtime.dld);
         if (indirectBaseMapped && indirectBaseMemory)
             runtime.device->unmapMemory(*indirectBaseMemory, runtime.dld);
+        if (indirectHaloMapped && indirectHaloMemory)
+            runtime.device->unmapMemory(*indirectHaloMemory, runtime.dld);
         if (indirectExpandedMapped && indirectExpandedMemory)
             runtime.device->unmapMemory(*indirectExpandedMemory, runtime.dld);
         activeBuffer = {};
@@ -805,6 +821,9 @@ struct NeuralTileRenderer::Impl {
         indirectBaseBuffer = {};
         indirectBaseMemory = {};
         indirectBaseMapped = nullptr;
+        indirectHaloBuffer = {};
+        indirectHaloMemory = {};
+        indirectHaloMapped = nullptr;
         indirectExpandedBuffer = {};
         indirectExpandedMemory = {};
         indirectExpandedMapped = nullptr;
@@ -896,10 +915,17 @@ struct NeuralTileRenderer::Impl {
         // Conv chain depth is head + 2*blocks + tail = 2*blocks + 2; every
         // 3x3 layer adds one low-res pixel of receptive field on each side.
         // Expand in whole 8-pixel blocks to cover that radius.
+        // Conv chain depth is head + 2*blocks + tail = 2*blocks + 2. The
+        // tail only needs the base blocks; each earlier layer's required
+        // receptive field grows by one pixel, i.e. one whole 8-pixel block
+        // ring every eight layers. Keep separate base/halo1/halo2 lists so
+        // middle layers do not pay for the full head halo.
         const uint32_t haloBlocks = std::max<uint32_t>(
             1U, (2U * blocks + 2U + 7U) / 8U);
+        std::vector<uint8_t> haloMask = baseMask;
         std::vector<uint8_t> expandedMask = baseMask;
         std::vector<uint32_t> baseList;
+        std::vector<uint32_t> haloList;
         std::vector<uint32_t> expandedList;
         baseList.reserve(blockCount);
         for (uint32_t by = 0; by < blocksY; ++by) {
@@ -919,6 +945,9 @@ struct NeuralTileRenderer::Impl {
                             continue;
                         expandedMask[uint32_t(ny) * blocksX +
                             uint32_t(nx)] = 1U;
+                        if (std::abs(dx) <= 1 && std::abs(dy) <= 1)
+                            haloMask[uint32_t(ny) * blocksX +
+                                uint32_t(nx)] = 1U;
                     }
                 }
             }
@@ -930,6 +959,8 @@ struct NeuralTileRenderer::Impl {
         for (uint32_t by = 0; by < blocksY; ++by) {
             for (uint32_t bx = 0; bx < blocksX; ++bx) {
                 const uint32_t block = by * blocksX + bx;
+                if (haloMask[block])
+                    haloList.push_back(block);
                 if (expandedMask[block])
                     expandedList.push_back(block);
             }
@@ -937,12 +968,18 @@ struct NeuralTileRenderer::Impl {
         auto* active = static_cast<uint32_t*>(activeMapped);
         std::memcpy(active, baseList.data(),
             baseList.size() * sizeof(uint32_t));
-        std::memcpy(active + blockCount, expandedList.data(),
+        std::memcpy(active + blockCount, haloList.data(),
+            haloList.size() * sizeof(uint32_t));
+        std::memcpy(active + 2U * blockCount, expandedList.data(),
             expandedList.size() * sizeof(uint32_t));
         auto* baseCmd = static_cast<uint32_t*>(indirectBaseMapped);
         baseCmd[0] = static_cast<uint32_t>(baseList.size());
         baseCmd[1] = 1U;
         baseCmd[2] = 1U;
+        auto* haloCmd = static_cast<uint32_t*>(indirectHaloMapped);
+        haloCmd[0] = static_cast<uint32_t>(haloList.size());
+        haloCmd[1] = 1U;
+        haloCmd[2] = 1U;
         auto* expandedCmd = static_cast<uint32_t*>(indirectExpandedMapped);
         expandedCmd[0] = static_cast<uint32_t>(expandedList.size());
         expandedCmd[1] = 1U;
@@ -982,7 +1019,7 @@ struct NeuralTileRenderer::Impl {
             .swapRedBlue = swapRedBlue ? 1U : 0U,
             .easuInput = (residual && inputChannels == 6) ? 1U : 0U,
             .blocksX = blocksX,
-            .activeOffset = blockCount,
+            .activeOffset = 2U * blockCount,
             .scale = scale,
             .pad1 = 0
         };
@@ -999,8 +1036,18 @@ struct NeuralTileRenderer::Impl {
         auto convLayer = [&](size_t index, vk::DescriptorSet set) {
             const Layer& layer = layers[index];
             bufferBarrier(command);
-            const bool useExpanded = index + 1 < layerCount;
-            const uint32_t activeOffset = useExpanded ? blockCount : 0U;
+            const uint32_t layersAfter = static_cast<uint32_t>(
+                layerCount - 1U - index);
+            const uint32_t halo = (layersAfter + 7U) / 8U;
+            uint32_t activeOffset = 0U;
+            vk::Buffer dispatchBuffer = *indirectBaseBuffer;
+            if (halo >= 2U) {
+                activeOffset = 2U * blockCount;
+                dispatchBuffer = *indirectExpandedBuffer;
+            } else if (halo == 1U) {
+                activeOffset = blockCount;
+                dispatchBuffer = *indirectHaloBuffer;
+            }
             ConvPushTile push{
                 .width = inputExtent.width,
                 .height = inputExtent.height,
@@ -1022,9 +1069,7 @@ struct NeuralTileRenderer::Impl {
             command.pushConstants(*convPipelineLayout,
                 vk::ShaderStageFlagBits::eCompute, 0, sizeof(push), &push,
                 runtime.dld);
-            command.dispatchIndirect(useExpanded
-                    ? *indirectExpandedBuffer : *indirectBaseBuffer,
-                0, runtime.dld);
+            command.dispatchIndirect(dispatchBuffer, 0, runtime.dld);
         };
         convLayer(0, convHead);
         bool currentB = true;

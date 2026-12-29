@@ -120,6 +120,12 @@ public:
     /// tile: max absolute motion-compensated HF change, mean change).
     bool readFlicker(std::vector<float>& flicker, std::string& error);
 
+    /// Read per-fine-tile temporal motion stats (six floats per fine tile:
+    /// raw mean absolute luma difference, 3x3-smoothed mean absolute luma
+    /// difference, changed fractions above 2/255 and 4/255, and maximum raw
+    /// and smoothed absolute luma differences).
+    bool readFineMotion(std::vector<float>& motion, std::string& error);
+
     const std::vector<GateTile>& tiles() const;
     uint32_t tileCount() const;
     uint32_t motionTileSize() const;

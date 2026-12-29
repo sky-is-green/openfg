@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+// Per-fine-tile temporal motion metrics from consecutive luma frames.
+// In addition to raw pixel differences, a 3x3 smoothed luma difference is
+// accumulated so subtle coherent movement stands out above per-pixel TAA or
+// dithering noise. The common 16px tile path stages an 18x18 luma patch in
+// shared memory so the 3x3 filter costs no extra global loads.
+
+#version 450
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) readonly buffer Current {
+    float values[];
+} currentLuma;
+layout(set = 0, binding = 1) readonly buffer Previous {
+    float values[];
+} previousLuma;
+layout(set = 0, binding = 2) writeonly buffer Motion {
+    float values[];
+} motionOut;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint tile;
+    uint prime;
+} pc;
+
+shared float curTile[18 * 18];
+shared float prevTile[18 * 18];
+shared float partialRaw[256];
+shared float partialBlur[256];
+shared float partialChanged2[256];
+shared float partialChanged4[256];
+shared float partialMaxRaw[256];
+shared float partialMaxBlur[256];
+
+void main()
+{
+    const uint tileIndex = gl_WorkGroupID.x;
+    const uint tilesX = (pc.width + pc.tile - 1u) / pc.tile;
+    const uint tileX = tileIndex % tilesX;
+    const uint tileY = tileIndex / tilesX;
+    const uint x0 = tileX * pc.tile;
+    const uint y0 = tileY * pc.tile;
+    const uint x1 = min(x0 + pc.tile, pc.width);
+    const uint y1 = min(y0 + pc.tile, pc.height);
+    const uint local = gl_LocalInvocationIndex;
+    const uint lx = gl_LocalInvocationID.x;
+    const uint ly = gl_LocalInvocationID.y;
+
+    float sumRaw = 0.0;
+    float sumBlur = 0.0;
+    float changed2 = 0.0;
+    float changed4 = 0.0;
+    float peakRaw = 0.0;
+    float peakBlur = 0.0;
+    if (pc.tile == 16u) {
+        for (uint i = local; i < 324u; i += 256u) {
+            const int tx = int(i % 18u) - 1;
+            const int ty = int(i / 18u) - 1;
+            const int gx = clamp(int(x0) + tx, 0, int(pc.width) - 1);
+            const int gy = clamp(int(y0) + ty, 0, int(pc.height) - 1);
+            const uint index = uint(gy) * pc.width + uint(gx);
+            curTile[i] = currentLuma.values[index];
+            prevTile[i] = previousLuma.values[index];
+        }
+        barrier();
+        if (pc.prime == 0u && x0 + lx < x1 && y0 + ly < y1) {
+            const uint center = (ly + 1u) * 18u + (lx + 1u);
+            const float diff = abs(curTile[center] - prevTile[center]);
+            sumRaw = diff;
+            if (diff > 2.0 / 255.0)
+                changed2 = 1.0;
+            if (diff > 4.0 / 255.0)
+                changed4 = 1.0;
+            peakRaw = diff;
+            float curBlur = 0.0;
+            float prevBlur = 0.0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const uint n = uint(int(ly + 1u) + dy) * 18u +
+                        uint(int(lx + 1u) + dx);
+                    curBlur += curTile[n];
+                    prevBlur += prevTile[n];
+                }
+            }
+            const float blurDiff = abs(curBlur - prevBlur) / 9.0;
+            sumBlur = blurDiff;
+            peakBlur = blurDiff;
+        }
+    } else if (pc.prime == 0u) {
+        for (uint y = y0 + ly; y < y1; y += 16u) {
+            for (uint x = x0 + lx; x < x1; x += 16u) {
+                const uint index = y * pc.width + x;
+                const float diff = abs(currentLuma.values[index] -
+                    previousLuma.values[index]);
+                sumRaw += diff;
+                if (diff > 2.0 / 255.0)
+                    changed2 += 1.0;
+                if (diff > 4.0 / 255.0)
+                    changed4 += 1.0;
+                peakRaw = max(peakRaw, diff);
+
+                float curBlur = 0.0;
+                float prevBlur = 0.0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int sx = clamp(int(x) + dx, 0,
+                            int(pc.width) - 1);
+                        const int sy = clamp(int(y) + dy, 0,
+                            int(pc.height) - 1);
+                        const uint nidx = uint(sy) * pc.width + uint(sx);
+                        curBlur += currentLuma.values[nidx];
+                        prevBlur += previousLuma.values[nidx];
+                    }
+                }
+                const float blurDiff = abs(curBlur - prevBlur) / 9.0;
+                sumBlur += blurDiff;
+                peakBlur = max(peakBlur, blurDiff);
+            }
+        }
+    }
+    partialRaw[local] = sumRaw;
+    partialBlur[local] = sumBlur;
+    partialChanged2[local] = changed2;
+    partialChanged4[local] = changed4;
+    partialMaxRaw[local] = peakRaw;
+    partialMaxBlur[local] = peakBlur;
+    barrier();
+
+    if (local == 0u) {
+        float totalRaw = 0.0;
+        float totalBlur = 0.0;
+        float totalC2 = 0.0;
+        float totalC4 = 0.0;
+        float totalMaxRaw = 0.0;
+        float totalMaxBlur = 0.0;
+        for (uint i = 0u; i < 256u; ++i) {
+            totalRaw += partialRaw[i];
+            totalBlur += partialBlur[i];
+            totalC2 += partialChanged2[i];
+            totalC4 += partialChanged4[i];
+            totalMaxRaw = max(totalMaxRaw, partialMaxRaw[i]);
+            totalMaxBlur = max(totalMaxBlur, partialMaxBlur[i]);
+        }
+        const float pixels = float((x1 - x0) * (y1 - y0));
+        const float inverse = pixels > 0.0 ? 1.0 / pixels : 0.0;
+        const uint base = tileIndex * 6u;
+        motionOut.values[base + 0u] = totalRaw * inverse;
+        motionOut.values[base + 1u] = totalBlur * inverse;
+        motionOut.values[base + 2u] = totalC2 * inverse;
+        motionOut.values[base + 3u] = totalC4 * inverse;
+        motionOut.values[base + 4u] = totalMaxRaw;
+        motionOut.values[base + 5u] = totalMaxBlur;
+    }
+}

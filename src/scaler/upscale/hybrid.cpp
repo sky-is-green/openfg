@@ -16,6 +16,8 @@
 #include <filesystem>
 #include <fstream>
 #include <chrono>
+#include <deque>
+#include <queue>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -858,6 +860,7 @@ struct HybridUpscaler::Impl {
     bool supported{};
     bool gateAttempted{};
     bool useHybrid{};
+    bool easuInPrepare{};
     std::string fallbackReason;
 
     EasuUpscaler easu;
@@ -872,9 +875,16 @@ struct HybridUpscaler::Impl {
     std::vector<uint32_t> lastMoving;
     std::vector<uint64_t> activeUntilNs;
     std::vector<uint32_t> settledFrames;
+    std::vector<uint64_t> fineActiveUntilNs;
+    std::vector<uint32_t> fineSettledFrames;
+    std::vector<uint8_t> fineEligible;
+    std::deque<std::vector<float>> motionHistory;
     std::vector<uint8_t> previousFineSelected;
+    std::vector<float> fineMotion;
     std::vector<float> features;
     bool debugFallback{};
+    bool asyncPrepareGate{};
+    vk::Queue prepareQueue{};
     std::ofstream debugCsv;
     std::ofstream debugMotionCsv;
     std::ofstream debugFineCsv;
@@ -929,7 +939,9 @@ struct HybridUpscaler::Impl {
             debugFineCsv.open(options.debugFineCsvPath, std::ios::trunc);
             if (debugFineCsv) {
                 debugFineCsv << "frame,tile,tx,ty,salience,flicker_max,"
-                    "flicker_mean,eligible,selected\n";
+                    "flicker_mean,eligible,selected,motion_raw,"
+                    "motion_blur,motion_c2,motion_c4,motion_max_raw,"
+                    "motion_max_blur\n";
             }
         }
         std::string error;
@@ -977,8 +989,15 @@ struct HybridUpscaler::Impl {
         gatePass = std::make_unique<GateFeaturePass>(
             runtime, input.width, input.height, 128, options.tileSize,
             neural->scale());
+        const bool motionEnabled = options.selector.motionMin > 0.0F;
+        asyncPrepareGate = runtime.asyncCompute && options.asyncPrepare &&
+            motionEnabled && !frameGateEnabled && !gateModel.hasOod;
+        prepareQueue = asyncPrepareGate
+            ? runtime.computeQueue : runtime.queue;
+        const uint32_t prepareQueueFamily = asyncPrepareGate
+            ? runtime.computeQueueFamily : runtime.queueFamily;
         preparePool = vkutil::createCommandPool(
-            runtime.dld, *runtime.device, runtime.queueFamily, true);
+            runtime.dld, *runtime.device, prepareQueueFamily, true);
         prepareCommand = vkutil::createCommandBuffer(
             runtime.dld, *runtime.device, *preparePool);
         prepareFence = vkutil::createFence(runtime.dld, *runtime.device);
@@ -1016,6 +1035,10 @@ struct HybridUpscaler::Impl {
         lastMoving.clear();
         activeUntilNs.clear();
         settledFrames.clear();
+        fineActiveUntilNs.clear();
+        fineSettledFrames.clear();
+        fineEligible.clear();
+        motionHistory.clear();
         previousFineSelected.clear();
         heavyPanRun = 0;
         prevGlobalDx = 0.0F;
@@ -1030,6 +1053,7 @@ struct HybridUpscaler::Impl {
         gateAttempted = false;
         useHybrid = false;
         debugFallback = false;
+        easuInPrepare = false;
         selected.clear();
         lastMoving.clear();
         fallbackReason.clear();
@@ -1063,14 +1087,33 @@ struct HybridUpscaler::Impl {
             .swapRedBlue = false
         };
 
+        vk::Semaphore pendingGateSemaphore = frame.gateSemaphore;
+        uint64_t pendingGateValue = frame.gateValue;
         const auto submitAndWait = [&](std::string& failure) -> bool {
             prepareCommand->end(runtime.dld);
             const auto submitTime = std::chrono::steady_clock::now();
             runtime.device->resetFences(*prepareFence, runtime.dld);
-            runtime.queue.submit({{
+            vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+            vk::SubmitInfo submitInfo{
                 .commandBufferCount = 1,
                 .pCommandBuffers = &*prepareCommand
-            }}, *prepareFence, runtime.dld);
+            };
+            const vk::PipelineStageFlags waitStage =
+                vk::PipelineStageFlagBits::eAllCommands;
+            uint64_t waitValue = pendingGateValue;
+            if (pendingGateSemaphore) {
+                timelineInfo.waitSemaphoreValueCount = 1;
+                timelineInfo.pWaitSemaphoreValues = &waitValue;
+                submitInfo.pNext = &timelineInfo;
+                submitInfo.waitSemaphoreCount = 1;
+                submitInfo.pWaitSemaphores = &pendingGateSemaphore;
+                submitInfo.pWaitDstStageMask = &waitStage;
+            }
+            prepareQueue.submit(submitInfo, *prepareFence, runtime.dld);
+            if (pendingGateSemaphore) {
+                pendingGateSemaphore = {};
+                pendingGateValue = 0;
+            }
             if (runtime.device->waitForFences(
                     *prepareFence, true, UINT64_MAX, runtime.dld) !=
                 vk::Result::eSuccess) {
@@ -1087,10 +1130,17 @@ struct HybridUpscaler::Impl {
         prepareCommand->begin(
             { .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit },
             runtime.dld);
-        easu.record(*prepareCommand, frame.view, frame.extent);
-        memoryBarrier(runtime, *prepareCommand,
-            vk::AccessFlagBits::eShaderWrite,
-            vk::AccessFlagBits::eShaderRead);
+        // The motion/DCT gate stage samples only the low-resolution frame.
+        // Render EASU in the main present command for that path so it does
+        // not sit on the synchronous prepare critical path.
+        easuInPrepare = !motionEnabled || frameGateEnabled ||
+            gateModel.hasOod;
+        if (easuInPrepare) {
+            easu.record(*prepareCommand, frame.view, frame.extent);
+            memoryBarrier(runtime, *prepareCommand,
+                vk::AccessFlagBits::eShaderWrite,
+                vk::AccessFlagBits::eShaderRead);
+        }
         const bool flickerComputed = options.flickerWeight > 0.0F ||
             static_cast<bool>(debugCsv) || static_cast<bool>(debugFineCsv);
         bool gateRecorded = false;
@@ -1265,9 +1315,11 @@ struct HybridUpscaler::Impl {
         const bool globalHeavyPan = options.heavyPanFrames == 0
             ? globalSpeed >= options.heavyPanSpeed
             : heavyPanRun >= options.heavyPanFrames;
-        if (globalHeavyPan)
+        if (globalHeavyPan) {
             std::fill(previousFineSelected.begin(),
                 previousFineSelected.end(), 0U);
+            motionHistory.clear();
+        }
 
         std::vector<uint8_t> eligibleMotion(motionCount, 0U);
         std::vector<uint8_t> activeMotion(motionCount, 0U);
@@ -1301,7 +1353,8 @@ struct HybridUpscaler::Impl {
                     options.tileSize / 2;
                 const uint32_t mx = std::min(motionTilesX - 1, centerX / 64);
                 const uint32_t my = std::min(motionTilesY - 1, centerY / 64);
-                if (activeMotion[my * motionTilesX + mx])
+                if (!motionEnabled &&
+                    activeMotion[my * motionTilesX + mx])
                     lastMoving.push_back(ft);
             }
         }
@@ -1354,7 +1407,7 @@ struct HybridUpscaler::Impl {
             debugCsv.flush();
         };
 
-        if (eligibleMotionCount == 0) {
+        if (!motionEnabled && eligibleMotionCount == 0) {
             selected.clear();
             useHybrid = false;
             fallbackReason = globalHeavyPan
@@ -1374,6 +1427,97 @@ struct HybridUpscaler::Impl {
             fallbackReason = "gate fine buffer is short";
             writeDebugRow(true);
             return true;
+        }
+        std::fill(fineMotion.begin(), fineMotion.end(), 0.0F);
+        if (motionEnabled) {
+            std::vector<float> fineMotionRaw;
+            if (!readTimed([&](std::vector<float>& out, std::string& err) {
+                    return gatePass->readFineMotion(out, err);
+                }, fineMotionRaw)) {
+                fallbackReason = readError;
+                writeDebugRow(true);
+                return true;
+            }
+            if (fineMotionRaw.size() < static_cast<size_t>(fineCount) * 6) {
+                fallbackReason = "gate fine motion buffer is short";
+                writeDebugRow(true);
+                return true;
+            }
+            fineMotion.assign(fineMotionRaw.begin(),
+                fineMotionRaw.begin() + fineCount * 6);
+        }
+        std::vector<float> fineMotionStrength(fineCount, 0.0F);
+        float fineMotionMedian = 0.0002F;
+        if (motionEnabled) {
+            if (fineActiveUntilNs.size() != fineCount) {
+                fineActiveUntilNs.assign(fineCount, 0);
+                fineSettledFrames.assign(fineCount, 0);
+            }
+            std::vector<float> rawStrength(fineCount, 0.0F);
+            for (uint32_t ft = 0; ft < fineCount; ++ft) {
+                const size_t base = static_cast<size_t>(ft) * 6;
+                const float blur = fineMotion[base + 1];
+                const float maxBlur = fineMotion[base + 5];
+                rawStrength[ft] = (std::isfinite(blur) &&
+                    std::isfinite(maxBlur))
+                    ? std::max(0.0F, blur + 0.05F * maxBlur) : 0.0F;
+            }
+            const size_t motionWindow = 3;
+            motionHistory.push_back(rawStrength);
+            while (motionHistory.size() > motionWindow)
+                motionHistory.pop_front();
+            for (const auto& frame : motionHistory) {
+                for (uint32_t ft = 0; ft < fineCount; ++ft)
+                    fineMotionStrength[ft] += frame[ft];
+            }
+            const float invHistory =
+                1.0F / static_cast<float>(motionHistory.size());
+            for (float& value : fineMotionStrength)
+                value *= invHistory;
+            std::vector<float> sortedStrength = fineMotionStrength;
+            std::nth_element(sortedStrength.begin(),
+                sortedStrength.begin() + static_cast<std::ptrdiff_t>(
+                    fineCount / 2),
+                sortedStrength.end());
+            const float noiseFloor = sortedStrength[fineCount / 2];
+            fineMotionMedian = std::isfinite(noiseFloor)
+                ? std::max(noiseFloor, 0.0002F) : 0.0002F;
+            const float noiseThreshold = std::isfinite(noiseFloor)
+                ? noiseFloor * 1.5F : 0.0005F;
+            const float motionThreshold = std::min(0.0020F,
+                std::max(0.0004F, noiseThreshold));
+            fineEligible.assign(fineCount, 0U);
+            lastMoving.clear();
+            for (uint32_t ft = 0; ft < fineCount; ++ft) {
+                const bool movingFine =
+                    fineMotionStrength[ft] >= motionThreshold;
+                if (movingFine)
+                    fineActiveUntilNs[ft] = nowNs + activityNs;
+                const bool active = fineActiveUntilNs[ft] > nowNs;
+                if (globalHeavyPan) {
+                    fineSettledFrames[ft] = 0;
+                } else if (active && fineSettledFrames[ft] < 255) {
+                    fineSettledFrames[ft]++;
+                }
+                fineEligible[ft] = (!globalHeavyPan && active &&
+                    fineSettledFrames[ft] >= options.settleFrames) ? 1U : 0U;
+                if (active)
+                    lastMoving.push_back(ft);
+            }
+            uint32_t fineEligibleCount = 0;
+            for (uint32_t ft = 0; ft < fineCount; ++ft)
+                fineEligibleCount += fineEligible[ft];
+            if (fineEligibleCount == 0) {
+                selected.clear();
+                useHybrid = false;
+                fallbackReason = globalHeavyPan
+                    ? "heavy pan fallback" : "no settled active tiles";
+                std::fill(previousFineSelected.begin(),
+                    previousFineSelected.end(), 0U);
+                motionHistory.clear();
+                writeDebugRow(true);
+                return true;
+            }
         }
         if (flickerComputed) {
             if (!readTimed([&](std::vector<float>& out, std::string& err) {
@@ -1440,6 +1584,9 @@ struct HybridUpscaler::Impl {
         };
         std::vector<FineCandidate> candidates;
         candidates.reserve(fineCount);
+        std::vector<float> tileRank(fineCount, 0.0F);
+        std::vector<uint8_t> seedValid(fineCount, 0U);
+        size_t seedCount = 0;
         for (uint32_t fy = 0; fy < fineTilesY; ++fy) {
             for (uint32_t fx = 0; fx < fineTilesX; ++fx) {
                 const uint32_t ft = fy * fineTilesX + fx;
@@ -1452,12 +1599,16 @@ struct HybridUpscaler::Impl {
                 const uint32_t mx = std::min(motionTilesX - 1, centerX / 64);
                 const uint32_t my = std::min(motionTilesY - 1, centerY / 64);
                 const uint32_t m = my * motionTilesX + mx;
-                if (!eligibleMotion[m])
+                const bool seed = motionEnabled
+                    ? fineEligible[ft] != 0 : eligibleMotion[m] != 0;
+                if (!motionEnabled && !seed)
                     continue;
                 const float salience = fine[ft];
-                if (!(salience > 0.0F) || !std::isfinite(salience))
+                if (!std::isfinite(salience))
                     continue;
-                float value = salience + 1e-6F;
+                if (!motionEnabled && !(salience > 0.0F))
+                    continue;
+                float value = std::max(0.0F, salience) + 1e-6F;
                 if (options.flickerWeight > 0.0F && flickerComputed) {
                     const float flickerPeak =
                         flicker[static_cast<size_t>(ft) * 2];
@@ -1475,35 +1626,116 @@ struct HybridUpscaler::Impl {
                         value *= suppress;
                     }
                 }
+                if (motionEnabled) {
+                    const float relativeMotion = std::min(8.0F,
+                        fineMotionStrength[ft] /
+                            std::max(fineMotionMedian, 1.0e-5F));
+                    value *= 1.0F + 0.30F * (relativeMotion - 1.0F);
+                }
                 if (previousFineSelected[ft] != 0)
-                    value *= 1.15F;
-                value *= 1.0F + std::min(1.0F, motionResidual[m] * 8.0F);
-                candidates.push_back({ft, value});
+                    value *= motionEnabled ? 6.0F : 1.15F;
+                if (!motionEnabled)
+                    value *= 1.0F +
+                        std::min(1.0F, motionResidual[m] * 8.0F);
+                tileRank[ft] = value;
+                if (seed) {
+                    seedValid[ft] = 1U;
+                    seedCount++;
+                    if (motionEnabled)
+                        candidates.push_back({ft, value});
+                } else if (!motionEnabled) {
+                    candidates.push_back({ft, value});
+                }
             }
         }
-        std::sort(candidates.begin(), candidates.end(),
-            [](const FineCandidate& a, const FineCandidate& b) {
-                if (a.value != b.value)
-                    return a.value > b.value;
-                return a.index < b.index;
-            });
         size_t wanted = static_cast<size_t>(std::llround(
             static_cast<double>(options.selector.budget) *
-            static_cast<double>(candidates.size())));
+            static_cast<double>(motionEnabled ? seedCount
+                                              : candidates.size())));
         const size_t areaCap = static_cast<size_t>(std::llround(
             static_cast<double>(options.maxNeuralArea) *
             static_cast<double>(fineCount)));
         wanted = std::min(wanted, areaCap);
+        if (wanted > seedCount)
+            wanted = seedCount;
         if (wanted > candidates.size())
             wanted = candidates.size();
         selected.clear();
         selected.reserve(wanted);
+        if (motionEnabled && wanted > 0) {
+            struct HeapItem {
+                float score;
+                uint32_t index;
+            };
+            struct HeapLess {
+                bool operator()(const HeapItem& a, const HeapItem& b) const
+                {
+                    if (a.score != b.score)
+                        return a.score < b.score;
+                    return a.index > b.index;
+                }
+            };
+            constexpr float kNeighbourBoost = 2.00F;
+            std::priority_queue<HeapItem, std::vector<HeapItem>, HeapLess>
+                heap;
+            for (uint32_t ft = 0; ft < fineCount; ++ft) {
+                if ((seedValid[ft] != 0 ||
+                        previousFineSelected[ft] != 0) &&
+                    tileRank[ft] > 0.0F)
+                    heap.push({tileRank[ft], ft});
+            }
+            std::vector<float> neighbourCount(fineCount, 0.0F);
+            std::vector<uint8_t> picked(fineCount, 0U);
+            while (selected.size() < wanted && !heap.empty()) {
+                const HeapItem top = heap.top();
+                heap.pop();
+                if (picked[top.index])
+                    continue;
+                const float current = tileRank[top.index] *
+                    (1.0F + kNeighbourBoost * neighbourCount[top.index]);
+                if (top.score + 1.0e-6F < current)
+                    continue;
+                picked[top.index] = 1U;
+                selected.push_back(top.index);
+                const uint32_t tx = top.index % fineTilesX;
+                const uint32_t ty = top.index / fineTilesX;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0)
+                            continue;
+                        const int nxtX = int(tx) + dx;
+                        const int nxtY = int(ty) + dy;
+                        if (nxtX < 0 || nxtY < 0 ||
+                            nxtX >= int(fineTilesX) ||
+                            nxtY >= int(fineTilesY))
+                            continue;
+                        const uint32_t nxt =
+                            uint32_t(nxtY) * fineTilesX + uint32_t(nxtX);
+                        if (nxt >= fineCount || picked[nxt] ||
+                            tileRank[nxt] <= 0.0F)
+                            continue;
+                        neighbourCount[nxt] += 1.0F;
+                        heap.push({tileRank[nxt] *
+                            (1.0F + kNeighbourBoost *
+                                neighbourCount[nxt]), nxt});
+                    }
+                }
+            }
+        } else {
+            std::sort(candidates.begin(), candidates.end(),
+                [](const FineCandidate& a, const FineCandidate& b) {
+                    if (a.value != b.value)
+                        return a.value > b.value;
+                    return a.index < b.index;
+                });
+            for (size_t i = 0; i < wanted; ++i)
+                selected.push_back(candidates[i].index);
+        }
+        std::sort(selected.begin(), selected.end());
         std::fill(previousFineSelected.begin(),
             previousFineSelected.end(), 0U);
-        for (size_t i = 0; i < wanted; ++i) {
-            selected.push_back(candidates[i].index);
-            previousFineSelected[candidates[i].index] = 1U;
-        }
+        for (const uint32_t ft : selected)
+            previousFineSelected[ft] = 1U;
         useHybrid = !selected.empty();
         if (!useHybrid) {
             fallbackReason = globalHeavyPan
@@ -1535,13 +1767,30 @@ struct HybridUpscaler::Impl {
                         ? flicker[static_cast<size_t>(ft) * 2] : 0.0F;
                     const float flickerMean = flickerComputed
                         ? flicker[static_cast<size_t>(ft) * 2 + 1] : 0.0F;
+                    const size_t mb = static_cast<size_t>(ft) * 6;
+                    const float motionRaw = fineMotion.size() > mb
+                        ? fineMotion[mb] : 0.0F;
+                    const float motionBlur = fineMotion.size() > mb + 1
+                        ? fineMotion[mb + 1] : 0.0F;
+                    const float motionC2 = fineMotion.size() > mb + 2
+                        ? fineMotion[mb + 2] : 0.0F;
+                    const float motionC4 = fineMotion.size() > mb + 3
+                        ? fineMotion[mb + 3] : 0.0F;
+                    const float motionMaxRaw = fineMotion.size() > mb + 4
+                        ? fineMotion[mb + 4] : 0.0F;
+                    const float motionMaxBlur = fineMotion.size() > mb + 5
+                        ? fineMotion[mb + 5] : 0.0F;
                     debugFineCsv << debugFrame << ',' << ft << ',' << fx
                         << ',' << fy << ',' << fine[ft] << ','
                         << flickerPeak << ',' << flickerMean << ','
                         << static_cast<uint32_t>(
-                            eligibleMotion[my * motionTilesX + mx])
+                            motionEnabled ? fineEligible[ft]
+                                : eligibleMotion[my * motionTilesX + mx])
                         << ',' << static_cast<uint32_t>(
-                            previousFineSelected[ft]) << '\n';
+                            previousFineSelected[ft]) << ','
+                        << motionRaw << ',' << motionBlur << ','
+                        << motionC2 << ',' << motionC4 << ','
+                        << motionMaxRaw << ',' << motionMaxBlur << '\n';
                 }
             }
             debugFineCsv.flush();
@@ -1555,6 +1804,12 @@ struct HybridUpscaler::Impl {
         vk::Extent2D inputExtent_
     )
     {
+        if (!easuInPrepare) {
+            easu.record(command, input, inputExtent_);
+            memoryBarrier(runtime, command,
+                vk::AccessFlagBits::eShaderWrite,
+                vk::AccessFlagBits::eShaderRead);
+        }
         if (useHybrid) {
             std::string error;
             if (neural->record(command, input, inputExtent_, selected,
@@ -1574,8 +1829,6 @@ struct HybridUpscaler::Impl {
             debugFallback = true;
             return;
         }
-        if (!gateAttempted)
-            easu.record(command, input, inputExtent_);
     }
 
     vk::ImageView view() const
@@ -1632,6 +1885,11 @@ vk::Extent2D HybridUpscaler::outputExtent() const
 bool HybridUpscaler::hybridActive() const
 {
     return impl_->useHybrid;
+}
+
+bool HybridUpscaler::asyncPrepare() const
+{
+    return impl_->asyncPrepareGate;
 }
 
 uint32_t HybridUpscaler::selectedTiles() const

@@ -598,11 +598,16 @@ struct PipeWireSource::Impl {
     std::array<RingImage, 3> ring;
     std::unordered_map<const spa_buffer*, CachedImport> imports;
     std::array<bool, 3> initialized{};
-    std::array<bool, 3> busy{};
     bool ringReady{false};
     bool reportedMode{false};
-    int returned{-1};
+    int nextSlot{0};
     uint64_t sequence{0};
+    bool asyncGate{false};
+    std::string recordInputPath;
+    std::ofstream recordInput;
+    std::ofstream recordClock;
+    uint64_t recordedFrames{0};
+    vk::UniqueSemaphore gateTimeline;
 
     vk::UniqueCommandPool commandPool;
     vk::UniqueCommandBuffer command;
@@ -614,15 +619,30 @@ struct PipeWireSource::Impl {
 
     Impl(Runtime& runtimeValue, vk::Extent2D wantedValue,
          std::string captureValue, vk::Rect2D cropValue, bool cropSetValue,
-         bool useDmaBufValue, bool forgetTokenValue)
+         bool useDmaBufValue, bool forgetTokenValue, bool asyncGateValue,
+         std::string recordInputPathValue)
         : runtime{runtimeValue},
           wanted{wantedValue},
           crop{cropValue},
           cropSet{cropSetValue},
           useDmaBuf{useDmaBufValue},
           forgetToken{forgetTokenValue},
-          capture{std::move(captureValue)}
+          capture{std::move(captureValue)},
+          asyncGate{asyncGateValue && runtimeValue.asyncCompute},
+          recordInputPath{std::move(recordInputPathValue)}
     {
+        if (!recordInputPath.empty()) {
+            recordInput.open(recordInputPath,
+                std::ios::binary | std::ios::trunc);
+            if (!recordInput)
+                throw std::runtime_error(
+                    "cannot open record-input file " + recordInputPath);
+            recordClock.open(recordInputPath + ".tsv",
+                std::ios::binary | std::ios::trunc);
+            if (!recordClock)
+                throw std::runtime_error(
+                    "cannot open record-input clock file");
+        }
     }
 
     ~Impl() { stop(); }
@@ -937,13 +957,31 @@ struct PipeWireSource::Impl {
         for (auto& image : ring)
             image = {};
         initialized = {};
-        busy = {};
+        nextSlot = 0;
 
+        gateTimeline = {};
+        if (asyncGate) {
+            const vk::SemaphoreTypeCreateInfo typeInfo{
+                .semaphoreType = vk::SemaphoreType::eTimeline,
+                .initialValue = 0
+            };
+            gateTimeline = runtime.device->createSemaphoreUnique({
+                .pNext = &typeInfo
+            }, nullptr, runtime.dld);
+        }
+        const std::array<uint32_t, 2> sharingFamilies{
+            runtime.queueFamily, runtime.computeQueueFamily
+        };
         for (auto& image : ring) {
             image.image = vkutil::createImage(
                 runtime.dld, *runtime.device, captureExtent, format, 1,
                 vk::ImageUsageFlagBits::eSampled |
-                vk::ImageUsageFlagBits::eTransferDst);
+                vk::ImageUsageFlagBits::eTransferDst,
+                vkutil::ExternalMode::None, vk::ImageLayout::eUndefined,
+                asyncGate ? vk::SharingMode::eConcurrent
+                          : vk::SharingMode::eExclusive,
+                asyncGate ? std::span<const uint32_t>(sharingFamilies)
+                          : std::span<const uint32_t>{});
             if (!image.image) {
                 error = "cannot create the PipeWire capture image";
                 return false;
@@ -1219,6 +1257,12 @@ struct PipeWireSource::Impl {
             std::memcpy(destination + static_cast<size_t>(y) * rowBytes,
                 source + sourceY * stride + sourceX, rowBytes);
         }
+        if (!recordInputPath.empty()) {
+            recordInput.write(reinterpret_cast<const char*>(destination),
+                static_cast<std::streamsize>(
+                    static_cast<size_t>(rowBytes) * captureExtent.height));
+            recordedFrames++;
+        }
         if (mapped)
             ::munmap(const_cast<uint8_t*>(source - offset),
                 static_cast<size_t>(sourceSize));
@@ -1260,7 +1304,8 @@ struct PipeWireSource::Impl {
         return cached.image.get();
     }
 
-    bool copyFrame(Queued& queued, int index, std::string& error)
+    bool copyFrame(Queued& queued, int index, uint64_t timelineValue,
+                   std::string& error)
     {
         spa_buffer* buffer = queued.buffer->buffer;
         if (!buffer || buffer->n_datas == 0) {
@@ -1304,6 +1349,10 @@ struct PipeWireSource::Impl {
         ImportedImage* imported = nullptr;
         bool isDmaBuf = false;
         if (data.type == SPA_DATA_DmaBuf && data.fd >= 0) {
+            if (!recordInputPath.empty()) {
+                error = "record-input requires --no-dmabuf";
+                return false;
+            }
             imported = cachedImage(
                 buffer, data, offset, stride, size, error);
             if (!imported)
@@ -1425,10 +1474,21 @@ struct PipeWireSource::Impl {
         command->end(runtime.dld);
 
         runtime.device->resetFences(*fence, runtime.dld);
-        runtime.queue.submit({{
+        vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+        uint64_t signalValue = timelineValue;
+        const bool signalTimeline = asyncGate && gateTimeline;
+        if (signalTimeline) {
+            timelineInfo.signalSemaphoreValueCount = 1;
+            timelineInfo.pSignalSemaphoreValues = &signalValue;
+        }
+        const vk::SubmitInfo submitInfo{
+            .pNext = signalTimeline ? &timelineInfo : nullptr,
             .commandBufferCount = 1,
-            .pCommandBuffers = &*command
-        }}, *fence, runtime.dld);
+            .pCommandBuffers = &*command,
+            .signalSemaphoreCount = signalTimeline ? 1U : 0U,
+            .pSignalSemaphores = signalTimeline ? &*gateTimeline : nullptr
+        };
+        runtime.queue.submit(submitInfo, *fence, runtime.dld);
         const auto result = runtime.device->waitForFences(
             *fence, true, UINT64_MAX, runtime.dld);
         if (result != vk::Result::eSuccess) {
@@ -1581,6 +1641,16 @@ struct PipeWireSource::Impl {
         portal.close();
         runtime.device->waitIdle(runtime.dld);
         imports.clear();
+        if (recordInput.is_open()) {
+            recordInput.flush();
+            recordInput.close();
+            if (recordClock.is_open()) {
+                recordClock.flush();
+                recordClock.close();
+            }
+            std::cout << "recorded " << recordedFrames
+                      << " input frame(s) to " << recordInputPath << "\n";
+        }
 
         if (stagingMapped) {
             runtime.device->unmapMemory(*stagingMemory, runtime.dld);
@@ -1591,6 +1661,7 @@ struct PipeWireSource::Impl {
         fence = {};
         command = {};
         commandPool = {};
+        gateTimeline = {};
         for (auto& image : ring)
             image = {};
         ringReady = false;
@@ -1599,11 +1670,6 @@ struct PipeWireSource::Impl {
 
     bool next(Frame& frame, std::string& error)
     {
-        if (returned >= 0) {
-            busy[returned] = false;
-            returned = -1;
-        }
-
         Queued queued;
         {
             std::unique_lock lock{mutex};
@@ -1631,28 +1697,11 @@ struct PipeWireSource::Impl {
             return false;
         }
 
-        int index = -1;
-        {
-            std::lock_guard lock{mutex};
-            for (int candidate = 0; candidate < 3; candidate++) {
-                if (!busy[candidate]) {
-                    index = candidate;
-                    busy[candidate] = true;
-                    break;
-                }
-            }
-        }
-        if (index < 0) {
-            pw_stream_queue_buffer(stream, queued.buffer);
-            error = "all PipeWire capture buffers are busy";
-            return false;
-        }
+        const int index = nextSlot;
+        nextSlot = (nextSlot + 1) % 3;
+        const uint64_t nextSequence = sequence + 1;
 
-        if (!copyFrame(queued, index, error)) {
-            {
-                std::lock_guard lock{mutex};
-                busy[index] = false;
-            }
+        if (!copyFrame(queued, index, nextSequence, error)) {
             pw_stream_queue_buffer(stream, queued.buffer);
             return false;
         }
@@ -1662,9 +1711,18 @@ struct PipeWireSource::Impl {
         frame.view = *ring[index].view;
         frame.extent = captureExtent;
         frame.format = format;
-        frame.sequence = ++sequence;
+        frame.sequence = nextSequence;
         frame.timestampNs = queued.timestamp;
-        returned = index;
+        if (asyncGate && gateTimeline) {
+            frame.gateSemaphore = *gateTimeline;
+            frame.gateValue = nextSequence;
+        } else {
+            frame.gateSemaphore = {};
+            frame.gateValue = 0;
+        }
+        if (recordClock.is_open())
+            recordClock << frame.timestampNs << '\n';
+        sequence = nextSequence;
         return true;
     }
 };
@@ -1676,11 +1734,13 @@ PipeWireSource::PipeWireSource(
     vk::Rect2D crop,
     bool cropSet,
     bool useDmaBuf,
-    bool forgetToken
+    bool forgetToken,
+    bool asyncGate,
+    std::string recordInputPath
 )
     : impl_{std::make_unique<Impl>(
           runtime, wanted, std::move(capture), crop, cropSet, useDmaBuf,
-          forgetToken)}
+          forgetToken, asyncGate, std::move(recordInputPath))}
 {
 }
 

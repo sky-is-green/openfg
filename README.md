@@ -39,7 +39,7 @@ design.
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import, read-only Steam/Proton library discovery and local redacted support bundles |
 | **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
-| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (motion scheduling, DCT detail attention, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
+| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
 ## Quick start
@@ -659,19 +659,22 @@ region in every panel; the model receives only the low-resolution input):
 [4x](docs/assets/neural-v7/x4.jpg).
 
 Sparse runtime on the local 40-frame GravityMark validation sequence (balanced
-preset, RX 7900 XT, 0000:07:00.0): x2 GPU p50 **2.74 ms** / prepare 0.51 ms;
-x3 **1.23 ms** / 0.26 ms; x4 **1.29 ms** / 0.39 ms (same-session pre-change
-baseline 6.50/2.89/2.91 ms). The tiled convolution kernel now packs weights
-for vec4 loads, computes 2x1 pixel pairs across six z slices (8 output
-channels per thread), and uses FP16 weight storage and packed FP16
-accumulation where `shaderFloat16` and `storageBuffer16BitAccess` are
-available, falling back to an FP32 variant otherwise (4.40/1.89/1.92 ms).
-Output differs from the FP32 path by at most 1 LSB on the package test
-vectors (max 2 LSB on GravityMark frame 39; PSNR unchanged). It remains
-above the PyTorch 0.75-0.82 ms 6%-patch reference; further options include
-progressive halo narrowing, Winograd, or cooperative-matrix kernels.
-Full-model GravityMark and synthetic metrics plus provenance are in each
-package model card.
+preset, RX 7900 XT, 0000:07:00.0) with the fine-motion attention pass:
+x2 GPU p50 **2.87 ms** / prepare 0.44 ms / 245 fps; x3 **1.21 ms** / 0.19 ms
+/ 606 fps; x4 **1.30 ms** / 0.18 ms / 550 fps. The gate prepare runs on a
+compute queue with a timeline semaphore so it overlaps the capture wait, the
+capture copy uses a three-image ring, EASU is recorded in the main present
+command on the motion path, and the presenter defers its previous-frame fence
+wait. The tiled convolution kernel packs weights for vec4 loads, computes 2x1
+pixel pairs across six z slices (8 output channels per thread), and uses FP16
+weight storage and packed FP16 accumulation where `shaderFloat16` and
+`storageBuffer16BitAccess` are available, falling back to an FP32 variant
+otherwise (4.40/1.89/1.92 ms before the pipeline overlap work). Output differs
+from the FP32 path by at most 1 LSB on the package test vectors (max 2 LSB on
+GravityMark frame 39; PSNR unchanged). It remains above the PyTorch 0.75-0.82
+ms 6%-patch reference; further options include progressive halo narrowing,
+Winograd, or cooperative-matrix kernels. Full-model GravityMark and synthetic
+metrics plus provenance are in each package model card.
 
 `--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
 residual model only on a fine **16-pixel low-resolution tile grid** (3,600
@@ -687,19 +690,25 @@ openfg-scaler --source pipewire --capture window \
 
 Attention and scheduling on the active path (`--motion-threshold > 0`):
 
-- a 64px motion grid runs full +/-8 px block matching, measures changed-pixel
-  fraction and motion-compensated residual, arms activity for 120 ms, waits
-  for settle frames, and suppresses sustained heavy pans at 4.5 px/frame;
+- a 64px motion grid runs full +/-8 px block matching, changed-fraction and
+  motion-compensated residual stats, and supplies global flow for sustained
+  heavy-pan fallback at 4.5 px/frame;
+- per-16px-tile `gate_fine_motion` measures raw and 3x3-smoothed luma changes
+  between frames (shared-memory blur path), changed-pixel fractions and peaks;
+  a median-relative threshold (clamped 0.4-2.0 luma/255) arms per-fine-tile
+  activity for 120 ms and waits settle frames, detecting subtle movement that
+  the coarse 64px changed-fraction gate misses;
 - per-fine-tile **DCT high-frequency detail salience** (outer radial band
-  `u^2 + v^2 >= 13^2`, `rms_hf * sqrt(hf_fraction)`) ranks candidates,
-  replacing the expensive 31-feature high-res gate; on the 82-frame board
-  oracle it captured 45.95% of positive neural gain at 6% vs 42.01% for
-  `hf1_max`, and on real GravityMark 1440p reference pairs 34.65% vs 30.20%;
-- optional GravityMark-calibrated flicker suppression (`--flicker-weight 0` by
-  default; `0.96` deadzone; weight `8` tested) penalizes only near-complete
-  temporal HF flips;
-- the composite blends only selected fine tiles with an inward feather;
-  pixels outside selected tiles copy EASU bit-for-bit.
+  `u^2 + v^2 >= 13^2`, `rms_hf * sqrt(hf_fraction)`) is multiplied by a
+  relative-motion boost (median-normalized motion strength, clamped 0..8x),
+  by `6x` previous-selection hysteresis, and by an optional GravityMark
+  calibrated flicker penalty (`--flicker-weight 0` by default; `0.96`
+  deadzone; weight `8` tested);
+- selection starts from eligible fine seeds plus previously selected tiles,
+  then region-grows with a `2.0` adjacency bonus into neighbouring tiles
+  (including non-seed neighbours) so masks stay coherent and halo/GPU cost
+  stays bounded; the composite blends only selected fine tiles with an inward
+  feather, and pixels outside selected tiles copy EASU bit-for-bit.
 
 The legacy 31-feature logistic gate, OOD/frame abstention, smoothing and
 scene-cut logic remain available for `--motion-threshold 0 --tile-size 128`
@@ -725,13 +734,19 @@ improved LPIPS by about 0.0008 with slightly better SSIM at roughly
 yellow active/moving, dark inactive) and `--debug-csv`,
 `--debug-motion-csv`, `--debug-fine-csv` provide diagnostics.
 
-Measured on live Spyro 1280x720 -> 2560x1440 (RX 7900 XT, 46,976 frames over
-310 s, clean pass): **151.5 fps** (EASU baseline ~143.8 fps), prepare p50
-1.95 ms, GPU upscale p50 0.84 ms, 84.3% neural frames, 129.9/3,600 selected
-tiles avg, heavy-pan fallback 5.7%. A 98 s debug pass (143.5 fps) confirmed
-attention placement, and the clean pass was visually reviewed with no seams,
-ghosting, shimmer or HUD issues reported. Residual history was prototyped and
-rejected on real GravityMark pairs (it worsened PSNR/SSIM/LPIPS) and removed.
+Live validation on Spyro (RX 7900 XT): x2 1280x720 -> 2560x1440 earlier
+hit **164.9 fps** matching the 165 Hz source; after the fine-motion and
+stability work, a 144 Hz-display pass hit its **143.9 fps** cap with prepare
+p50 0.44 ms and GPU p50 3.13 ms. x3 (640x350 -> 1920x1050) and x4
+(640x350 -> 2560x1400) passes on the 2560x1440 display were user-reviewed as
+artifact- and flicker-free after the selection persistence fix; x4 matched
+its 165 Hz source when both game and scaler were on DP-1. A 144 Hz x3/x4 menu
+diagnostic confirmed static-item flicker collapsed after adding persistent
+previous-selection candidates. The remaining menu "gem jump" was traced to
+whole-source-pixel animation steps at 640x350 amplified by 3x/4x scaling (a
+spatial upscaler cannot synthesize intermediate temporal positions). Residual
+history was prototyped and rejected on real GravityMark pairs (it worsened
+PSNR/SSIM/LPIPS) and removed.
 
 The current v7 family covers integer scales 2x, 3x and 4x (for example
 720p -> 1440p, 360p -> 1080p, 360p -> 1440p); fractional ratios such as

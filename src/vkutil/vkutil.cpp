@@ -134,7 +134,9 @@ vk::UniqueImage createImage(
     uint32_t layers,
     vk::ImageUsageFlags usage,
     ExternalMode external,
-    vk::ImageLayout initialLayout
+    vk::ImageLayout initialLayout,
+    vk::SharingMode sharingMode,
+    std::span<const uint32_t> queueFamilies
 ) {
     const bool isExternal{external != ExternalMode::None};
     const bool isDmaBuf{external == ExternalMode::DmaBuf};
@@ -154,7 +156,10 @@ vk::UniqueImage createImage(
         .samples = vk::SampleCountFlagBits::e1,
         .tiling = isDmaBuf ? vk::ImageTiling::eLinear : vk::ImageTiling::eOptimal,
         .usage = usage,
-        .sharingMode = vk::SharingMode::eExclusive,
+        .sharingMode = sharingMode,
+        .queueFamilyIndexCount = static_cast<uint32_t>(queueFamilies.size()),
+        .pQueueFamilyIndices = queueFamilies.empty()
+            ? nullptr : queueFamilies.data(),
         .initialLayout = initialLayout
     };
     return device.createImageUnique(imageInfo, nullptr, dld);

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MIT
+// Luma-only fast path for the motion/DCT gate stage. The full fuseLow pass
+// computes eleven feature maps for the legacy 31-feature gate; the active
+// motion-scheduled path only needs the quantized luma map unless flicker is
+// also requested. Values match gate_fuse_low.comp exactly.
+
+#version 450
+
+#include "gate_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D Source;
+layout(set = 0, binding = 1) writeonly buffer Luma {
+    float values[];
+} luma;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint swap;
+    uint pad;
+} pc;
+
+void main()
+{
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
+        return;
+    vec3 color = texelFetch(Source, pixel, 0).rgb;
+    color = floor(clamp(color, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
+    if (pc.swap != 0u)
+        color = color.bgr;
+    const uint index = uint(pixel.y) * pc.width + uint(pixel.x);
+    luma.values[index] = gateLuma(color);
+}

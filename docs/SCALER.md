@@ -25,7 +25,9 @@ Implemented in `openfg-scaler`:
 - `--filter hybrid`: EASU+RCAS full-screen baseline plus selective neural
   refinement on a fine 16-pixel low-resolution tile grid. The active path uses
   motion scheduling, a tile-aligned DCT high-frequency detail detector,
-  optional calibrated flicker suppression and a feathered composite; the
+  a shared-memory fine temporal-motion detector, relative-motion ranking with
+  adjacency growth and persistence hysteresis, optional calibrated flicker
+  suppression and a feathered composite; the
   legacy 31-feature logistic gate remains for `--motion-threshold 0` and
   optional OOD/frame-gate abstention (see [GATE.md](GATE.md)).
 - `--preset balanced|quality|low-cost` (40/50/25% of candidate tiles) with a
@@ -40,6 +42,14 @@ Implemented in `openfg-scaler`:
 - A reusable cached Vulkan tile-gate pass (`openfg-gate-test` for standalone
   parity/benchmarks, `GateFeaturePass` inside the scaler).
 - Portal restore-token persistence (`--forget-token` to clear it).
+- Async pipeline: three-image PipeWire capture ring, gate prepare on a
+  compute queue with a timeline semaphore, EASU recorded in the main present
+  command on the motion path, deferred previous-frame present fence wait, and
+  a rotating capture ring with explicit copy fences.
+- Diagnostic capture/replay helpers: `--record-input PATH` (PipeWire
+  `--no-dmabuf` raw BGRA stream plus timestamp sidecar) and
+  `--source-timestamps PATH` (file-source timestamp replay) for deterministic
+  offline selection analysis.
 - Frame/CPU timing summary, per-pass GPU timestamps, hybrid prepare/selection
   counts and optional progress output.
 
@@ -336,11 +346,13 @@ the runtime sees only the low-resolution input): [2x](assets/neural-v7/x2.jpg),
 The sparse runtime's active-block halo is derived from network depth (12
 convolution layers for 5 residual blocks need a 2-block/16px low-res halo,
 versus 1 block for the 3-block v6 network). Scale-aware gate features match
-the training reference within 1.6e-4 across scales 2/3/4. Revision timings on
-the local 40-frame GravityMark validation sequences (balanced preset, RX 7900
-XT, 0000:07:00.0) are x2 GPU p50 **2.74 ms** / prepare 0.51 ms; x3 **1.23** /
-0.26 ms; x4 **1.29** / 0.39 ms (EASU baseline 0.20 / 0.09 / 0.26 ms;
-same-session pre-change baseline 6.50 / 2.89 / 2.91 ms). The tiled convolution
+the training reference within 1.6e-4 across scales 2/3/4. With the fine-motion
+attention and async pipeline work, local 40-frame GravityMark validation
+(balanced preset, RX 7900 XT, 0000:07:00.0) measures x2 GPU p50 **2.87 ms** /
+prepare 0.44 ms / 245 fps; x3 **1.21 ms** / 0.19 ms / 606 fps; x4 **1.30 ms**
+/ 0.18 ms / 550 fps (earlier FP16-only build 2.74 / 1.23 / 1.29 ms; EASU
+baseline 0.20 / 0.09 / 0.26 ms; pre-optimization baseline 6.50 / 2.89 /
+2.91 ms). The tiled convolution
 kernel packs weights for vec4 loads, computes 2x1 pixel pairs over six z
 slices, and uses FP16 weight storage/packed FP16 accumulation when
 `shaderFloat16` and `storageBuffer16BitAccess` are available; otherwise it
@@ -352,24 +364,38 @@ full-model metrics.
 
 ### Fine-grid hybrid attention
 
-EASU/RCAS remains the full-screen baseline. The hybrid records EASU+RCAS and a
-single stage-1 attention submission, then reads per-tile data for causal host
+EASU/RCAS remains the full-screen baseline. On the active motion path
+(`--motion-threshold > 0`) gate preparation runs on a dedicated compute queue
+with a timeline semaphore when available, overlapping the next capture wait;
+EASU is recorded in the main present submission, while the gate stage samples
+only the low-resolution frame. The host reads per-tile data for causal
 selection (see [GATE.md](GATE.md) for pass details):
 
 - fine grid: 16x16 low-resolution tiles (3,600 at 720p, 8,160 at 4K);
-- motion grid: 64x64 low-resolution tiles with full +/-8 px integer block
-  search, changed-fraction activity, 120 ms hold, 3-frame settle and
-  direction-coherent heavy-pan fallback at 4.5 px/frame;
+- coarse motion grid: 64x64 low-resolution tiles with full +/-8 px integer
+  block search, changed-fraction/residual telemetry and direction-coherent
+  heavy-pan fallback at 4.5 px/frame;
+- fine motion detector (`gate_fine_motion`): per-16px-tile raw and 3x3-smoothed
+  luma differences (`gate_luma` fast path or `gate_fuse_low` when flicker or
+  debug is requested), changed fractions (>2/255, >4/255) and peak changes.
+  The 3x3 smoothed field is shared-memory staged on the common 16px path; a
+  frame-median-relative threshold (clamped to 0.4-2.0 luma/255) arms each fine
+  tile for `--activity-ms` (120 ms) and requires `--settle-frames` before it
+  becomes eligible, so subtle coherent motion is detected despite TAA/dither
+  noise;
 - detail salience: separable 16x16 DCT outer radial band (`u^2+v^2 >= 13^2`)
-  scored as `rms_hf * sqrt(hf_fraction)`, chosen from a classical CV/oracle
-  feature study; it outperformed max high-pass energy on both the game board
-  and GravityMark paired-reference oracles;
-- optional flicker cue: motion-compensated relative signed-HF temporal change
-  with a 0.96 deadzone (`--flicker-weight`, default 0/off; 8 tested on
-  GravityMark);
-- selection: salience x optional flicker penalty x previous-selection
-  hysteresis x bounded motion-residual boost, restricted to active/settled
-  motion cells, under the tile budget and hard area cap.
+  scored as `rms_hf * sqrt(hf_fraction)`;
+- candidate score: `max(0, salience)` times optional flicker deadzone penalty
+  times a relative-motion boost `1 + 0.30 * (rel_motion - 1)` (rel_motion is
+  motion strength over the frame median, clamped 0..8) times `6x`
+  previous-selection hysteresis;
+- selection: eligible fine seeds plus previously selected tiles are grown
+  greedily with a `2.0` adjacency bonus into neighbouring tiles (including
+  non-seed neighbours with valid salience), keeping blobs coherent and
+  expanded halo blocks bounded; budget is `--preset`/`--tile-budget` of
+  eligible seeds capped by `--max-neural-area` (6%). Previous-selected tiles
+  stay eligible candidates, which removes static-item flicker on repeated
+  near-static frames.
 
 `record()` executes the residual model only on selected tiles using sparse
 8x8-block active lists and composites active blocks into a pre-filled EASU
@@ -378,7 +404,8 @@ image; pixels outside selected fine tiles remain bit-exact EASU. The legacy
 through `--motion-threshold 0 --tile-size 128`, fixed-vector tests and optional
 `--frame-gate`/OOD abstention. `--debug-tiles` visualizes selected tiles
 (green), active/moving tiles (yellow) and inactive areas; `--debug-csv`,
-`--debug-motion-csv` and `--debug-fine-csv` provide diagnostics.
+`--debug-motion-csv`, `--debug-fine-csv` (including fine-motion metrics) and
+`--record-input`/`--source-timestamps` provide diagnostics/replay.
 
 ### Tuning options
 
@@ -454,11 +481,11 @@ area cap; full model metrics are in the package model cards):
 | Scale / output | Method | PSNR | SSIM | LPIPS | DISTS |
 |---|---|---:|---:|---:|---:|
 | 2x 720p -> 1440p | EASU | 27.893 | 0.95679 | 0.09909 | 0.03021 |
-| 2x 720p -> 1440p | sparse v7 | **28.142** | **0.95965** | **0.09430** | **0.02757** |
+| 2x 720p -> 1440p | sparse v7 (fine motion) | **28.161** | **0.95930** | **0.09474** | 0.0276 (pre-change) |
 | 3x 360p -> 1080p | EASU | 22.975 | 0.87261 | 0.22219 | 0.10417 |
-| 3x 360p -> 1080p | sparse v7 | **23.024** | **0.87652** | **0.21594** | **0.10097** |
+| 3x 360p -> 1080p | sparse v7 (fine motion) | **23.045** | **0.87630** | **0.21595** | 0.10097 (pre-change) |
 | 4x 360p -> 1440p | EASU | 22.586 | 0.85085 | 0.27990 | 0.11820 |
-| 4x 360p -> 1440p | sparse v7 | **22.666** | **0.85455** | **0.27449** | **0.11510** |
+| 4x 360p -> 1440p | sparse v7 (fine motion) | **22.682** | **0.85428** | **0.27399** | 0.11510 (pre-change) |
 
 ### Validation and measured results
 
@@ -481,11 +508,15 @@ area cap; full model metrics are in the package model cards):
   real 1440p-reference frames; calibrated flicker weight 8 preserved 99.8% of
   stationary and 99.7% of moving-camera selections while suppressing 99.9% of
   synthetic flicker-patch tiles.
-- Live Spyro 1280x720 -> 2560x1440 clean pass (46,976 frames, 310 s): 151.5 fps
-  (EASU baseline ~143.8 fps), prepare p50 1.95 ms, GPU upscale p50 0.84 ms,
-  84.3% neural frames, 129.9/3,600 selected tiles avg, heavy-pan fallback 5.7%.
-  A 98 s debug pass confirmed attention placement; the user reported no seams,
-  ghosting, shimmer or HUD issues on the clean pass.
+- Live Spyro validation: x2 1280x720 -> 2560x1440 earlier matched the 165 Hz
+  source at 164.9 fps; the post-fine-motion pass on the 144 Hz monitor hit its
+  143.9 fps cap (prepare p50 0.44 ms, GPU p50 3.13 ms). x3 (640x350 ->
+  1920x1050) and x4 (640x350 -> 2560x1400) were user-validated artifact- and
+  flicker-free after the selection persistence fix; x4 ran at 165 fps when
+  game and scaler were both on DP-1. A 144 Hz x3/x4 menu diagnostic showed
+  selection churn collapsing after persistent previous-selection candidates.
+  The apparent bobbing-gem "jump" was confirmed as source-pixel quantization
+  at 640x350 amplified by 3x/4x spatial scaling, not a selection artifact.
 - Residual history (motion-compensated previous residual blending) was
   prototyped and rejected: on real GravityMark reference pairs it worsened
   PSNR/SSIM/LPIPS; the code was removed to keep the active path simple.

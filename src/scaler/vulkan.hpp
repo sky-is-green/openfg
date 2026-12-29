@@ -19,11 +19,15 @@ struct Runtime {
     vk::UniqueDevice device;
     vk::Queue queue;
     uint32_t queueFamily{};
+    vk::Queue computeQueue;
+    uint32_t computeQueueFamily{};
+    bool asyncCompute{};
     vk::UniqueCommandPool commandPool;
     std::string deviceName;
     float timestampPeriod{1.0F};
     bool shaderFloat16{};
     bool storage16{};
+    bool timelineSemaphore{};
 };
 
 /// Create the instance and device. `surfaceFactory` is called after the

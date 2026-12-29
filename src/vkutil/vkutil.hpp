@@ -61,7 +61,9 @@ vk::UniqueImage createImage(
     uint32_t layers,
     vk::ImageUsageFlags usage,
     ExternalMode external = ExternalMode::None,
-    vk::ImageLayout initialLayout = vk::ImageLayout::eUndefined
+    vk::ImageLayout initialLayout = vk::ImageLayout::eUndefined,
+    vk::SharingMode sharingMode = vk::SharingMode::eExclusive,
+    std::span<const uint32_t> queueFamilies = {}
 );
 
 vk::UniqueImageView createImageView(

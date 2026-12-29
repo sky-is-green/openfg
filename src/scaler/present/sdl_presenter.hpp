@@ -30,6 +30,8 @@ public:
         vk::Extent2D sourceExtent
     ) override;
     bool submit(vk::CommandBuffer command, std::string& error) override;
+    bool supportsDeferredWait() const override { return true; }
+    bool waitSubmitted(std::string& error) override;
     void pollEvents() override;
     void show() override;
     bool shouldClose() const override { return close_; }

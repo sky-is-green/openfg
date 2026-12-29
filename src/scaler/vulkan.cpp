@@ -69,6 +69,17 @@ std::unique_ptr<Runtime> createRuntime(
         throw std::runtime_error(
             "no graphics/compute queue family on this GPU");
     }
+    uint32_t computeFamily = VK_QUEUE_FAMILY_IGNORED;
+    for (uint32_t index = 0; index < families.size(); index++) {
+        const auto flags = families[index].queueFlags;
+        if (index == runtime->queueFamily || families[index].queueCount == 0)
+            continue;
+        if ((flags & vk::QueueFlagBits::eCompute) &&
+            !(flags & vk::QueueFlagBits::eGraphics)) {
+            computeFamily = index;
+            break;
+        }
+    }
 
     std::vector<const char*> enabledDeviceExtensions;
     for (const char* name : deviceExtensions) {
@@ -100,16 +111,25 @@ std::unique_ptr<Runtime> createRuntime(
     const bool core12 = properties.apiVersion >= vk::ApiVersion12;
     vk::PhysicalDeviceShaderFloat16Int8Features queriedFloat16{};
     vk::PhysicalDevice16BitStorageFeatures queriedStorage16{};
+    vk::PhysicalDeviceTimelineSemaphoreFeatures queriedTimeline{};
     if (core12) {
         vk::PhysicalDeviceFeatures2 queriedFeatures{
             .pNext = &queriedFloat16
         };
         queriedFloat16.pNext = &queriedStorage16;
+        queriedStorage16.pNext = &queriedTimeline;
         runtime->physical.getFeatures2(&queriedFeatures, runtime->dld);
     }
     vk::PhysicalDeviceShaderFloat16Int8Features float16Feature{};
     vk::PhysicalDevice16BitStorageFeatures storage16Feature{};
+    vk::PhysicalDeviceTimelineSemaphoreFeatures timelineFeature{};
     void* featureChain = presentTiming ? &presentIdFeature : nullptr;
+    if (core12 && queriedTimeline.timelineSemaphore) {
+        runtime->timelineSemaphore = true;
+        timelineFeature.timelineSemaphore = true;
+        timelineFeature.pNext = featureChain;
+        featureChain = &timelineFeature;
+    }
     if (core12 && queriedFloat16.shaderFloat16 &&
         queriedStorage16.storageBuffer16BitAccess) {
         runtime->shaderFloat16 = true;
@@ -127,10 +147,21 @@ std::unique_ptr<Runtime> createRuntime(
         .queueCount = 1,
         .pQueuePriorities = &priority
     };
+    const vk::DeviceQueueCreateInfo computeQueueInfo{
+        .queueFamilyIndex = computeFamily == VK_QUEUE_FAMILY_IGNORED
+            ? runtime->queueFamily : computeFamily,
+        .queueCount = 1,
+        .pQueuePriorities = &priority
+    };
+    const std::array<vk::DeviceQueueCreateInfo, 2> queueInfos{{
+        queueInfo, computeQueueInfo
+    }};
+    const bool hasComputeQueue =
+        computeFamily != VK_QUEUE_FAMILY_IGNORED;
     const vk::DeviceCreateInfo deviceInfo{
         .pNext = featureChain,
-        .queueCreateInfoCount = 1,
-        .pQueueCreateInfos = &queueInfo,
+        .queueCreateInfoCount = hasComputeQueue ? 2U : 1U,
+        .pQueueCreateInfos = queueInfos.data(),
         .enabledExtensionCount =
             static_cast<uint32_t>(enabledDeviceExtensions.size()),
         .ppEnabledExtensionNames = enabledDeviceExtensions.data()
@@ -140,6 +171,12 @@ std::unique_ptr<Runtime> createRuntime(
     runtime->dld.init(*runtime->device);
     runtime->queue = runtime->device->getQueue(
         runtime->queueFamily, 0, runtime->dld);
+    if (hasComputeQueue) {
+        runtime->computeQueueFamily = computeFamily;
+        runtime->computeQueue = runtime->device->getQueue(
+            computeFamily, 0, runtime->dld);
+        runtime->asyncCompute = runtime->timelineSemaphore;
+    }
     runtime->commandPool = vkutil::createCommandPool(
         runtime->dld, *runtime->device, runtime->queueFamily);
 

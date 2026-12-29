@@ -30,6 +30,7 @@ struct HybridOptions {
     float flickerWeight{0.0F};
     float detailGain{1.0F};
     float neuralSharpen{0.0F};
+    bool asyncPrepare{false};
     bool debugTiles{false};
     std::string debugCsvPath;
     std::string debugMotionCsvPath;
@@ -68,6 +69,7 @@ public:
     bool hybridActive() const;
     uint32_t selectedTiles() const;
     uint32_t movingTiles() const;
+    bool asyncPrepare() const;
     bool lastSceneCut() const;
     uint32_t tileCount() const;
     const char* fallbackReason() const;

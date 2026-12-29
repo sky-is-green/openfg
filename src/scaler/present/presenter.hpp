@@ -45,6 +45,13 @@ public:
         vk::Extent2D sourceExtent
     ) = 0;
     virtual bool submit(vk::CommandBuffer command, std::string& error) = 0;
+    /// True when submit() queues work without waiting for the GPU fence and
+    /// waitSubmitted() must be called before reusing command/presenter state.
+    virtual bool supportsDeferredWait() const { return false; }
+    virtual bool waitSubmitted(std::string& error) {
+        (void)error;
+        return true;
+    }
 
     virtual void pollEvents() = 0;
     virtual void show() {}

@@ -69,6 +69,13 @@ struct FinePush {
     uint32_t pad;
 };
 
+struct FineMotionPush {
+    uint32_t width;
+    uint32_t height;
+    uint32_t tile;
+    uint32_t prime;
+};
+
 struct FlickerPush {
     uint32_t width;
     uint32_t height;
@@ -406,12 +413,14 @@ struct GateFeaturePass::Impl {
     vk::UniqueDescriptorPool pool;
 
     Pass fuseLow;
+    Pass lumaFast;
     Pass fuseHigh;
     Pass bicubic;
     Pass diffGrad;
     Pass reduceStats;
     Pass reducePct;
     Pass motion;
+    Pass fineMotion;
     Pass fine;
     Pass dct;
     Pass flicker;
@@ -421,6 +430,7 @@ struct GateFeaturePass::Impl {
     uint32_t lumaReadIndex{0};
     uint32_t lumaWriteIndex{1};
     Buffer motionBuffer;
+    Buffer fineMotionBuffer;
     Buffer fineBuffer;
     Buffer flickerBuffer;
     Buffer prevHf[2];
@@ -529,6 +539,8 @@ struct GateFeaturePass::Impl {
                 storageBinding(6), storageBinding(7), storageBinding(8),
                 storageBinding(9), storageBinding(10) },
             sizeof(BlurPush));
+        lumaFast = makePass(runtime, *pool, "gate_luma",
+            { sampledBinding(0), storageBinding(1) }, sizeof(DimsPush));
         fuseHigh = makePass(runtime, *pool, "gate_fuse_high",
             { sampledBinding(0), storageBinding(1), storageBinding(2),
                 storageBinding(3), storageBinding(4) },
@@ -555,6 +567,9 @@ struct GateFeaturePass::Impl {
             { storageBinding(0), storageBinding(1), storageBinding(2),
                 storageBinding(3) },
             sizeof(MotionPush));
+        fineMotion = makePass(runtime, *pool, "gate_fine_motion",
+            { storageBinding(0), storageBinding(1), storageBinding(2) },
+            sizeof(FineMotionPush));
         fine = makePass(runtime, *pool, "gate_fine",
             { storageBinding(0), storageBinding(1), storageBinding(2),
                 storageBinding(3), storageBinding(4) },
@@ -577,6 +592,7 @@ struct GateFeaturePass::Impl {
         lumaReadIndex = 0;
         lumaWriteIndex = 1;
         motionBuffer = {};
+        fineMotionBuffer = {};
         fineBuffer = {};
         flickerBuffer = {};
         prevHf[0] = {};
@@ -633,6 +649,11 @@ struct GateFeaturePass::Impl {
             static_cast<vk::DeviceSize>(
                 static_cast<size_t>(motionTileCountValue) * 6 * sizeof(float)),
             vk::BufferUsageFlagBits::eStorageBuffer, true);
+        fineMotionBuffer = createBuffer(
+            runtime,
+            static_cast<vk::DeviceSize>(
+                static_cast<size_t>(fineTileCountValue) * 6 * sizeof(float)),
+            vk::BufferUsageFlagBits::eStorageBuffer, true);
         fineBuffer = createBuffer(
             runtime,
             static_cast<vk::DeviceSize>(
@@ -673,6 +694,8 @@ struct GateFeaturePass::Impl {
               { 5, h(lowGy) }, { 6, h(lowGrad) }, { 7, h(lowLap) },
               { 8, h(lowColor) }, { 9, h(lowSat) },
               { 10, h(lowSignedHf) } });
+        writeBuffers(runtime, lumaFast.set,
+            { { 1, h(lowLuma) } });
         writeBuffers(runtime, fuseHigh.set,
             { { 1, h(easuLuma) }, { 2, h(easuHf) }, { 3, h(easuGrad) },
               { 4, h(easuLap) } });
@@ -694,6 +717,9 @@ struct GateFeaturePass::Impl {
         writeBuffers(runtime, motion.set,
             { { 0, h(lowLuma) }, { 1, h(prevLuma[0]) },
               { 2, h(motionBuffer) }, { 3, h(prevLuma[1]) } });
+        writeBuffers(runtime, fineMotion.set,
+            { { 0, h(lowLuma) }, { 1, h(prevLuma[0]) },
+              { 2, h(fineMotionBuffer) } });
         writeBuffers(runtime, fine.set,
             { { 0, h(lowGrad) }, { 1, h(lowHf) },
               { 2, h(lowLocalVariance) }, { 3, h(lowSat) },
@@ -710,6 +736,7 @@ struct GateFeaturePass::Impl {
     void updateInputs(vk::ImageView low, vk::ImageView easu)
     {
         writeImage(runtime, fuseLow.set, 0, *sampler, low);
+        writeImage(runtime, lumaFast.set, 0, *sampler, low);
         writeImage(runtime, fuseHigh.set, 0, *sampler, easu);
     }
 
@@ -763,12 +790,17 @@ struct GateFeaturePass::Impl {
         }
         const uint32_t lowX = (lowWidth + 7) / 8;
         const uint32_t lowY = (lowHeight + 7) / 8;
+        const uint32_t lowLumaX = (lowWidth + 15) / 16;
+        const uint32_t lowLumaY = (lowHeight + 15) / 16;
         const uint32_t highWidth = lowWidth * scale;
         const uint32_t highHeight = lowHeight * scale;
         const uint32_t highX = (highWidth + 7) / 8;
         const uint32_t highY = (highHeight + 7) / 8;
 
         const DimsPush highZeroDims{highWidth, highHeight, 0, 0};
+        const DimsPush lumaPush{
+            lowWidth, lowHeight, inputSwap ? 1U : 0U, 0U
+        };
         const Gaussian lowGaussian = gaussianWeights(1.0F);
         const Gaussian highGaussian = gaussianWeights(1.5F);
         BlurPush lowBlur{
@@ -791,6 +823,9 @@ struct GateFeaturePass::Impl {
             lowWidth, lowHeight, kMotionTile, motionTilesX,
             motionPrimed ? 0U : 1U, 0U, 0U, 0U
         };
+        const FineMotionPush fineMotionPush{
+            lowWidth, lowHeight, fineTileSize, motionPrimed ? 0U : 1U
+        };
         const FinePush finePush{lowWidth, lowHeight, fineTileSize, 0U};
         const FlickerPush flickerPush{
             lowWidth, lowHeight, fineTileSize, motionTilesX,
@@ -798,14 +833,23 @@ struct GateFeaturePass::Impl {
         };
 
         if (runMotion) {
-            dispatch(command, fuseLow, lowX, lowY, &lowBlur,
-                sizeof(lowBlur));
+            if (!runFlicker && !runFeatures) {
+                dispatch(command, lumaFast, lowLumaX, lowLumaY, &lumaPush,
+                    sizeof(lumaPush));
+            } else {
+                dispatch(command, fuseLow, lowX, lowY, &lowBlur,
+                    sizeof(lowBlur));
+            }
             const auto h = [](const Buffer& buffer) { return *buffer.buffer; };
             writeBuffers(runtime, motion.set,
                 { { 1, h(prevLuma[lumaReadIndex]) },
                   { 3, h(prevLuma[lumaWriteIndex]) } });
+            writeBuffers(runtime, fineMotion.set,
+                { { 1, h(prevLuma[lumaReadIndex]) } });
             dispatch(command, motion, motionTileCountValue,
                 1, &motionPush, sizeof(motionPush));
+            dispatch(command, fineMotion, fineTileCountValue,
+                1, &fineMotionPush, sizeof(fineMotionPush));
             lumaReadIndex = lumaWriteIndex;
             lumaWriteIndex ^= 1U;
             if (runFlicker) {
@@ -1004,6 +1048,22 @@ struct GateFeaturePass::Impl {
         return true;
     }
 
+    bool readFineMotion(std::vector<float>& motion, std::string& error)
+    {
+        if (!resourcesReady) {
+            error = "gate feature pass is not ready";
+            return false;
+        }
+        motion.resize(static_cast<size_t>(fineTileCountValue) * 6);
+        if (!fineMotionBuffer.mapped) {
+            error = "gate fine motion buffer is not mapped";
+            return false;
+        }
+        std::memcpy(motion.data(), fineMotionBuffer.mapped,
+            motion.size() * sizeof(float));
+        return true;
+    }
+
     bool readFlicker(std::vector<float>& flicker, std::string& error)
     {
         if (!resourcesReady) {
@@ -1164,6 +1224,14 @@ bool GateFeaturePass::readFine(
 )
 {
     return impl_->readFine(salience, error);
+}
+
+bool GateFeaturePass::readFineMotion(
+    std::vector<float>& motion,
+    std::string& error
+)
+{
+    return impl_->readFineMotion(motion, error);
 }
 
 bool GateFeaturePass::readFlicker(

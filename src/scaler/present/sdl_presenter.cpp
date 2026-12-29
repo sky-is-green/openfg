@@ -396,7 +396,13 @@ bool SdlPresenter::submit(vk::CommandBuffer command, std::string& error)
             return false;
         }
     }
+    return true;
+}
 
+bool SdlPresenter::waitSubmitted(std::string& error)
+{
+    if (!runtime_ || !fence_)
+        return true;
     const auto fenceResult = runtime_->device->waitForFences(
         *fence_, true, UINT64_MAX, runtime_->dld);
     if (fenceResult != vk::Result::eSuccess) {

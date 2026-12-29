@@ -17,7 +17,8 @@ public:
     RawFrameSource(
         Runtime& runtime,
         vk::Extent2D extent,
-        std::string path
+        std::string path,
+        std::string timestampsPath = {}
     );
     ~RawFrameSource() override;
 
@@ -33,7 +34,9 @@ private:
     Runtime& runtime_;
     vk::Extent2D extent_;
     std::string path_;
+    std::string timestampsPath_;
     std::ifstream input_;
+    std::ifstream timestamps_;
     bool started_{};
     bool initialized_{};
     uint64_t sequence_{};

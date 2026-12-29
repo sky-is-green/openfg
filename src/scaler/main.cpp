@@ -86,6 +86,8 @@ struct Options {
     std::string gpu{"auto"};
     std::string dump;
     std::string dumpInput;
+    std::string recordInput;
+    std::string sourceTimestamps;
     uint32_t stats{0};
     bool help{false};
     bool version{false};
@@ -98,6 +100,7 @@ void usage(const char* argv0)
         << "Sources:\n"
         << "  --source test|pipewire|file  capture backend (default: test)\n"
         << "  --source-file PATH       raw RGBA8 sequence file/FIFO for --source file\n"
+        << "  --source-timestamps PATH timestamp sidecar for --source file replay\n"
         << "  --capture monitor|window  PipeWire source type (default: monitor)\n"
         << "  --input WxH              source resolution (default: 1280x720)\n"
         << "  --crop WxH+X+Y           crop the PipeWire capture\n"
@@ -146,6 +149,7 @@ void usage(const char* argv0)
         << "  --headless               render offscreen, no window\n"
         << "  --dump PATH              write the last headless frame as RGBA8\n"
         << "  --dump-input PATH        write the first source frame as RGBA8\n"
+        << "  --record-input PATH      PipeWire --no-dmabuf diagnostic raw frame stream\n"
         << "  --stats N                print progress every N frames (0 = off)\n"
         << "  --gpu auto|PCI|name      Vulkan device selection\n"
         << "  --help                   show this text\n"
@@ -209,6 +213,9 @@ Options parseOptions(int argc, char** argv, Options options)
         } else if (argument == "--source-file") {
             options.sourceFile = std::string(nextArg(argc, argv, index,
                 "--source-file"));
+        } else if (argument == "--source-timestamps") {
+            options.sourceTimestamps = std::string(nextArg(argc, argv, index,
+                "--source-timestamps"));
         } else if (argument == "--capture") {
             options.capture = std::string(nextArg(argc, argv, index, "--capture"));
         } else if (argument == "--input") {
@@ -356,6 +363,9 @@ Options parseOptions(int argc, char** argv, Options options)
         } else if (argument == "--dump-input") {
             options.dumpInput =
                 std::string(nextArg(argc, argv, index, "--dump-input"));
+        } else if (argument == "--record-input") {
+            options.recordInput =
+                std::string(nextArg(argc, argv, index, "--record-input"));
         } else if (argument == "--stats") {
             options.stats = static_cast<uint32_t>(
                 std::stoul(std::string(nextArg(argc, argv, index, "--stats"))));
@@ -616,18 +626,22 @@ int main(int argc, char** argv)
             throw std::runtime_error(error);
 
         std::unique_ptr<CaptureSource> source;
+        bool asyncGateCapture = false;
         if (options.source == "test") {
             source = std::make_unique<TestPatternSource>(
                 *runtime, options.input, options.animate);
         } else if (options.source == "file") {
             source = std::make_unique<RawFrameSource>(
-                *runtime, options.input, options.sourceFile);
+                *runtime, options.input, options.sourceFile,
+                options.sourceTimestamps);
         } else {
 #ifdef OPENFG_SCALER_HAVE_PIPEWIRE
+            asyncGateCapture = options.filter == "hybrid" &&
+                options.motionThreshold > 0.0F && runtime->asyncCompute;
             source = std::make_unique<PipeWireSource>(
                 *runtime, options.input, options.capture,
                 options.crop, options.cropSet, options.useDmaBuf,
-                options.forgetToken);
+                options.forgetToken, asyncGateCapture, options.recordInput);
 #else
             throw std::runtime_error("PipeWire support is not built");
 #endif
@@ -665,6 +679,7 @@ int main(int argc, char** argv)
             hybridOptions.flickerWeight = options.flickerWeight;
             hybridOptions.detailGain = options.detailGain;
             hybridOptions.neuralSharpen = options.neuralSharpen;
+            hybridOptions.asyncPrepare = runtime->asyncCompute && asyncGateCapture;
             hybridOptions.debugTiles = options.debugTiles;
             hybridOptions.debugCsvPath = options.debugCsv;
             hybridOptions.debugMotionCsvPath = options.debugMotionCsv;
@@ -727,6 +742,53 @@ int main(int argc, char** argv)
         std::vector<double> presentGpuTimes;
         uint64_t frameCount = 0;
         bool dumpedInput = false;
+        const bool pipelined = source->supportsAsyncCapture() &&
+            presenter->supportsDeferredWait() && !options.presentTiming;
+        bool pendingGpu = false;
+        uint64_t pendingTimestampNs = 0;
+
+        const auto readGpuTimestamps = [&]() {
+            if (!gpuTiming)
+                return;
+            std::array<uint64_t, 4> timestamps{};
+            if (runtime->device->getQueryPoolResults(*queryPool, 0, 4,
+                    sizeof(timestamps), timestamps.data(),
+                    sizeof(uint64_t),
+                    vk::QueryResultFlagBits::e64, runtime->dld) !=
+                vk::Result::eSuccess)
+                return;
+            const double period =
+                static_cast<double>(runtime->timestampPeriod);
+            const double upscaleMs =
+                static_cast<double>(timestamps[1] - timestamps[0]) *
+                period / 1.0e6;
+            upscaleGpuTimes.push_back(upscaleMs);
+            if (neuralGpuTimed)
+                neuralTimes.push_back(upscaleMs);
+            presentGpuTimes.push_back(
+                static_cast<double>(timestamps[3] - timestamps[2]) *
+                period / 1.0e6);
+        };
+        const auto finishPendingGpu = [&]() {
+            if (!pendingGpu)
+                return;
+            std::string waitError;
+            if (!presenter->waitSubmitted(waitError))
+                throw std::runtime_error(waitError);
+            readGpuTimestamps();
+            if (pendingTimestampNs != 0) {
+                const uint64_t nowNs = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+                if (nowNs > pendingTimestampNs)
+                    captureLatencies.push_back(
+                        static_cast<double>(nowNs - pendingTimestampNs) /
+                        1.0e6);
+            }
+            pendingTimestampNs = 0;
+            pendingGpu = false;
+        };
 
         while (!presenter->shouldClose() &&
                (options.frames == 0 || frameCount < options.frames)) {
@@ -746,6 +808,14 @@ int main(int argc, char** argv)
                     static_cast<double>(
                         frame.timestampNs - lastSourceTimestamp) / 1.0e6);
             lastSourceTimestamp = frame.timestampNs;
+            // The previous frame's GPU work overlaps the wait/copy for this
+            // capture. For a compute-queue gate pass, prepare can also overlap
+            // it because the gate owns its buffers; otherwise complete the
+            // pending frame before reusing shared upscaler resources.
+            const bool overlapPrepare = hybrid &&
+                hybrid->asyncPrepare();
+            if (!overlapPrepare)
+                finishPendingGpu();
 
             if (!options.dumpInput.empty() && !dumpedInput) {
                 std::string data;
@@ -774,6 +844,9 @@ int main(int argc, char** argv)
                 else
                     hybridFallbacks++;
             }
+
+            if (overlapPrepare)
+                finishPendingGpu();
 
             PresentTarget target;
             if (!presenter->acquire(target, error))
@@ -814,37 +887,15 @@ int main(int argc, char** argv)
             submitTimes.push_back(
                 std::chrono::duration<double, std::milli>(
                     afterSubmit - afterAcquire).count());
-            if (gpuTiming) {
-                std::array<uint64_t, 4> timestamps{};
-                if (runtime->device->getQueryPoolResults(*queryPool, 0, 4,
-                        sizeof(timestamps), timestamps.data(),
-                        sizeof(uint64_t),
-                        vk::QueryResultFlagBits::e64, runtime->dld) ==
-                    vk::Result::eSuccess) {
-                    const double period =
-                        static_cast<double>(runtime->timestampPeriod);
-                    const double upscaleMs =
-                        static_cast<double>(timestamps[1] - timestamps[0]) *
-                        period / 1.0e6;
-                    upscaleGpuTimes.push_back(upscaleMs);
-                    if (neuralGpuTimed)
-                        neuralTimes.push_back(upscaleMs);
-                    presentGpuTimes.push_back(
-                        static_cast<double>(timestamps[3] - timestamps[2]) *
-                        period / 1.0e6);
-                }
-            }
+            pendingGpu = true;
+            pendingTimestampNs = frame.timestampNs;
+            if (!pipelined)
+                finishPendingGpu();
 
             const auto end = std::chrono::steady_clock::now();
             frameTimes.push_back(
                 std::chrono::duration<double, std::milli>(end - frameStart)
                     .count());
-            const uint64_t endNs = static_cast<uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    end.time_since_epoch()).count());
-            if (frame.timestampNs != 0 && endNs > frame.timestampNs)
-                captureLatencies.push_back(
-                    static_cast<double>(endNs - frame.timestampNs) / 1.0e6);
             frameCount++;
 
             if (options.stats != 0 && frameCount % options.stats == 0) {
@@ -857,6 +908,7 @@ int main(int argc, char** argv)
             }
         }
 
+        finishPendingGpu();
         source->stop();
         const auto ended = std::chrono::steady_clock::now();
         const double elapsed =
