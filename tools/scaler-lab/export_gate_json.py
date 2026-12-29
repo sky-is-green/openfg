@@ -34,7 +34,7 @@ def gate_score_json(gate, values):
                                           + gate["intercept"]))))
 
 
-def export(checkpoint, name=None, min_score=None):
+def export(checkpoint, name=None, min_score=None, scale=None):
     payload = joblib.load(checkpoint)
     if "logistic" not in payload:
         raise SystemExit(f"{checkpoint}: no logistic model")
@@ -54,6 +54,8 @@ def export(checkpoint, name=None, min_score=None):
     }
     if min_score is not None:
         data["min_score"] = float(min_score)
+    if scale is not None:
+        data["scale"] = int(scale)
     return data
 
 
@@ -64,8 +66,10 @@ def main():
     parser.add_argument("--name", help="Override the JSON name field")
     parser.add_argument("--min-score", type=float,
                         help="Optional default tile score floor for the runtime")
+    parser.add_argument("--scale", type=int, choices=(2, 3, 4),
+                        help="Optional model scale recorded in the JSON")
     args = parser.parse_args()
-    data = export(args.checkpoint, args.name, args.min_score)
+    data = export(args.checkpoint, args.name, args.min_score, args.scale)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {args.out} ({len(data['feature_names'])} features)")

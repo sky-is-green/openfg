@@ -61,6 +61,70 @@ python3 tools/scaler-lab/scaler_lab.py \
 
 This is a synthetic quality floor, not a real-game verdict.
 
+### Expanded v5 corpus and x2/x3/x4 pipeline
+
+`gen_synthetic.py --suite v5` selects 56 procedural scene families in
+`tools/scaler-lab/synthetic_v5.py` (41 train / 7 val / 8 held-out test
+families, split by family) covering landscapes, architecture, foliage,
+particles/water, patterns, UI/HUD/text and compression/aliasing cases. The
+generator supports `--scale 2|3|4`; the manifest records `scale`, family,
+`low_method` and per-frame degradation tags (Lanczos/box/bilinear/bicubic/
+nearest, blur, noise, compression/ringing, TAA-like ghost blend). Low inputs
+are deterministic observations of the same high frame. Example commands used
+for the x2/x3/x4 v7 family:
+
+```sh
+# Shard full v5 generation over scene indices, then merge manifests.
+python3 tools/scaler-lab/gen_synthetic.py --out ../openfg-datasets/synthetic-v5-2x-720p \
+  --suite v5 --frames 128 --high 1280x720 --scale 2 --seed 20261228 \
+  --shard-index 0 --shard-count 12
+python3 tools/scaler-lab/gen_synthetic.py --out ../openfg-datasets/synthetic-v5-2x-720p \
+  --merge-manifests ../openfg-datasets/synthetic-v5-2x-720p/dataset.shard-*.json
+
+# Precompute EASU+RCAS4 references at the manifest scale (batched GPU harness).
+python3 tools/scaler-lab/build_easu_refs.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --out ../openfg-datasets/synthetic-v5-2x-720p/easu \
+  --scaler-gpu build/scaler-gpu --parallel 4 --chunk-size 128
+
+# Optional local memmap cache for fast random-crop training. Repack the flat
+# cache into contiguous 128px-low tiles when the dataset exceeds page cache
+# (train_residual.py detects layout=tiled automatically).
+python3 tools/scaler-lab/build_raw_cache.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
+  --out ../openfg-datasets/synthetic-v5-2x-720p/raw-cache --splits train,val
+python3 tools/scaler-lab/tile_raw_cache.py \
+  --flat ../openfg-datasets/synthetic-v5-2x-720p/raw-cache \
+  --out ../openfg-datasets/synthetic-v5-2x-720p/raw-tiles --workers 6
+
+# Scale-aware EASU-anchored residual training (matched 48ch/5-block family).
+python3 tools/scaler-lab/train_residual.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
+  --raw-cache ../openfg-datasets/synthetic-v5-2x-720p/raw-tiles \
+  --out ../openfg-runs/spatial-2x-v7-residual-synthetic \
+  --arch easu_residual --scale 2 --channels 48 --blocks 5 --patch 128 \
+  --batch-size 8 --epochs 60 --lr 2e-4 --samples-per-image 1 \
+  --hud-weight 16 --lpips-weight 0.1 --grad-weight 0.5 --ema-decay 0.999
+
+# Full-image deployed-composite evaluation (PSNR/SSIM/LPIPS/DISTS per scene).
+python3 tools/scaler-lab/eval_synthetic.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --checkpoint ../openfg-runs/spatial-2x-v7-residual-synthetic/best.pt \
+  --split test --scaler-gpu build/scaler-gpu \
+  --out ../openfg-runs/spatial-2x-v7-residual-synthetic/synthetic-test.json
+```
+
+`package_model.py` accepts scale 2/3/4 residual checkpoints (6-channel
+`easu_residual` with `scale x scale` box-downsampled EASU input) and optional
+`--gate-json` / `--gate-metrics` / `--gate-config` files. `tools/model-ofg.py`
+accepts scale 2/3/4 and channels up to 64; the `.ofg` header already carries
+the scale field. The app-lane Vulkan loaders/shaders must be generalized to
+accept scales 3/4, output channels `3 * scale^2`, and channel counts up to 48;
+the training lane does not modify `src/scaler/`.
+
+
 ## Neural models, gates and packaging
 
 The training/packaging helpers are public-clean MIT tooling; pass synthetic or
@@ -175,6 +239,45 @@ python3 tools/scaler-lab/eval_board.py \
   --min-score 0.8 --budget 0.40 --scaler-gpu build/scaler-gpu \
   --out-prefix ../openfg-runs/validation-board/candidate
 ```
+
+### v7 matched-family recipe (2x / 3x / 4x)
+
+The v7 packages use a two-stage recipe on top of the synthetic-v5 corpus:
+60 epochs of base training on the full 5,248-pair train split, followed by a
+12-epoch regularized fine-tune (lr `5e-5`) on the 1,749 plain single-method
+items (no noise/blur/compression/TAA tags) with an L2 penalty of 20 on the
+clamped residual, then a 0.75 residual scale baked into the tail weights for
+conservative native-pair behavior. The fine-tune remains fully local/synthetic
+and is reproducible from the base checkpoint:
+
+```sh
+python3 tools/scaler-lab/train_residual.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
+  --raw-cache ../openfg-datasets/synthetic-v5-2x-720p/raw-tiles \
+  --out ../openfg-runs/spatial-2x-finetune \
+  --arch easu_residual --scale 2 --channels 48 --blocks 5 --patch 128 \
+  --batch-size 8 --epochs 12 --lr 5e-5 --samples-per-image 1 \
+  --hud-weight 16 --lpips-weight 0.1 --grad-weight 0.5 \
+  --residual-l2-weight 20 --exclude-regex '\+' --ema-decay 0.999 \
+  --init ../openfg-runs/spatial-2x-v7-residual-synthetic/best.pt
+
+python3 tools/scaler-lab/make_gate_dataset.py \
+  --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
+  --checkpoint ../openfg-runs/spatial-2x-v7-residual-synthetic/selected.pt \
+  --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
+  --scaler-gpu build/scaler-gpu --splits train,val,test \
+  --limit-per-scene 8 --out ../openfg-runs/spatial-2x-v7-residual-synthetic/gate-tiles-v7.npz
+python3 tools/scaler-lab/train_gate.py \
+  --tiles ../openfg-runs/spatial-2x-v7-residual-synthetic/gate-tiles-v7.npz \
+  --out ../openfg-runs/spatial-2x-v7-residual-synthetic/gate-synthetic-v7.joblib \
+  --target-quantile 0.5 --logistic-c 1.0 \
+  --drop-features easu_hf_ratio,easu_grad_ratio
+```
+
+The package's `provenance.json`, `metrics.json`, model card and README are
+assembled from local synthetic-only evaluation outputs; GravityMark and
+game-frame checks stay local and are never packaged.
 
 Model packages must pass `python3 tools/model-contract.py <package> \
 --require-expected`. Keep checkpoints and local game-derived artifacts out of

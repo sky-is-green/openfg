@@ -15,6 +15,8 @@
 #include <fstream>
 #include <iostream>
 #include <span>
+#include <sstream>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,6 +31,7 @@ struct Options {
     uint32_t height{};
     uint32_t outputWidth{};
     uint32_t outputHeight{};
+    std::string batchList;
     std::string filter{"easu+rcas"};
     std::string gpu{"auto"};
     float sharpness{0.0F};
@@ -58,11 +61,14 @@ struct PushConstants {
 void usage(const char* argv0) {
     std::cout
         << "usage: " << argv0 << " --input low.rgba --output high.rgba\n"
+        << "       [--batch-list jobs.txt]\n"
         << "       --width W --height H [--out-width OW --out-height OH]\n"
         << "       [--filter easu|rcas|easu+rcas] [--sharpness 0..20]\n"
         << "       [--gpu auto|PCI|name] [--iterations N]\n\n"
         << "Input and output are tightly packed RGBA8. The output is RGBA8\n"
-        << "at --out-width x --out-height (default 2x the input).\n";
+        << "at --out-width x --out-height (default 2x the input).\n"
+        << "--batch-list reads 'input output' path pairs (one per line) and\n"
+        << "reuses the Vulkan device/pipelines for all images at fixed sizes.\n";
 }
 
 std::vector<uint8_t> readFile(const std::string& path, size_t expected) {
@@ -132,6 +138,49 @@ Staging makeStaging(
     return { std::move(buffer), std::move(memory), size };
 }
 
+Staging makeHostStaging(
+    const vk::detail::DispatchLoaderDynamic& dld,
+    const vk::PhysicalDevice& physdev,
+    const vk::Device& device,
+    vk::BufferUsageFlags usage,
+    size_t size
+) {
+    auto buffer{device.createBufferUnique({
+        .size = size,
+        .usage = usage,
+        .sharingMode = vk::SharingMode::eExclusive
+    }, nullptr, dld)};
+    const auto requirements{device.getBufferMemoryRequirements(*buffer, dld)};
+    const auto memProps{physdev.getMemoryProperties(dld)};
+    std::optional<uint32_t> selected;
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
+        if ((requirements.memoryTypeBits & (1u << i)) == 0)
+            continue;
+        const auto flags{memProps.memoryTypes.at(i).propertyFlags};
+        const bool hostStaging{
+            (flags & vk::MemoryPropertyFlagBits::eHostVisible) &&
+            (flags & vk::MemoryPropertyFlagBits::eHostCoherent)
+        };
+        if (!hostStaging)
+            continue;
+        if (!(flags & vk::MemoryPropertyFlagBits::eDeviceLocal)) {
+            selected = i;
+            break;
+        }
+        if (!selected)
+            selected = i;
+    }
+    if (!selected)
+        throw std::runtime_error(
+            "no host-visible coherent staging memory type");
+    auto memory{device.allocateMemoryUnique({
+        .allocationSize = requirements.size,
+        .memoryTypeIndex = *selected
+    }, nullptr, dld)};
+    device.bindBufferMemory(*buffer, *memory, 0, dld);
+    return { std::move(buffer), std::move(memory), size };
+}
+
 void imageBarrier(
     const vk::detail::DispatchLoaderDynamic& dld,
     const vk::CommandBuffer& cmdbuf,
@@ -161,22 +210,24 @@ void imageBarrier(
     cmdbuf.pipelineBarrier(srcStage, dstStage, {}, {}, {}, { barrier }, dld);
 }
 
-Staging uploadImage(
+void recordUpload(
     const vk::detail::DispatchLoaderDynamic& dld,
-    const vk::PhysicalDevice& physdev,
-    const vk::Device& device,
     const vk::CommandBuffer& cmdbuf,
     vk::Image image,
-    const std::vector<uint8_t>& data,
+    const Staging& staging,
     uint32_t width,
-    uint32_t height
+    uint32_t height,
+    vk::ImageLayout oldLayout
 ) {
-    auto staging{makeStaging(dld, physdev, device,
-        vk::BufferUsageFlagBits::eTransferSrc, data.data(), data.size())};
     imageBarrier(dld, cmdbuf, image,
-        vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-        {}, vk::AccessFlagBits::eTransferWrite,
-        vk::PipelineStageFlagBits::eTopOfPipe,
+        oldLayout, vk::ImageLayout::eTransferDstOptimal,
+        oldLayout == vk::ImageLayout::eUndefined
+            ? vk::AccessFlags{}
+            : vk::AccessFlagBits::eShaderRead,
+        vk::AccessFlagBits::eTransferWrite,
+        oldLayout == vk::ImageLayout::eUndefined
+            ? vk::PipelineStageFlagBits::eTopOfPipe
+            : vk::PipelineStageFlagBits::eComputeShader,
         vk::PipelineStageFlagBits::eTransfer);
     const vk::BufferImageCopy region{
         .bufferOffset = 0,
@@ -199,21 +250,16 @@ Staging uploadImage(
         vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead,
         vk::PipelineStageFlagBits::eTransfer,
         vk::PipelineStageFlagBits::eComputeShader);
-    return staging;
 }
 
-Staging downloadImage(
+void recordDownload(
     const vk::detail::DispatchLoaderDynamic& dld,
-    const vk::PhysicalDevice& physdev,
-    const vk::Device& device,
     const vk::CommandBuffer& cmdbuf,
     vk::Image image,
+    const Staging& staging,
     uint32_t width,
     uint32_t height
 ) {
-    const size_t size{static_cast<size_t>(width) * height * 16};
-    auto staging{makeStaging(dld, physdev, device,
-        vk::BufferUsageFlagBits::eTransferDst, nullptr, size)};
     imageBarrier(dld, cmdbuf, image,
         vk::ImageLayout::eGeneral, vk::ImageLayout::eTransferSrcOptimal,
         vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eTransferRead,
@@ -242,7 +288,6 @@ Staging downloadImage(
         vk::PipelineStageFlagBits::eTransfer,
         vk::PipelineStageFlagBits::eHost,
         {}, { hostBarrier }, {}, {}, dld);
-    return staging;
 }
 
 std::vector<uint8_t> readStaging(
@@ -333,14 +378,14 @@ vk::UniquePipeline makePipeline(
     return std::move(result.value);
 }
 
-std::vector<uint8_t> floatsToRgba8(const std::vector<uint8_t>& raw) {
-    if (raw.size() % 16 != 0)
+std::vector<uint8_t> floatsToRgba8(const void* raw, size_t size) {
+    if (size % 16 != 0)
         throw std::runtime_error("float readback is not RGBA32F");
-    const size_t pixels{raw.size() / 16};
-    std::vector<float> values(pixels * 4);
-    std::memcpy(values.data(), raw.data(), raw.size());
-    std::vector<uint8_t> rgba(pixels * 4);
-    for (size_t i = 0; i < values.size(); i++) {
+    const size_t count{size / sizeof(float)};
+    std::vector<float> values(count);
+    std::memcpy(values.data(), raw, size);
+    std::vector<uint8_t> rgba(count);
+    for (size_t i = 0; i < count; i++) {
         const float value = std::clamp(values[i], 0.0F, 1.0F);
         rgba[i] = static_cast<uint8_t>(value * 255.0F + 0.5F);
     }
@@ -357,7 +402,8 @@ int main(int argc, char** argv) {
         OPT_FILTER,
         OPT_SHARPNESS,
         OPT_GPU,
-        OPT_ITERATIONS
+        OPT_ITERATIONS,
+        OPT_BATCH_LIST
     };
     const option longOptions[] = {
         { "input", required_argument, nullptr, 'i' },
@@ -370,6 +416,7 @@ int main(int argc, char** argv) {
         { "sharpness", required_argument, nullptr, OPT_SHARPNESS },
         { "gpu", required_argument, nullptr, OPT_GPU },
         { "iterations", required_argument, nullptr, OPT_ITERATIONS },
+        { "batch-list", required_argument, nullptr, OPT_BATCH_LIST },
         { "help", no_argument, nullptr, '?' },
         { nullptr, 0, nullptr, 0 }
     };
@@ -395,13 +442,43 @@ int main(int argc, char** argv) {
             case OPT_ITERATIONS:
                 opts.iterations = static_cast<uint32_t>(std::stoul(optarg));
                 break;
+            case OPT_BATCH_LIST: opts.batchList = optarg; break;
             default: usage(argv[0]); return EXIT_FAILURE;
         }
     }
-    if (opts.input.empty() || opts.output.empty() ||
-        opts.width == 0 || opts.height == 0) {
+    if (opts.width == 0 || opts.height == 0) {
         usage(argv[0]);
         return EXIT_FAILURE;
+    }
+    std::vector<std::pair<std::string, std::string>> jobs;
+    if (opts.batchList.empty()) {
+        if (opts.input.empty() || opts.output.empty()) {
+            usage(argv[0]);
+            return EXIT_FAILURE;
+        }
+        jobs.emplace_back(opts.input, opts.output);
+    } else {
+        std::ifstream list{opts.batchList};
+        if (!list)
+            throw std::runtime_error("cannot open batch list " +
+                opts.batchList);
+        std::string line;
+        while (std::getline(list, line)) {
+            std::istringstream fields{line};
+            std::string inputPath;
+            std::string outputPath;
+            if (!(fields >> inputPath))
+                continue;
+            if (inputPath[0] == '#')
+                continue;
+            if (!(fields >> outputPath))
+                throw std::runtime_error(
+                    "batch list line needs input and output paths: " + line);
+            jobs.emplace_back(inputPath, outputPath);
+        }
+        if (jobs.empty())
+            throw std::runtime_error("batch list is empty: " +
+                opts.batchList);
     }
     if (opts.outputWidth == 0)
         opts.outputWidth = opts.width * 2;
@@ -419,9 +496,6 @@ int main(int argc, char** argv) {
             "rcas does not scale; use easu+rcas or matching output size");
 
     try {
-        const auto input{readFile(opts.input,
-            static_cast<size_t>(opts.width) * opts.height * 4)};
-
         vk::detail::DispatchLoaderDynamic dld{};
         auto instance{vkutil::createInstance(dld, "scaler-gpu", vk::ApiVersion13)};
         const auto physdev{vkutil::findPhysicalDevice(
@@ -528,10 +602,18 @@ int main(int argc, char** argv) {
         const uint32_t passes{static_cast<uint32_t>(
             (doEasu ? 1U : 0U) + (doRcas ? 1U : 0U))};
         const uint32_t queryCount{opts.iterations * passes * 2};
-        auto queries{device->createQueryPoolUnique({
-            .queryType = vk::QueryType::eTimestamp,
-            .queryCount = queryCount
-        }, nullptr, dld)};
+        const size_t uploadBytes{static_cast<size_t>(opts.width) *
+            opts.height * 4};
+        const size_t downloadBytes{static_cast<size_t>(opts.outputWidth) *
+            opts.outputHeight * 16};
+        auto uploadStaging{makeHostStaging(dld, physdev, *device,
+            vk::BufferUsageFlagBits::eTransferSrc, uploadBytes)};
+        auto downloadStaging{makeHostStaging(dld, physdev, *device,
+            vk::BufferUsageFlagBits::eTransferDst, downloadBytes)};
+        void* uploadMap{device->mapMemory(
+            *uploadStaging.memory, 0, uploadStaging.size, {}, dld)};
+        void* downloadMap{device->mapMemory(
+            *downloadStaging.memory, 0, downloadStaging.size, {}, dld)};
 
         const auto easuConstants{fsr1EasuConstants(
             opts.width, opts.height, opts.outputWidth, opts.outputHeight)};
@@ -540,128 +622,175 @@ int main(int argc, char** argv) {
         std::copy_n(easuConstants.begin(), 16, easuPush.c0.begin());
         PushConstants rcasPush{};
         std::copy_n(rcasConstants.begin(), 4, rcasPush.c0.begin());
-
-        cmdbuf->begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit }, dld);
-        auto uploadStaging{uploadImage(dld, physdev, *device, *cmdbuf,
-            *source.image, input, opts.width, opts.height)};
-        imageBarrier(dld, *cmdbuf, *finalImage.image,
-            vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
-            {}, vk::AccessFlagBits::eShaderWrite,
-            vk::PipelineStageFlagBits::eTopOfPipe,
-            vk::PipelineStageFlagBits::eComputeShader);
-        if (doEasu && doRcas) {
-            imageBarrier(dld, *cmdbuf, *intermediate.image,
-                vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
-                {}, vk::AccessFlagBits::eShaderWrite,
-                vk::PipelineStageFlagBits::eTopOfPipe,
-                vk::PipelineStageFlagBits::eComputeShader);
-        }
-
-        uint32_t query{0};
         const uint32_t groupX{(opts.outputWidth + 7) / 8};
         const uint32_t groupY{(opts.outputHeight + 7) / 8};
-        for (uint32_t iteration = 0; iteration <= opts.iterations; iteration++) {
-            const bool timed{iteration > 0};
-            if (doEasu) {
-                if (doRcas && iteration > 0) {
-                    imageBarrier(dld, *cmdbuf, *intermediate.image,
-                        vk::ImageLayout::eGeneral,
-                        vk::ImageLayout::eGeneral,
-                        vk::AccessFlagBits::eShaderRead,
-                        vk::AccessFlagBits::eShaderWrite,
-                        vk::PipelineStageFlagBits::eComputeShader,
-                        vk::PipelineStageFlagBits::eComputeShader);
-                }
-                cmdbuf->bindPipeline(vk::PipelineBindPoint::eCompute,
-                    *easuPipeline, dld);
-                cmdbuf->bindDescriptorSets(vk::PipelineBindPoint::eCompute,
-                    *pipelineLayout, 0, { easuSet }, {}, dld);
-                cmdbuf->pushConstants(*pipelineLayout,
-                    vk::ShaderStageFlagBits::eCompute, 0,
-                    sizeof(easuPush), &easuPush, dld);
-                if (timed) cmdbuf->writeTimestamp(
-                    vk::PipelineStageFlagBits::eComputeShader,
-                    *queries, query++, dld);
-                cmdbuf->dispatch(groupX, groupY, 1, dld);
-                if (timed) cmdbuf->writeTimestamp(
-                    vk::PipelineStageFlagBits::eComputeShader,
-                    *queries, query++, dld);
-                if (doRcas) {
-                    imageBarrier(dld, *cmdbuf, *intermediate.image,
-                        vk::ImageLayout::eGeneral,
-                        vk::ImageLayout::eGeneral,
-                        vk::AccessFlagBits::eShaderWrite,
-                        vk::AccessFlagBits::eShaderRead,
-                        vk::PipelineStageFlagBits::eComputeShader,
-                        vk::PipelineStageFlagBits::eComputeShader);
-                }
-            }
-            if (doRcas) {
-                cmdbuf->bindPipeline(vk::PipelineBindPoint::eCompute,
-                    *rcasPipeline, dld);
-                cmdbuf->bindDescriptorSets(vk::PipelineBindPoint::eCompute,
-                    *pipelineLayout, 0, { rcasSet }, {}, dld);
-                cmdbuf->pushConstants(*pipelineLayout,
-                    vk::ShaderStageFlagBits::eCompute, 0,
-                    sizeof(rcasPush), &rcasPush, dld);
-                if (timed) cmdbuf->writeTimestamp(
-                    vk::PipelineStageFlagBits::eComputeShader,
-                    *queries, query++, dld);
-                cmdbuf->dispatch(groupX, groupY, 1, dld);
-                if (timed) cmdbuf->writeTimestamp(
-                    vk::PipelineStageFlagBits::eComputeShader,
-                    *queries, query++, dld);
-            }
-        }
-
-        auto staging{downloadImage(dld, physdev, *device, *cmdbuf,
-            *finalImage.image, opts.outputWidth, opts.outputHeight)};
-        cmdbuf->end(dld);
-
-        const auto start{std::chrono::steady_clock::now()};
-        queue.submit({{
-            .commandBufferCount = 1,
-            .pCommandBuffers = &*cmdbuf
-        }}, *fence, dld);
-        if (device->waitForFences(*fence, true, UINT64_MAX, dld) !=
-            vk::Result::eSuccess)
-            throw std::runtime_error("fence wait failed");
-        const auto end{std::chrono::steady_clock::now()};
-        (void)uploadStaging;
-
-        std::vector<uint64_t> timestamps(queryCount);
-        if (device->getQueryPoolResults(*queries, 0, queryCount,
-                timestamps.size() * sizeof(uint64_t), timestamps.data(),
-                sizeof(uint64_t), vk::QueryResultFlagBits::e64, dld) !=
-            vk::Result::eSuccess)
-            throw std::runtime_error("query readback failed");
         const auto props{physdev.getProperties(dld)};
         const double period{static_cast<double>(props.limits.timestampPeriod)};
-        double totalMs{0.0};
-        double minMs{1e9};
-        for (uint32_t i = 0; i < opts.iterations * passes; i++) {
-            const double ms{
-                static_cast<double>(timestamps[i * 2 + 1] - timestamps[i * 2]) *
-                period / 1e6};
-            totalMs += ms;
-            minMs = std::min(minMs, ms);
+        double totalAverageMs{0.0};
+        double totalMinMs{1e9};
+        double totalWallMs{0.0};
+
+        for (size_t jobIndex = 0; jobIndex < jobs.size(); jobIndex++) {
+            const auto& [inputPath, outputPath] = jobs[jobIndex];
+            const auto input{readFile(inputPath, uploadBytes)};
+            std::memcpy(uploadMap, input.data(), input.size());
+            if (jobIndex > 0) {
+                cmdbuf->reset({}, dld);
+            }
+            cmdbuf->begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit }, dld);
+            const auto sourceOldLayout{jobIndex == 0
+                ? vk::ImageLayout::eUndefined
+                : vk::ImageLayout::eShaderReadOnlyOptimal};
+            recordUpload(dld, *cmdbuf, *source.image, uploadStaging,
+                opts.width, opts.height, sourceOldLayout);
+            if (jobIndex == 0) {
+                imageBarrier(dld, *cmdbuf, *finalImage.image,
+                    vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+                    {}, vk::AccessFlagBits::eShaderWrite,
+                    vk::PipelineStageFlagBits::eTopOfPipe,
+                    vk::PipelineStageFlagBits::eComputeShader);
+                if (doEasu && doRcas) {
+                    imageBarrier(dld, *cmdbuf, *intermediate.image,
+                        vk::ImageLayout::eUndefined, vk::ImageLayout::eGeneral,
+                        {}, vk::AccessFlagBits::eShaderWrite,
+                        vk::PipelineStageFlagBits::eTopOfPipe,
+                        vk::PipelineStageFlagBits::eComputeShader);
+                }
+            } else {
+                imageBarrier(dld, *cmdbuf, *finalImage.image,
+                    vk::ImageLayout::eTransferSrcOptimal,
+                    vk::ImageLayout::eGeneral,
+                    vk::AccessFlagBits::eTransferRead,
+                    vk::AccessFlagBits::eShaderWrite,
+                    vk::PipelineStageFlagBits::eTransfer,
+                    vk::PipelineStageFlagBits::eComputeShader);
+                if (doEasu && doRcas) {
+                    imageBarrier(dld, *cmdbuf, *intermediate.image,
+                        vk::ImageLayout::eGeneral, vk::ImageLayout::eGeneral,
+                        vk::AccessFlagBits::eShaderRead,
+                        vk::AccessFlagBits::eShaderWrite,
+                        vk::PipelineStageFlagBits::eComputeShader,
+                        vk::PipelineStageFlagBits::eComputeShader);
+                }
+            }
+
+            auto queries{device->createQueryPoolUnique({
+                .queryType = vk::QueryType::eTimestamp,
+                .queryCount = queryCount
+            }, nullptr, dld)};
+
+            uint32_t query{0};
+            for (uint32_t iteration = 0; iteration <= opts.iterations; iteration++) {
+                const bool timed{iteration > 0};
+                if (doEasu) {
+                    if (doRcas && iteration > 0) {
+                        imageBarrier(dld, *cmdbuf, *intermediate.image,
+                            vk::ImageLayout::eGeneral,
+                            vk::ImageLayout::eGeneral,
+                            vk::AccessFlagBits::eShaderRead,
+                            vk::AccessFlagBits::eShaderWrite,
+                            vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader);
+                    }
+                    cmdbuf->bindPipeline(vk::PipelineBindPoint::eCompute,
+                        *easuPipeline, dld);
+                    cmdbuf->bindDescriptorSets(vk::PipelineBindPoint::eCompute,
+                        *pipelineLayout, 0, { easuSet }, {}, dld);
+                    cmdbuf->pushConstants(*pipelineLayout,
+                        vk::ShaderStageFlagBits::eCompute, 0,
+                        sizeof(easuPush), &easuPush, dld);
+                    if (timed) cmdbuf->writeTimestamp(
+                        vk::PipelineStageFlagBits::eComputeShader,
+                        *queries, query++, dld);
+                    cmdbuf->dispatch(groupX, groupY, 1, dld);
+                    if (timed) cmdbuf->writeTimestamp(
+                        vk::PipelineStageFlagBits::eComputeShader,
+                        *queries, query++, dld);
+                    if (doRcas) {
+                        imageBarrier(dld, *cmdbuf, *intermediate.image,
+                            vk::ImageLayout::eGeneral,
+                            vk::ImageLayout::eGeneral,
+                            vk::AccessFlagBits::eShaderWrite,
+                            vk::AccessFlagBits::eShaderRead,
+                            vk::PipelineStageFlagBits::eComputeShader,
+                            vk::PipelineStageFlagBits::eComputeShader);
+                    }
+                }
+                if (doRcas) {
+                    cmdbuf->bindPipeline(vk::PipelineBindPoint::eCompute,
+                        *rcasPipeline, dld);
+                    cmdbuf->bindDescriptorSets(vk::PipelineBindPoint::eCompute,
+                        *pipelineLayout, 0, { rcasSet }, {}, dld);
+                    cmdbuf->pushConstants(*pipelineLayout,
+                        vk::ShaderStageFlagBits::eCompute, 0,
+                        sizeof(rcasPush), &rcasPush, dld);
+                    if (timed) cmdbuf->writeTimestamp(
+                        vk::PipelineStageFlagBits::eComputeShader,
+                        *queries, query++, dld);
+                    cmdbuf->dispatch(groupX, groupY, 1, dld);
+                    if (timed) cmdbuf->writeTimestamp(
+                        vk::PipelineStageFlagBits::eComputeShader,
+                        *queries, query++, dld);
+                }
+            }
+
+            recordDownload(dld, *cmdbuf, *finalImage.image,
+                downloadStaging, opts.outputWidth, opts.outputHeight);
+            cmdbuf->end(dld);
+
+            if (jobIndex > 0)
+                device->resetFences(*fence, dld);
+            const auto start{std::chrono::steady_clock::now()};
+            queue.submit({{
+                .commandBufferCount = 1,
+                .pCommandBuffers = &*cmdbuf
+            }}, *fence, dld);
+            if (device->waitForFences(*fence, true, UINT64_MAX, dld) !=
+                vk::Result::eSuccess)
+                throw std::runtime_error("fence wait failed");
+            const auto end{std::chrono::steady_clock::now()};
+            (void)uploadStaging;
+
+            std::vector<uint64_t> timestamps(queryCount);
+            if (device->getQueryPoolResults(*queries, 0, queryCount,
+                    timestamps.size() * sizeof(uint64_t), timestamps.data(),
+                    sizeof(uint64_t), vk::QueryResultFlagBits::e64, dld) !=
+                vk::Result::eSuccess)
+                throw std::runtime_error("query readback failed");
+            double totalMs{0.0};
+            double minMs{1e9};
+            for (uint32_t i = 0; i < opts.iterations * passes; i++) {
+                const double ms{
+                    static_cast<double>(timestamps[i * 2 + 1] -
+                        timestamps[i * 2]) * period / 1e6};
+                totalMs += ms;
+                minMs = std::min(minMs, ms);
+            }
+            const double wallMs{
+                std::chrono::duration<double, std::milli>(end - start).count() /
+                static_cast<double>(opts.iterations)};
+
+            writeFile(outputPath,
+                floatsToRgba8(downloadMap, downloadStaging.size));
+
+            const double averageMs{totalMs / (opts.iterations * passes)};
+            totalAverageMs += averageMs;
+            totalMinMs = std::min(totalMinMs, minMs);
+            totalWallMs += wallMs;
         }
-        const double wallMs{
-            std::chrono::duration<double, std::milli>(end - start).count() /
-            static_cast<double>(opts.iterations)};
 
-        auto raw{readStaging(dld, *device, staging)};
-        writeFile(opts.output, floatsToRgba8(raw));
-
-        const double averageMs{totalMs / (opts.iterations * passes)};
+        device->unmapMemory(*uploadStaging.memory, dld);
+        device->unmapMemory(*downloadStaging.memory, dld);
+        const double count{static_cast<double>(jobs.size())};
         std::cout << "filter: " << opts.filter << "\n"
                   << "input: " << opts.width << "x" << opts.height << "\n"
                   << "output: " << opts.outputWidth << "x" << opts.outputHeight << "\n"
                   << "gpu: " << props.deviceName.data() << "\n"
-                  << "gpu avg: " << averageMs << " ms\n"
-                  << "gpu min: " << minMs << " ms\n"
-                  << "wall avg (incl. warm-up): " << wallMs << " ms\n"
-                  << "iterations: " << opts.iterations << "\n";
+                  << "gpu avg: " << (totalAverageMs / count) << " ms\n"
+                  << "gpu min: " << totalMinMs << " ms\n"
+                  << "wall avg (incl. warm-up): " << (totalWallMs / count) << " ms\n"
+                  << "iterations: " << opts.iterations << "\n"
+                  << "images: " << jobs.size() << "\n";
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << "scaler-gpu: " << error.what() << "\n";

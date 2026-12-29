@@ -71,12 +71,13 @@ def build_model(scale=2, channels=48, blocks=6):
 
 
 class EasuResidualScaler(nn.Module):
-    """Residual 2x refiner anchored on an EASU baseline.
+    """Residual refiner anchored on an EASU baseline (scale 2/3/4).
 
-    Inputs are the low-resolution frame and a 2x box-downsampled EASU output
-    (6 channels total). The network predicts a high-resolution residual that is
-    added to the full-resolution EASU image by the caller. The tail is
-    zero-initialized so training starts from an exact EASU baseline.
+    Inputs are the low-resolution frame and a scale x scale box-downsampled
+    EASU output (6 channels total). The network predicts a high-resolution
+    residual that is added to the full-resolution EASU image by the caller.
+    The tail is zero-initialized so training starts from an exact EASU
+    baseline.
     """
 
     def __init__(self, scale=2, channels=20, blocks=3):
@@ -109,7 +110,7 @@ class EasuResidualScaler(nn.Module):
 
 
 class SpatialResidualScaler(nn.Module):
-    """Low-only residual 2x refiner anchored on an EASU baseline.
+    """Low-only residual refiner anchored on an EASU baseline (2/3/4x).
 
     Takes the low-resolution RGB frame and predicts a high-resolution residual
     that the caller adds to the full-resolution EASU image and clamps to

@@ -46,10 +46,10 @@ def find_scaler_gpu(explicit=None):
     return Path(found) if found else None
 
 
-def run_easu(low, tool, sharpness=4.0):
+def run_easu(low, tool, sharpness=4.0, scale=2):
     """Run EASU+RCAS on one RGB float image through the Vulkan harness."""
     height, width = low.shape[:2]
-    out_w, out_h = width * 2, height * 2
+    out_w, out_h = width * scale, height * scale
     rgba = np.rint(np.clip(low, 0.0, 1.0) * 255.0).astype(np.uint8)
     rgba = np.dstack([rgba, np.full((height, width), 255, dtype=np.uint8)])
     with tempfile.TemporaryDirectory(prefix="openfg-gate-") as directory:
@@ -84,12 +84,12 @@ def _cubic_weight(distance, a=-0.5):
                  0.0)).astype(np.float32)
 
 
-def bicubic_2x(image):
-    """Catmull-Rom 2x upsample, matching tools/scaler-lab/gate-cpp."""
+def bicubic_scale(image, scale=2):
+    """Catmull-Rom scale upsample (scale 2/3/4), matching gate-cpp."""
     height, width = image.shape[:2]
-    out_h, out_w = height * 2, width * 2
-    sy = (np.arange(out_h, dtype=np.float32) + 0.5) * 0.5 - 0.5
-    sx = (np.arange(out_w, dtype=np.float32) + 0.5) * 0.5 - 0.5
+    out_h, out_w = height * scale, width * scale
+    sy = (np.arange(out_h, dtype=np.float32) + 0.5) / scale - 0.5
+    sx = (np.arange(out_w, dtype=np.float32) + 0.5) / scale - 0.5
     y0 = np.floor(sy).astype(np.int32)
     x0 = np.floor(sx).astype(np.int32)
     offsets = np.arange(-1, 3, dtype=np.int32)
@@ -105,6 +105,19 @@ def bicubic_2x(image):
             weight = wy[:, dy, None] * wx[None, :, dx]
             output += weight[..., None] * image[yy[:, dy, None], xx[None, :, dx]]
     return output
+
+
+def bicubic_2x(image):
+    """Catmull-Rom 2x upsample, matching tools/scaler-lab/gate-cpp."""
+    return bicubic_scale(image, 2)
+
+
+def box_downsample(image, scale):
+    """Mean over scale x scale blocks (matches runtime EASU downsample)."""
+    height, width = image.shape[:2]
+    out_h, out_w = height // scale, width // scale
+    return image[:out_h * scale, :out_w * scale].reshape(
+        out_h, scale, out_w, scale, -1).mean(axis=(1, 3))
 
 
 def tile_rects(height, width, tile):
@@ -131,7 +144,7 @@ def _pstats(values):
     )
 
 
-def frame_maps(low, easu, high, mask=None):
+def frame_maps(low, easu, high, mask=None, scale=2):
     """Precompute full-frame maps once, then tile them cheaply."""
     low_luma = low @ LUMA
     high_luma = high @ LUMA
@@ -148,7 +161,7 @@ def frame_maps(low, easu, high, mask=None):
     low_sat = np.where(low_max > 1e-4,
                        (low_max - low.min(axis=2)) / (low_max + 1e-4), 0.0)
 
-    bicubic = bicubic_2x(low)
+    bicubic = bicubic_scale(low, scale)
     bicubic_luma = bicubic @ LUMA
     easu_gx = sobel(easu_luma, axis=1)
     easu_gy = sobel(easu_luma, axis=0)
@@ -174,10 +187,10 @@ def frame_maps(low, easu, high, mask=None):
     }
 
 
-def tile_features(maps, x, y, w, h):
-    """Feature vector for one low-res tile (high-res slice is 2x)."""
+def tile_features(maps, x, y, w, h, scale=2):
+    """Feature vector for one low-res tile (high-res slice is scale x)."""
     lx, ly = x, y
-    hx, hy, hw, hh = x * 2, y * 2, w * 2, h * 2
+    hx, hy, hw, hh = x * scale, y * scale, w * scale, h * scale
     low_luma = maps["low_luma"][ly:ly + h, lx:lx + w]
     low_grad = maps["low_grad"][ly:ly + h, lx:lx + w]
     low_gx = maps["low_gx"][ly:ly + h, lx:lx + w]
@@ -250,15 +263,17 @@ def lpips_patches(model, a_patches, b_patches, batch_size=16):
     return output
 
 
-def score_tiles_cnn(model, low, easu, rects, device, tile=128):
-    """Score tiles with the tiny CNN gate (low + EASU 128x128 tiles)."""
+def score_tiles_cnn(model, low, easu, rects, device, tile=128, scale=2):
+    """Score tiles with the tiny CNN gate (low + box-downsampled EASU)."""
     import torch
 
     patches = []
     for x, y, w, h in rects:
         low_patch = low[y:y + h, x:x + w]
-        easu_patch = easu[y * 2:y * 2 + h * 2, x * 2:x * 2 + w * 2]
-        easu_small = easu_patch.reshape(h, 2, w, 2, 3).mean(axis=(1, 3))
+        easu_patch = easu[y * scale:y * scale + h * scale,
+                          x * scale:x * scale + w * scale]
+        easu_small = easu_patch.reshape(
+            h, scale, w, scale, 3).mean(axis=(1, 3))
         pad_h = max(0, tile - low_patch.shape[0])
         pad_w = max(0, tile - low_patch.shape[1])
         low_patch = np.pad(low_patch, ((0, pad_h), (0, pad_w), (0, 0)),
@@ -272,6 +287,29 @@ def score_tiles_cnn(model, low, easu, rects, device, tile=128):
     with torch.no_grad():
         scores = model(tensor).float().cpu().numpy()
     return scores
+
+
+def load_dists(device_name="auto"):
+    """Load piq DISTS with a clamp fix for ROCm L2Pool negative rounding."""
+    from piq import DISTS
+    import piq.perceptual as perceptual
+
+    pool_globals = perceptual.L2Pool2d.forward.__globals__
+    hann_filter = pool_globals["hann_filter"]
+
+    def patched_forward(self, x):
+        if self.kernel is None:
+            self.kernel = hann_filter(self.kernel_size).repeat(
+                (x.size(1), 1, 1, 1)).to(x)
+        out = torch.nn.functional.conv2d(
+            x ** 2, self.kernel, stride=self.stride, padding=self.padding,
+            groups=x.shape[1])
+        return (out.clamp_min(0.0) + self.EPS).sqrt()
+
+    import torch
+    perceptual.L2Pool2d.forward = patched_forward
+    device = scaler_lab.resolve_device(device_name)
+    return DISTS().to(device).eval()
 
 
 def load_lpips(device_name="cuda", net="alex"):

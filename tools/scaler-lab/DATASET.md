@@ -52,8 +52,12 @@ Optional:
 | `hdr` | Boolean |
 | `ui_mask` | Optional HUD mask path |
 
-The loader currently uses `name`, `game`, `scene`, `split`, `hdr`, `low` and
-`high`. `fps` and `ui_mask` are reserved for the temporal and HUD metrics.
+The loader currently uses `name`, `game`, `scene`, `split`, `hdr`, `low`,
+`high` and optional `ui_mask`. The v5 synthetic manifests additionally record
+`scale` (2/3/4), `high`/`low` dimensions, per-item `family`, `low_method` and
+`degrade` tags, plus `generator`, `seed` and `frames_per_scene`. Splits are by
+scene family; held-out test families never appear in train/val. EASU+RCAS4
+reference PNGs live under `<manifest dir>/easu/<item.high>`.
 
 ## Capture protocol
 
