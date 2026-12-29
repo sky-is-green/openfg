@@ -74,8 +74,8 @@ namespace {
     bool parseItems(const std::string& valueText,
                     std::vector<std::string>& items) {
         static const std::vector<std::string> allowed{
-            "fps", "real_fps", "gen_fps", "frametime", "mode", "state",
-            "fill", "gate", "overhead"
+            "fps", "real_fps", "gen_fps", "frametime", "p99", "low1",
+            "low01", "mode", "state", "fill", "gate", "overhead", "graph"
         };
         items.clear();
         std::istringstream stream(unquote(valueText));
@@ -94,10 +94,11 @@ namespace {
 }
 
 bool State::empty() const {
-    return pid == 0 && !attached && !overlay && !paused && !multiplier &&
-        !fillFps && !targetFps && !maxPresentedFps &&
+    return pid == 0 && !attached && !overlay && !paused && !benchmark &&
+        !multiplier && !fillFps && !targetFps && !maxPresentedFps &&
         !overlayPosition && !overlayMargin && !overlayOpacity &&
-        !overlaySize && !overlayFont && !overlayDetail && !overlayItems;
+        !overlaySize && !overlayFont && !overlayDetail && !overlayTheme &&
+        !overlaySingleLine && !overlayItems;
 }
 
 std::filesystem::path defaultPath() {
@@ -148,7 +149,8 @@ bool parse(const std::string& text, State& state, std::string& error) {
                     ": invalid pid");
             parsed.pid = static_cast<unsigned>(value);
         } else if (key == "overlay" || key == "paused" ||
-                   key == "attached") {
+                   key == "attached" || key == "benchmark" ||
+                   key == "overlay_single_line") {
             bool value{};
             if (!parseBool(valueText, value))
                 return fail(error, "line " + std::to_string(lineNumber) +
@@ -157,6 +159,10 @@ bool parse(const std::string& text, State& state, std::string& error) {
                 parsed.overlay = value;
             else if (key == "paused")
                 parsed.paused = value;
+            else if (key == "benchmark")
+                parsed.benchmark = value;
+            else if (key == "overlay_single_line")
+                parsed.overlaySingleLine = value;
             else
                 parsed.attached = value;
         } else if (key == "multiplier") {
@@ -167,11 +173,14 @@ bool parse(const std::string& text, State& state, std::string& error) {
             parsed.multiplier = static_cast<unsigned>(value);
         } else if (key == "fill_fps" || key == "target_fps") {
             long long value{};
-            if (!parseInteger(valueText, value) || value < 0 || value > 1000)
+            const long long minimum = key == "fill_fps" ? -1 : 0;
+            if (!parseInteger(valueText, value) || value < minimum ||
+                value > 1000)
                 return fail(error, "line " + std::to_string(lineNumber) +
-                    ": " + key + " must be between 0 and 1000");
+                    ": " + key + " must be between " +
+                    std::to_string(minimum) + " and 1000");
             if (key == "fill_fps")
-                parsed.fillFps = static_cast<unsigned>(value);
+                parsed.fillFps = static_cast<int>(value);
             else
                 parsed.targetFps = static_cast<unsigned>(value);
         } else if (key == "max_presented_fps") {
@@ -220,6 +229,13 @@ bool parse(const std::string& text, State& state, std::string& error) {
                 return fail(error, "line " + std::to_string(lineNumber) +
                     ": overlay_detail must be compact, normal or detailed");
             parsed.overlayDetail = value;
+        } else if (key == "overlay_theme") {
+            const std::string value = unquote(valueText);
+            if (value.empty() || value.size() > 256 ||
+                value.find_first_of("\r\n") != std::string::npos)
+                return fail(error, "line " + std::to_string(lineNumber) +
+                    ": overlay_theme must be a single-line name or path");
+            parsed.overlayTheme = value;
         } else if (key == "overlay_items") {
             std::vector<std::string> items;
             if (!parseItems(valueText, items))
@@ -245,6 +261,8 @@ std::string serialize(const State& state) {
         line("overlay", *state.overlay ? "true" : "false");
     if (state.paused)
         line("paused", *state.paused ? "true" : "false");
+    if (state.benchmark)
+        line("benchmark", *state.benchmark ? "true" : "false");
     if (state.multiplier)
         line("multiplier", std::to_string(*state.multiplier));
     if (state.fillFps)
@@ -265,6 +283,11 @@ std::string serialize(const State& state) {
         line("overlay_font", *state.overlayFont);
     if (state.overlayDetail)
         line("overlay_detail", *state.overlayDetail);
+    if (state.overlayTheme)
+        line("overlay_theme", *state.overlayTheme);
+    if (state.overlaySingleLine)
+        line("overlay_single_line",
+            *state.overlaySingleLine ? "true" : "false");
     if (state.overlayItems) {
         std::string joined;
         for (size_t i = 0; i < state.overlayItems->size(); i++) {

@@ -87,6 +87,53 @@ removes the one-second startup wait and gives a steady generated cadence. The
 adaptive mode remains the right choice when the application is uncapped and
 the layer has to decide from the measured rate.
 
+### Fractional fill and refresh lock
+
+`fill_fps` turns pacing into a fractional presented-rate target:
+
+- `0` = off (the legacy integer cap/gate behavior above),
+- `-1` = detected display refresh,
+- `1`–`1000` = explicit presented fps target.
+
+The effective fill target is `min(fill target, max_presented_fps)` when both
+are set (with `max_presented_fps = -1` resolving to display refresh). The
+multiplier remains the hard cap on frames inserted before each real frame, so
+a target above `source × multiplier` is simply bounded by the multiplier.
+
+Each real frame's elapsed interval is converted into generated frames with a
+fractional accumulator: `owed += elapsed × target − 1`, the integer part is
+emitted up to the multiplier cap, and the remainder carries to the next
+frame. On a 60 fps source with a 165 fps target and a 4× cap the accumulator
+emits an average 1.75 generated frames per real frame (2.75× total, 165 fps)
+in a balanced pattern rather than only integer 2×/3× steps. A 90 fps source
+averages 1.83× at the same target. Credit is non-negative (a source slower
+than the target cannot bank negative debt) and bounded to one frame; a
+skipped interpolation pair or a failed swapchain acquire returns bounded
+credit for deferred catch-up, while an interval over 0.5 s resets the
+accumulator instead of bursting after a stall.
+
+When a fill target is active it also becomes the source activation threshold,
+because insertion is useful while source fps is below the presented target.
+Adaptive pacing starts after the 1 s dwell below `0.99 × target` and stops
+after 1 s above `1.01 × target`; capped pacing starts immediately below
+`0.995 × target`. A manual `target_fps` below the fill target remains the
+stricter gate (and keeps its 5% hysteresis band). With no fill target, the
+legacy `max_presented_fps / multiplier` gate and tolerances are unchanged.
+
+Example on 165 Hz, `fill_fps = -1`, 4×:
+
+| source fps | average generated/real | average multiplier | presented fps |
+|---:|---:|---:|---:|
+| 60 | 1.75 | 2.75× | 165 |
+| 90 | 0.83 | 1.83× | 165 |
+| 120 | 0.38 | 1.38× | 165 |
+| 164 | idle (within 1% gate band) | 1× | 164 |
+
+With a 2× multiplier, 90 fps still reaches 165 (1.83× is below 2×), while
+60 fps is bounded to 120 (2×). The control panel exposes this as **Fill
+target: Auto (detected display refresh)** and the **Refresh fill · 4x**
+preset; `openfg-cli control fill-fps -1` changes it live.
+
 The cap is observable directly. On the same 165 Hz display:
 
 | source | mode | cap | app fps | presented fps | present p50 |
@@ -118,6 +165,13 @@ swapchain extent matches a mode, that connector wins; otherwise the
 highest-refresh active connector is used. On a mixed-refresh multi-monitor
 setup, a windowed game can therefore be capped for the faster display; set an
 explicit `max_presented_fps` in that case.
+
+When DRM exposes the connector property `vrr_capable` and the CRTC property
+`VRR_ENABLED`, the layer records both read-only alongside the refresh in
+status, benchmark metadata, the OSD, the control panel and detailed overlay
+mode. If VRR is enabled, the control panel suppresses its fixed-refresh
+cadence warning. This does not change pacing, and the layer never writes DRM
+properties; properties are unavailable in sandboxes without DRM access.
 
 With a concurrent GPU load, 4x at 24 fps also slipped to a p50 of ~83 ms.
 Measure at the actual game rate and load.

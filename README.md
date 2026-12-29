@@ -1,4 +1,4 @@
-# OpenFG
+<img src="docs/assets/openfg-logo.svg" alt="OpenFG" width="196" height="52">
 
 [![build](https://github.com/sky-is-green/openfg/actions/workflows/build.yml/badge.svg)](https://github.com/sky-is-green/openfg/actions/workflows/build.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -31,13 +31,14 @@ design.
 | **Frame insertion** | 2x, 3x and 4x |
 | **Backends** | FidelityFX optical flow (default), original OpenFG flow, linear blend, hold, timing-only off |
 | **GPUs** | Same-GPU (OpaqueFd) and same-vendor cross-GPU (DMA-BUF) |
-| **Pacing** | Adaptive or capped source; target FPS; refresh-aware presented-frame cap |
+| **Pacing** | Adaptive or capped source; fractional fill target (explicit or detected display refresh) bounded by the multiplier; target FPS; refresh-aware presented-frame cap |
 | **Activation gate** | Starts below display refresh ÷ multiplier (82.5 fps for 2x on 165 Hz); no generator work above it |
 | **Profiles and status** | Per-game TOML profiles, a status tray with autostart, live status JSON, and a saved-games list built from click-to-window attachment |
-| **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device |
+| **Display** | 8-bit and 10-bit/HDR half-float swapchains; multiple swapchains per device; read-only DRM VRR-capable/enabled state in status, benchmark metadata and UI |
 | **Content** | Saved games list, automatic video-player detection, per-game profiles and video profile with scene-cut guard |
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
-| **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys and live runtime control |
+| **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import, read-only Steam/Proton library discovery and local redacted support bundles |
+| **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
 | **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (motion scheduling, DCT detail attention, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 
@@ -90,6 +91,46 @@ another OpenFG process.
 For UI work, `scripts/install-gui.sh --dev` symlinks the installed launchers to
 the repo copies; edits appear on the next launch without reinstalling.
 
+### Terminal UI (CLI)
+
+`openfg-cli ui` (or the installed `openfg-cli-ui`) opens a btop-inspired
+full-screen terminal UI in a clean black-and-white palette (white/gray on
+black, with reverse-video emphasis for selection, focus and state; user theme
+swatches/previews keep their actual colors). It has the OpenFG wordmark logo
+(inverted `FG`), border panels, live gauges, and mouse-clickable tabs, toggle
+chips, buttons, rows and popup editors (wheel scrolls lists; keyboard `Tab`/
+arrows/`Enter`/`?`/`q` also work). The layout is responsive: below 80 columns
+or 22 rows it switches to compact single-panel views (down to tiny ~40×12
+terminals) instead of requiring a minimum window size. It controls the same
+files and live channel as the GUI:
+
+- **Dashboard**: active-game panel with state/FPS/VRR/gate/benchmark readouts,
+  clickable quick controls (overlay, pause, benchmark, attach/detach, reset,
+  multiplier, fill/target/cap), benchmark percentile bars, and config/library
+  summary. Quick controls persist to `conf.toml` even with no active game and
+  apply live when a game is running (pause/attach are runtime-only),
+- **Live**: clickable runtime rows and live overlay layout, apply/reset layout,
+- **Config**: sectioned editor (frame generation, overlay, gate/pacing/
+  telemetry, video, hotkeys) with popup inputs/choice/multi-select editors,
+  validation through `openfg-cli validate`, Save/Validate/Reload,
+- **Overlay**: live layout plus saved overlay and clickable theme swatches with
+  **Use theme** / **Validate**,
+- **Profiles**: create/edit (opens profile in Config), templates, validate,
+  export/import (`.openfg-profile.json` or raw TOML), delete,
+- **Games**: saved-game list, add form, remove, per-game profile setup, and
+  read-only Steam scan checklist with anti-cheat confirmation,
+- **Themes**: color-swatch theme list and live preview panel with sample
+  overlay/graph colors and validation,
+- **Bundle**: clickable support-bundle options plus preview/create local ZIP.
+
+The control panel footer has **Switch to CLI**: it opens the terminal UI in
+Konsole/Alacritty/Kitty/Foot/GNOME Terminal/Xterm (or `$OPENFG_TERMINAL`) and
+hides the control panel. Pick **Switch to OpenFG Control (GUI)** in the CLI
+menu (or the header `⇄ GUI` button / `g` key) to show the existing control panel
+again. `openfg-cli ui --plain` gives the simpler line-oriented menu for piped
+use or terminals without mouse/full-screen support; `--no-clear` is available
+for the line menu.
+
 ### Games, click-to-attach and profiles
 
 The layer is loaded as an implicit Vulkan layer and prepared in standby, so a
@@ -115,6 +156,16 @@ control panel's **Games** section:
    profile defaults (4x, scene-cut guard). Picking/attaching one works the same
    way as a game; use **Set up video profile…** to customize it.
 
+**Scan Steam library…** in the Games section offers optional read-only
+Steam/Proton discovery: it reads Steam's `libraryfolders.vdf` and
+`appmanifest_*.acf` files (default Steam folders, or `OPENFG_STEAM_DIRS`),
+finds likely main `.exe` files in installed folders, and shows a checklist of
+games to add to the saved list. Nothing is added until you select entries and
+confirm; the scan never launches a game, sends input or edits Steam/game
+files. Games with common anti-cheat files are flagged and need an explicit
+anti-cheat warning confirmation — online/anti-cheat games should stay disabled
+or always use `DISABLE_OPENFG=1`.
+
 The saved list lives in `$XDG_CONFIG_HOME/openfg/games.json` (default
 `~/.config/openfg/games.json`) and stores only the process name, window title,
 path and last-used time; it contains no captures or game data. The master
@@ -122,6 +173,16 @@ switch **Auto-start configured games and profiles** maps to `enabled`: saved
 games, detected video players and per-game profiles start automatically when
 enabled, while live window attach works even when it is off. Per-game profiles
 created from a saved game do not modify the base config.
+
+The per-game profile editor includes a **Template** selector (Efficiency 2×,
+Quality 4×, Performance 2×, Refresh fill 4×, Video 4×) and the full overlay
+layout/theme fields, so each game can have its own overlay items, single-line
+mode and user theme. Profiles can be exported as a small
+`.openfg-profile.json` file from the profile editor, the saved-game context
+menu or the **Profiles** dialog; **Profiles → Import…** imports a shared
+profile (or a raw profile `.toml`), validates it, adds the game to the saved
+list and asks before replacing an existing profile. Exported files contain
+only the profile settings, not captures or logs.
 
 The old manual application filter (`[processes] include/exclude`) was removed;
 legacy config files containing it still load, the keys are ignored, and the
@@ -136,7 +197,8 @@ state directory because `XDG_RUNTIME_DIR` is private inside Proton containers)
 and shows green while generating, amber while paused, blue while idle above
 the gate, and gray when no game is active. Start it from the application menu
 or run `openfg-tray`; the tray menu can enable **Start at login**, toggle the
-live overlay/pause state, and open the live OSD.
+live overlay/pause state, toggle benchmark recording, stop frame generation
+(detach live), pick a game window, and open the live OSD.
 
 ![OpenFG Control](docs/assets/openfg-control.png)
 
@@ -146,6 +208,8 @@ Presets:
 - **Always 2x** — 2x on every real frame, full-resolution FFX. Turns the activation gate off (no threshold; the presented rate can exceed the display).
 - **Always 2x · Fast** — 2x on every real frame, half-resolution flow, ~50% cheaper at 1440p.
 - **Video · 4x** — 4x for detected Vulkan video players, with the cut guard.
+- **Refresh fill · 4x** — fractional fill to the detected display refresh
+  (average 1×–4× as the source rate allows), adaptive gate at the refresh.
 
 The **Activation gate** section has an on/off checkbox. Turning it off hides
 the gate controls and sets `target_fps = 0` and `max_presented_fps = 0` (always
@@ -164,21 +228,36 @@ The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
 - **Font**: built-in `pixel` (5×7) or `compact` (3×5 uppercase) bitmap fonts.
 - **Detail**: `compact`, `normal` or `detailed` wording for every item.
 - **Items**: pick any number of lines from `fps` (summary), `real_fps`,
-  `gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate` and `overhead`.
-  Each selected item prints on its own line, so fewer items make a smaller
-  bar.
+  `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`,
+  `gate`, `overhead` and `graph`. Without `graph` each selected item prints
+  on its own line, so fewer items make a smaller bar. `graph` draws a recent
+  frame-time line graph; `p99`, `low1` and `low01` show rolling telemetry with
+  the same definitions as benchmark mode.
+- **Single-line compact bar**: join the selected text items on one line with
+  `|` separators. The **Compact one-line preset** button sets single-line,
+  compact detail/font, 2x size and a compact FPS/frametime/overhead/1% low/p99
+  selection in one click.
+- **Themes**: OpenFG ships only a neutral default palette; add your own
+  `~/.config/openfg/themes/<name>.toml` with `background`, `text` and `graph`
+  colors and pick it in the **Theme** list. See
+  [docs/THEMING.md](docs/THEMING.md) for the full authoring guide, examples
+  and troubleshooting (and [docs/OVERLAY.md](docs/OVERLAY.md) for layout).
 
-**Apply layout to active game** writes the settings to the live control file,
-so position, opacity, size, font, detail, items and the overlay toggle update
-without restarting the game. **Save** persists them under `[overlay]` in
-`conf.toml` for future launches; new profiles copy the base layout, while
-existing profiles keep their own `[overlay]` settings.
+**Apply layout to active game** writes the settings (including theme and
+single-line layout) to the live control file, so position, opacity, size,
+font, detail, theme, items and the overlay toggle update without restarting
+the game. **Save** persists them under `[overlay]` in `conf.toml` for future
+launches; new profiles copy the base layout, while existing profiles keep
+their own `[overlay]` settings. If the application's present queue family has
+no graphics support, the overlay is skipped safely instead of attempting an
+unsupported render pass.
 
 ![OpenFG overlay customization](docs/assets/openfg-overlay.png)
 
 Nothing is written until **Save**. Config changes apply to applications started
 afterwards. Use the live OSD and runtime control below to change the overlay,
-pause, multiplier, fill target and start-below gate without restarting a game.
+pause, multiplier, fill target, start-below gate and presented cap without
+restarting a game.
 
 ## Live OSD and global hotkeys
 
@@ -196,8 +275,10 @@ For the active game it can, without restarting:
 - toggle the in-game FPS overlay (`overlay`),
 - pause/resume frame generation (`paused`),
 - pick 2x, 3x or 4x directly (`multiplier`),
-- set the fill target (`fill_fps`) and manual start-below source rate
-  (`target_fps`),
+- set the fill target (`fill_fps`), manual start-below source rate
+  (`target_fps`) and max presented cap (`max_presented_fps`),
+- start/stop benchmark recording with live p50/p95 and 1% low readouts,
+- detach live with **Detach** so the game returns to native presentation,
 - reset live overrides back to the saved config,
 - adjust its own background transparency.
 
@@ -225,37 +306,77 @@ pause/resume, stopping/starting at the activation gate) instead of blinking
 back to zero. The overlay-only path is fenced so it cannot overwrite its text
 buffer or reuse its command buffer while the GPU is still reading it.
 
-The layer still starts with the saved TOML config; live changes are stored
-for the active process in `$XDG_STATE_HOME/openfg/control` (default
-`~/.local/state/openfg/control`; shared between the host and Steam/Proton
-containers) and do not edit `conf.toml`. A new game process starts from its
-config again. The control file also accepts `attached = true|false` for a pid:
+The layer still starts with the saved TOML config; raw runtime overrides from
+the OSD/tray/`openfg-cli control` are stored for the active process in
+`$XDG_STATE_HOME/openfg/control` (default `~/.local/state/openfg/control`;
+shared between the host and Steam/Proton containers) and do not edit
+`conf.toml`. A new game process starts from its config again.
+
+Persistent settings are shared by the GUI and both CLI UI modes in the same
+files: `conf.toml` (main settings), `profiles/*.toml`, `games.json` and the
+themes folder. The interactive CLI UI's quick/live-style controls (overlay
+toggle, benchmark toggle, multiplier, fill/target/cap, overlay layout/theme/
+items) validate and save directly to `conf.toml` even when no game is running,
+and additionally apply live when a game is active. Only genuinely live
+actions — pause, attach/detach and resetting live overrides — require an
+active game. The control panel watches `conf.toml` and automatically reloads
+changes made by the CLI or by hand when it has no unsaved edits; if you have
+unsaved control-panel edits it shows a "click Revert" notice instead of
+overwriting them. Game/profile/theme lists are re-read when the panel opens or
+the games list changes.
+
+The control file also accepts `attached = true|false` for a pid:
 `true` activates generation for that process live even when `enabled` is false
 or the process is not saved/video-matched; `false` detaches it even when a
 config or profile would auto-start; omitting the key falls back to the config.
 Detach resets the generator and clears the status file. Overlay layout
 overrides (`overlay_position`, `overlay_margin`, `overlay_opacity`,
-`overlay_size`, `overlay_font`, `overlay_detail`, `overlay_items`) use the same
+`overlay_size`, `overlay_font`, `overlay_detail`, `overlay_theme`,
+`overlay_single_line`, `overlay_items`) use the same
 file; `openfg-cli control show` prints them and **Reset live** in the OSD
-clears them back to the saved config layout.
+clears them back to the saved config layout. `benchmark = true|false` starts
+or stops the structured benchmark recorder; see
+[docs/BENCHMARK.md](docs/BENCHMARK.md).
 
 `openfg-cli control` exposes the same channel for scripts and desktop shortcut
 fallbacks:
 
 ```sh
 openfg-cli control show
+openfg-cli control attach
+openfg-cli control detach
 openfg-cli control overlay on
 openfg-cli control pause on
 openfg-cli control multiplier 2
 openfg-cli control fill-fps 165
+openfg-cli control fill-fps -1
 openfg-cli control target-fps 82
 openfg-cli control max-presented-fps -1
+openfg-cli control benchmark on
+openfg-cli control overlay-position top-right
+openfg-cli control overlay-margin 12
+openfg-cli control overlay-opacity 75
+openfg-cli control overlay-size 2
+openfg-cli control overlay-font compact
+openfg-cli control overlay-detail detailed
+openfg-cli control overlay-theme mine
+openfg-cli control overlay-single-line on
+openfg-cli control overlay-items fps,p99,low1,graph
+openfg-cli control overlay-reset
 openfg-cli control toggle-overlay
 openfg-cli control reset
 ```
 
 Without `--pid`, commands target the fresh process in `status.json`; pass
 `--pid PID` to select a specific game.
+
+`openfg-cli status` shows the live layer status (state, fps, mode, fill/cap,
+VRR, overlay and benchmark rolling stats with CSV/JSON paths); add `--json` to
+print the raw `status.json` for scripts. `openfg-cli test <name>...` reports
+saved-game, video and per-game profile matches (and flags an invalid profile),
+`openfg-cli themes` lists user overlay themes, `openfg-cli themes check
+ID_OR_PATH` validates one, and `openfg-cli themes path` prints the themes
+folder. `openfg-cli --version` prints the version.
 
 Global shortcuts are registered by `openfg-tray` through the desktop
 **GlobalShortcuts portal** (KDE Plasma and GNOME on Wayland; fall back to the
@@ -275,6 +396,32 @@ dependencies for the portal client (for example `python-dbus` and
 `python-gobject` on Arch, `python3-dbus` and `python3-gi` on Debian). If they
 or the portal are unavailable, the tray menu and OSD still work and the
 reason is printed to stderr.
+
+## Diagnostics and support bundles
+
+The **Benchmarking and logs** section of the control panel can create a local
+support bundle for bug reports and community testing. Nothing is uploaded
+automatically: OpenFG collects the files, shows a preview dialog with each
+file's text, and writes a ZIP only after **Create bundle** is pressed. The ZIP
+is saved under `$XDG_STATE_HOME/openfg/support/` (default
+`~/.local/state/openfg/support/`); **Open bundle folder** opens that folder.
+
+By default the bundle contains:
+
+- OpenFG version, OS/kernel/session summary, `openfg-gpu-probe` output and
+  `openfg-cli show`/`validate` output,
+- `status.json`, the live control override file and overlay/theme summary,
+- `config/conf.toml`, saved games list and per-game profiles (optional),
+- the last part of the layer log (optional, bounded excerpt),
+- the newest benchmark JSON summary (optional; raw CSV is never included).
+
+Checkboxes choose what to include and control redaction: home paths,
+username and hostname are replaced by `~`/`<user>`/`<host>` by default;
+game/process names can optionally be replaced by `<process>`/`<game-title>`
+(profile filenames are anonymized too). Captures, screenshots, video, saves
+and input events are never included. `README.txt` and `manifest.json` inside
+the ZIP record the options, file sizes and SHA-256 hashes, and list any
+optional file that was unavailable.
 
 ## Efficiency threshold
 
@@ -315,6 +462,44 @@ The panel also reports the display cadence. For the cleanest motion, the
 presented rate should divide the refresh evenly: 60 and 120 fps on a 120 Hz
 mode are exact, while 60/120 on 165 Hz alternate between two and three (or one
 and two) refresh intervals and look uneven.
+
+### Fractional fill and refresh lock
+
+**Fill target** adds fractional pacing on top of the multiplier. Set it to
+**Auto (detected display refresh)** (`fill_fps = -1` in the config or
+`openfg-cli control fill-fps -1`) to fill toward the display refresh with an
+average insertion rate between 1× and the maximum multiplier. For example, a
+60 fps source on 165 Hz with a 4× cap averages 2.75× presented frames (165 fps)
+using a balanced fractional cadence instead of jumping between 2× and 3×; a
+90 fps source averages about 1.83×. Explicit values such as `fill_fps = 120`
+work the same way toward that presented target.
+
+The effective fill target is clamped by **Max presented FPS** when both are
+set, and the multiplier remains the upper bound on frames inserted before each
+real frame. When a fill target is active, the activation gate uses it as the
+source threshold (with a tight 1% adaptive hysteresis band, or immediate start
+in capped mode); **Start below** still applies if it is stricter. A skipped
+interpolation pair or failed swapchain acquire carries a bounded amount of
+deferred credit forward, while stalls reset the accumulator instead of
+bursting. The control panel's **Refresh fill · 4x** preset sets this up for a
+high-refresh display.
+
+### VRR state detection (read-only)
+
+When the kernel/DRM exposes `vrr_capable` on the selected connector and
+`VRR_ENABLED` on its CRTC, the layer reads those properties alongside the
+display refresh and reports `vrr_capable`/`vrr_enabled` in `status.json`,
+benchmark metadata, the OSD, the control panel's live status and the overlay's
+detailed mode line. When VRR is enabled, the control panel suppresses its
+fixed-refresh cadence warning because the display follows the presented rate
+instead.
+
+This is observation only: OpenFG never writes DRM properties or changes VRR
+state (the compositor owns that), and it does not automatically change pacing.
+The state is read at swapchain creation and refreshed read-only about every two
+seconds, so compositor Automatic VRR activation on fullscreen is picked up
+without relaunching. It silently falls back to unknown/disabled in sandboxes
+where DRM is inaccessible.
 
 This is an efficiency control, not an input-latency reduction. For lower
 latency, use the highest source rate that still leaves room for 2x (for
@@ -602,7 +787,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `gpu` | `"auto"` | Interpolation GPU: `auto`, PCI address, device name or `vendor:device`. |
 | `cross_gpu` | `false` | Run on `gpu` and share frames with the display GPU over DMA-BUF. |
 | `multiplier` | `2` | Generated frames per real frame: 2, 3 or 4. |
-| `fill_fps` | `0` | Fill generated frames up to this presented frame rate. `0` = off. The multiplier still bounds frames per real frame. Live via OSD/control. |
+| `fill_fps` | `0` | Fractional fill target: `0` = off, `-1` = detected display refresh, or explicit `1`–`1000` presented fps. Clamped by `max_presented_fps`; the multiplier still bounds frames per real frame. Live via OSD/control. |
 | `overlay` | `false` | Show the customizable in-game FPS overlay. Live via OSD/tray/hotkey/control. |
 | `[overlay] position` | `"bottom-left"` | Overlay anchor: top/middle/bottom × left/center/right. |
 | `[overlay] margin` | `0` | Margin in pixels; `0` = automatic from text size. |
@@ -610,14 +795,18 @@ config, not a partial override, so copy the settings you want it to use.
 | `[overlay] size` | `0` | Bitmap scale `1`–`4`; `0` = automatic from frame height. |
 | `[overlay] font` | `"pixel"` | Built-in bitmap font: `pixel` (5×7) or `compact` (3×5 uppercase). |
 | `[overlay] detail` | `"normal"` | Item wording: `compact`, `normal` or `detailed`. |
-| `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate`, `overhead`. |
+| `[overlay] theme` | `"default"` | Neutral default palette, a user theme id from the themes folder, or a theme file path. See [docs/THEMING.md](docs/THEMING.md). |
+| `[overlay] single_line` | `false` | Join selected text items on one line with `|` separators. |
+| `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`. |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold` or `off`. |
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
 | `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds them on non-sRGB swapchains; `always` on every swapchain; `never` leaves the app's count. Some native Vulkan games (Path of Exile 2) crash if an sRGB swapchain's count changes. |
 | `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. Live via OSD/control. |
-| `max_presented_fps` | `0` | Presented-frame cap; also sets the automatic activation threshold when non-zero. `-1` = detected display refresh; `0` = off. Live via control. |
+| `max_presented_fps` | `0` | Presented-frame cap; clamps a fill target, otherwise sets the automatic activation threshold = cap / multiplier. `-1` = detected display refresh; `0` = off. Live via control. |
 | `present_timing` | `false` | Present-id/wait latency instrumentation. |
+| `benchmark` | `false` | Record per-frame CSV samples and a JSON summary while the layer is active. Live via OSD/GUI/control. |
+| `benchmark_path` | `""` | Benchmark path/prefix; empty = timestamped files under `$XDG_STATE_HOME/openfg/benchmark/`. |
 | `debug` | `false` | Per-frame logging to stderr. |
 | `[hotkeys] toggle_overlay` | `"Meta+Shift+O"` | Global overlay toggle registered by `openfg-tray`; empty disables. |
 | `[hotkeys] pause_generation` | `"Meta+Shift+G"` | Global pause/resume shortcut. |
@@ -631,8 +820,9 @@ config, not a partial override, so copy the settings you want it to use.
 Environment overrides: `OPENFG_ENABLE`, `OPENFG_GPU`, `OPENFG_CROSS_GPU`,
 `OPENFG_MULTIPLIER`, `OPENFG_FILL_FPS`, `OPENFG_TARGET_FPS`, `OPENFG_MAX_PRESENTED_FPS`,
 `OPENFG_PERFORMANCE_MODE`, `OPENFG_GENERATOR`, `OPENFG_PACING`,
-`OPENFG_EXTRA_SWAPCHAIN_IMAGES`, `OPENFG_PRESENT_TIMING`, `OPENFG_DEBUG`,
-`OPENFG_REFRESH`, `OPENFG_NO_UI_MASK` and `OPENFG_OVERLAY`.
+`OPENFG_EXTRA_SWAPCHAIN_IMAGES`, `OPENFG_PRESENT_TIMING`, `OPENFG_BENCHMARK`,
+`OPENFG_BENCHMARK_PATH`, `OPENFG_DEBUG`, `OPENFG_REFRESH`,
+`OPENFG_NO_UI_MASK` and `OPENFG_OVERLAY`.
 
 ### Launch options
 
@@ -660,6 +850,10 @@ OPENFG_TARGET_FPS=120 %command%
 # generating at most the multiplier's frames per real one
 OPENFG_FILL_FPS=144 %command%
 
+# Fractional refresh lock: fill to the detected display refresh up to the
+# multiplier (for example 60 fps -> 165 Hz at an average 2.75x with 4x)
+OPENFG_FILL_FPS=-1 %command%
+
 # Show real and generated frames per second over the game
 OPENFG_OVERLAY=1 %command%
 
@@ -668,6 +862,9 @@ OPENFG_LOG=/path/to/openfg.log %command%
 
 # Pin the generator and pacing
 OPENFG_GENERATOR=ffx OPENFG_PACING=capped %command%
+
+# Record benchmark CSV/JSON to an explicit prefix
+OPENFG_BENCHMARK=1 OPENFG_BENCHMARK_PATH=/tmp/openfg-bench/run %command%
 
 # Force debug logging
 OPENFG_DEBUG=1 %command%
@@ -759,25 +956,40 @@ Near term (layer and control panel):
       stable idle/restart rendering.
 - [x] Single-instance control panel with OSD child/command routing and clean
       OSD close/reopen lifecycle.
-- [ ] Overlay hardening: graphics-queue check/fallback, Vulkan validation pass
-      and automated layout/rendering tests.
-- [ ] CLI runtime parity: attach/detach and overlay layout commands in
+- [x] Overlay hardening: graphics-queue fallback and automated layout,
+      theme parsing and rendering tests.
+- [ ] Vulkan validation-layer smoke pass (layer not installed in the current
+      environment).
+- [x] CLI runtime parity: attach/detach and overlay layout/theme commands in
       `openfg-cli control`.
+- [x] Profile templates, overlay layout/theme fields in the profile editor
+      and shareable profile export/import (`.openfg-profile.json`).
+- [x] Local diagnostics/support bundle with file preview, optional
+      config/log/benchmark inclusion, redaction options and SHA-256 manifest.
+- [x] Optional read-only Steam/Proton library scan for saved-game process
+      discovery with confirmation-only adds and anti-cheat warnings.
 - [ ] Saved-game/profile polish: migrate legacy include-list entries (or
-      offer automatic profile creation) and expose overlay layout in the
-      profile editor.
-- [ ] Overlay extras: custom TTF fonts, item ordering/per-item detail,
-      frametime graph, 1% low and optional GPU/CPU metrics.
-- [ ] Benchmark/telemetry mode: live p50/p95, overhead, CSV/JSON export.
+      offer automatic profile creation).
+- [x] Overlay extras: single-line compact bar/preset, user-made theme files,
+      frametime graph and p99/1%/0.1% low telemetry items.
+- [ ] More overlay extras: custom TTF fonts, item ordering/per-item detail
+      and optional GPU/CPU metrics.
+- [x] Benchmark/telemetry mode: live p50/p95/p99, 1%/0.1% lows, jitter,
+      overhead, per-mode buckets, CSV/JSON export and partial checkpoints.
+- [x] Fractional adaptive pacing: auto display-refresh fill target, clamped
+      fractional fill, fill-aware gate with hysteresis, bounded deferred
+      credit and a Refresh fill preset.
+- [x] Read-only DRM VRR capability/enabled detection in status, benchmark
+      metadata and UI; fixed-refresh cadence hint is suppressed under VRR.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [ ] Reduce start/stop churn and improve frame pacing.
-- [ ] HDR/VRR-aware presentation and pacing.
+- [ ] HDR and automatic VRR-aware pacing policies.
 - [ ] Compatibility profiles: community-tested per-game recommendations.
 
 Packaging and QA:
 
-- [ ] Add the missing `scripts/uninstall-local.sh` referenced by
-      `docs/TESTING.md`.
+- [x] Add `scripts/uninstall-local.sh` (preserves user data by default,
+      `--purge` removes config/state/runtime data).
 - [ ] Validate on NVIDIA, Intel and RDNA1/RDNA2; HDR/10-bit swapchains,
       multi-monitor, Wayland/X11 and separate present queue families.
 - [ ] Publish AUR and Flatpak packages; verify `packaging/PKGBUILD` in a clean
@@ -936,6 +1148,11 @@ python3 tools/tile_bench.py --width 2560 --height 1440
 
 # Summarise one or more layer logs
 python3 tools/openfg-report.py raw/*.log --detail
+
+# Live benchmark mode (or set benchmark = true / OPENFG_BENCHMARK=1)
+openfg-cli control benchmark on
+# CSV and JSON are written to $XDG_STATE_HOME/openfg/benchmark/
+# or the configured benchmark_path; see docs/BENCHMARK.md
 ```
 
 Scaler checks:
@@ -1007,6 +1224,10 @@ cmake --build build -j"$(nproc)"
 # per-user, no root
 scripts/install-local.sh
 scripts/install-gui.sh
+
+# remove the per-user install (keeps config/state; --purge removes them too)
+scripts/uninstall-local.sh
+# scripts/uninstall-local.sh --purge
 
 # or system-wide
 sudo cmake --install build --prefix /usr/local
@@ -1097,7 +1318,10 @@ Flatpak packages are not published yet.
 | [docs/TESTING.md](docs/TESTING.md) | Install checks, test matrix, reporting checklist |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Build/test workflow, licensing rules and pull-request checklist |
 | [docs/VIDEO.md](docs/VIDEO.md) | mpv setup, scene-cut guard, video limitations |
+| [docs/OVERLAY.md](docs/OVERLAY.md) | Overlay layout, items, single-line preset and user themes |
+| [docs/THEMING.md](docs/THEMING.md) | Authoring guide for user-made overlay themes |
 | [docs/REPORTING.md](docs/REPORTING.md) | Layer-log metrics and `openfg-report` |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Live benchmark/telemetry mode, CSV/JSON fields and methodology |
 | [docs/MODEL-CONTRACT.md](docs/MODEL-CONTRACT.md) | Neural model package and fixed test-vector contract |
 | [docs/SCALER.md](docs/SCALER.md) | Companion scaler architecture, capture backends, upscaler interfaces |
 | [tools/scaler-lab/DATASET.md](tools/scaler-lab/DATASET.md) | scaler-lab dataset schema and capture protocol |

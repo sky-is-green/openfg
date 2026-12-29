@@ -82,6 +82,7 @@ namespace {
         {'(', {0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02}},
         {')', {0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08}},
         {'%', {0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03}},
+        {'|', {0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
     };
 
     constexpr CompactGlyph kCompactGlyphs[] = {
@@ -130,6 +131,7 @@ namespace {
         {'(', {0x1, 0x2, 0x2, 0x2, 0x1}},
         {')', {0x4, 0x2, 0x2, 0x2, 0x4}},
         {'%', {0x5, 0x1, 0x2, 0x4, 0x5}},
+        {'|', {0x2, 0x2, 0x2, 0x2, 0x2}},
     };
 
     std::string formatDouble(double value, const char* format) {
@@ -158,20 +160,32 @@ namespace {
         return "idle";
     }
 
-    std::string buildOverlayText(
+    bool useCompactFont(const std::string& font);
+    uint32_t glyphHeight(const std::string& font);
+    const PixelGlyph* findPixelGlyph(char character);
+    const CompactGlyph* findCompactGlyph(char character);
+
+    std::vector<std::string> buildOverlaySegments(
         const OverlayInfo& info,
         const openfg::config::OverlayOptions& options,
         uint32_t real,
-        uint32_t generated
+        uint32_t generated,
+        const OverlayTelemetry& telemetry
     ) {
         const int detail = options.detail == "compact" ? 0
             : options.detail == "detailed" ? 2 : 1;
         const uint32_t total = real + generated;
-        std::string text;
+        std::vector<std::string> segments;
         auto addLine = [&](const std::string& line) {
-            if (!text.empty())
-                text.push_back('\n');
-            text += line;
+            segments.push_back(line);
+        };
+        auto metric = [&](double value, const char* format,
+                          const char* suffix, const std::string& label) {
+            if (telemetry.samples == 0)
+                return label.empty() ? std::string("--")
+                    : label + " --";
+            const std::string rendered = formatDouble(value, format) + suffix;
+            return label.empty() ? rendered : label + " " + rendered;
         };
         for (const auto& item : options.items) {
             if (item == "fps") {
@@ -208,6 +222,15 @@ namespace {
                 else
                     addLine("real frame " + formatDouble(ms, "%.1f") +
                         " ms (" + std::to_string(real) + " fps)");
+            } else if (item == "p99") {
+                addLine(metric(telemetry.p99Ms, "%.1f", " ms",
+                    detail == 0 ? "" : detail == 1 ? "p99" : "frame p99"));
+            } else if (item == "low1") {
+                addLine(metric(telemetry.low1Fps, "%.0f", " fps",
+                    detail == 0 ? "1%" : "1% low"));
+            } else if (item == "low01") {
+                addLine(metric(telemetry.low01Fps, "%.0f", " fps",
+                    detail == 0 ? "0.1%" : "0.1% low"));
             } else if (item == "mode") {
                 if (detail == 0) {
                     addLine(std::to_string(info.multiplier) + "x");
@@ -227,12 +250,17 @@ namespace {
                     line += info.crossGpu ? " / cross-GPU" : " / same-GPU";
                     if (info.videoSafe)
                         line += " / video-safe";
+                    if (info.vrrEnabled)
+                        line += " / VRR active";
+                    else if (info.vrrCapable)
+                        line += " / VRR capable";
                     addLine(line);
                 }
             } else if (item == "state") {
                 addLine(overlayStatus(info, detail));
             } else if (item == "fill") {
-                const std::string value = info.fillFps > 0
+                const std::string value = info.fillFps < 0
+                    ? "auto" : info.fillFps > 0
                     ? std::to_string(info.fillFps) : "off";
                 if (detail == 0)
                     addLine(value);
@@ -240,10 +268,11 @@ namespace {
                     addLine("fill " + value);
                 else
                     addLine("fill target " + value +
-                        (info.fillFps > 0 ? " fps" : ""));
+                        (info.fillFps > 0 ? " fps"
+                         : info.fillFps < 0 ? " (refresh)" : ""));
             } else if (item == "gate") {
                 const bool off = info.targetFps == 0 &&
-                    info.maxPresentedFps == 0;
+                    info.maxPresentedFps == 0 && info.fillFps == 0;
                 const std::string below = info.targetFps > 0
                     ? std::to_string(info.targetFps) : "auto";
                 const std::string cap = info.maxPresentedFps < 0 ? "auto"
@@ -282,8 +311,85 @@ namespace {
                     addLine("layer overhead " +
                         formatDouble(info.overheadMs, "%.2f") + " ms");
             }
+            // "graph" has no text segment; renderOverlayFrame draws it.
         }
-        return text;
+        return segments;
+    }
+
+    bool hasOverlayGraph(const openfg::config::OverlayOptions& options) {
+        return std::find(options.items.begin(), options.items.end(), "graph") !=
+            options.items.end();
+    }
+
+    uint32_t parseColorChannel(uint32_t color, uint32_t shift) {
+        return (color >> shift) & 0xffu;
+    }
+
+    void writePixel(std::vector<uint8_t>& rgba, uint32_t width,
+        uint32_t height, uint32_t x, uint32_t y, uint32_t color) {
+        if (x >= width || y >= height)
+            return;
+        const size_t offset = (static_cast<size_t>(y) * width + x) * 4;
+        rgba[offset + 0] = static_cast<uint8_t>(parseColorChannel(color, 24));
+        rgba[offset + 1] = static_cast<uint8_t>(parseColorChannel(color, 16));
+        rgba[offset + 2] = static_cast<uint8_t>(parseColorChannel(color, 8));
+        rgba[offset + 3] = static_cast<uint8_t>(parseColorChannel(color, 0));
+    }
+
+    std::vector<std::string> splitOverlayLines(const std::string& text) {
+        std::vector<std::string> lines;
+        size_t start = 0;
+        while (true) {
+            const size_t newline = text.find('\n', start);
+            if (newline == std::string::npos) {
+                lines.push_back(text.substr(start));
+                break;
+            }
+            lines.push_back(text.substr(start, newline - start));
+            start = newline + 1;
+        }
+        return lines;
+    }
+
+    template <typename SetPixel>
+    void drawGlyphLines(const std::vector<std::string>& lines,
+        uint32_t scale, const std::string& font, uint32_t originX,
+        uint32_t originY, SetPixel setPixel) {
+        const bool compact = useCompactFont(font);
+        const uint32_t glyphWidth = compact ? kCompactWidth : kPixelWidth;
+        const uint32_t glyphHeightValue = compact ? kCompactHeight : kPixelHeight;
+        const uint32_t advance = (glyphWidth + 1) * scale;
+        const uint32_t lineStep = (glyphHeightValue + 1) * scale;
+        for (size_t lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+            const auto& line = lines[lineIndex];
+            for (size_t i = 0; i < line.size(); i++) {
+                if (line[i] == ' ')
+                    continue;
+                std::array<uint8_t, 8> rows{};
+                if (compact) {
+                    const auto* glyph = findCompactGlyph(line[i]);
+                    if (!glyph)
+                        continue;
+                    for (uint32_t row = 0; row < kCompactHeight; row++)
+                        rows[row] = glyph->rows[row];
+                } else {
+                    const auto* glyph = findPixelGlyph(line[i]);
+                    if (!glyph)
+                        continue;
+                    for (uint32_t row = 0; row < kPixelHeight; row++)
+                        rows[row] = glyph->rows[row];
+                }
+                for (uint32_t y = 0; y < glyphHeightValue * scale; y++) {
+                    const uint8_t bits = rows[y / scale];
+                    for (uint32_t x = 0; x < glyphWidth * scale; x++) {
+                        if (!((bits >> (glyphWidth - 1 - x / scale)) & 1))
+                            continue;
+                        setPixel(originX + static_cast<uint32_t>(i) * advance + x,
+                            originY + static_cast<uint32_t>(lineIndex) * lineStep + y);
+                    }
+                }
+            }
+        }
     }
 
     bool useCompactFont(const std::string& font) {
@@ -388,6 +494,197 @@ OverlayText drawOverlayText(const std::string& text, uint32_t scale,
     return out;
 }
 
+OverlayTelemetry computeOverlayTelemetry(
+    const std::vector<double>& frameIntervalsMs) {
+    OverlayTelemetry result;
+    result.samples = frameIntervalsMs.size();
+    if (frameIntervalsMs.empty())
+        return result;
+
+    std::vector<double> sorted = frameIntervalsMs;
+    std::sort(sorted.begin(), sorted.end());
+    auto percentile = [&](double fraction) {
+        const size_t index = std::min(sorted.size() - 1,
+            static_cast<size_t>(fraction *
+                static_cast<double>(sorted.size() - 1)));
+        return sorted[index];
+    };
+    result.p50Ms = percentile(0.50);
+    result.p95Ms = percentile(0.95);
+    result.p99Ms = percentile(0.99);
+    auto lowFps = [&](double fraction) {
+        size_t count = static_cast<size_t>(
+            std::ceil(fraction * static_cast<double>(sorted.size())));
+        count = std::clamp<size_t>(count, 1, sorted.size());
+        double total = 0.0;
+        for (size_t i = sorted.size() - count; i < sorted.size(); i++)
+            total += sorted[i];
+        return total > 0.0
+            ? static_cast<double>(count) * 1000.0 / total : 0.0;
+    };
+    result.low1Fps = lowFps(0.01);
+    result.low01Fps = lowFps(0.001);
+    double jitterTotal = 0.0;
+    for (size_t i = 1; i < frameIntervalsMs.size(); i++)
+        jitterTotal += std::abs(frameIntervalsMs[i] - frameIntervalsMs[i - 1]);
+    result.jitterMs = frameIntervalsMs.size() > 1
+        ? jitterTotal / static_cast<double>(frameIntervalsMs.size() - 1)
+        : 0.0;
+    return result;
+}
+
+std::string formatOverlayText(const OverlayInfo& info,
+    const openfg::config::OverlayOptions& options, uint32_t real,
+    uint32_t generated, const OverlayTelemetry& telemetry) {
+    const auto segments = buildOverlaySegments(
+        info, options, real, generated, telemetry);
+    if (segments.empty())
+        return {};
+    const std::string separator = options.singleLine ? " | " : "\n";
+    std::string text;
+    for (size_t i = 0; i < segments.size(); i++) {
+        if (i)
+            text += separator;
+        text += segments[i];
+    }
+    return text;
+}
+
+OverlayImage renderOverlayFrame(const OverlayInfo& info,
+    const openfg::config::OverlayOptions& options, uint32_t real,
+    uint32_t generated, const OverlayTelemetry& telemetry,
+    const openfg::config::OverlayTheme& theme,
+    const std::vector<double>& frameHistory, uint32_t scale) {
+    OverlayImage image;
+    const bool graph = hasOverlayGraph(options);
+    const std::string text = formatOverlayText(
+        info, options, real, generated, telemetry);
+    if (text.empty() && !graph)
+        return image;
+
+    scale = scale > 0 ? scale : (options.size > 0 ? options.size : 2);
+    scale = std::max(1u, scale);
+    const bool compact = useCompactFont(options.font);
+    const uint32_t glyphWidth = compact ? kCompactWidth : kPixelWidth;
+    const uint32_t glyphHeightValue = compact ? kCompactHeight : kPixelHeight;
+    const std::vector<std::string> lines = text.empty()
+        ? std::vector<std::string>{} : splitOverlayLines(text);
+    size_t columns = 0;
+    for (const auto& line : lines)
+        columns = std::max(columns, line.size());
+
+    const uint32_t textInnerWidth = columns > 0
+        ? ((static_cast<uint32_t>(columns) * (glyphWidth + 1) - 1) * scale)
+        : 0;
+    const uint32_t textInnerHeight = lines.empty() ? 0
+        : (static_cast<uint32_t>(
+            lines.size() * glyphHeightValue + (lines.size() - 1)) * scale);
+    const uint32_t graphHeight = graph ? 12 * scale : 0;
+    const uint32_t graphWidth = graph
+        ? std::max<uint32_t>(textInnerWidth, 60 * scale) : 0;
+    const uint32_t innerWidth = std::max(textInnerWidth, graphWidth);
+    const uint32_t gap = graph && textInnerHeight > 0 ? 2 * scale : 0;
+    const uint32_t padding = kPadding * scale;
+    image.width = innerWidth + 2 * padding;
+    image.height = 2 * padding + textInnerHeight + gap + graphHeight;
+    if (image.width == 0 || image.height == 0)
+        return image;
+
+    image.rgba.resize(
+        static_cast<size_t>(image.width) * image.height * 4);
+    for (uint32_t y = 0; y < image.height; y++) {
+        for (uint32_t x = 0; x < image.width; x++)
+            writePixel(image.rgba, image.width, image.height, x, y,
+                theme.background);
+    }
+    if (!lines.empty()) {
+        drawGlyphLines(lines, scale, options.font, padding, padding,
+            [&](uint32_t x, uint32_t y) {
+                writePixel(image.rgba, image.width, image.height, x, y,
+                    theme.text);
+            });
+    }
+    if (graph) {
+        // Dotmap: one dot per time slot at the frame's relative height.
+        const uint32_t graphTop = padding + textInnerHeight + gap;
+        const uint32_t columns = graphWidth / scale;
+        const uint32_t rows = 12;
+        if (!frameHistory.empty() && columns > 0 && rows > 0) {
+            const size_t sampleCount = std::min<size_t>(
+                frameHistory.size(), columns);
+            const size_t first = frameHistory.size() - sampleCount;
+            double minMs = frameHistory[first];
+            double maxMs = frameHistory[first];
+            for (size_t i = first + 1; i < frameHistory.size(); i++) {
+                minMs = std::min(minMs, frameHistory[i]);
+                maxMs = std::max(maxMs, frameHistory[i]);
+            }
+            const double range = maxMs - minMs;
+            const uint32_t firstColumn = columns -
+                static_cast<uint32_t>(sampleCount);
+            auto drawLine = [&](uint32_t x0, uint32_t y0,
+                                uint32_t x1, uint32_t y1) {
+                int x = static_cast<int>(x0);
+                int y = static_cast<int>(y0);
+                const int endX = static_cast<int>(x1);
+                const int endY = static_cast<int>(y1);
+                const int dx = std::abs(endX - x);
+                const int dy = -std::abs(endY - y);
+                const int sx = x < endX ? 1 : -1;
+                const int sy = y < endY ? 1 : -1;
+                int error = dx + dy;
+                while (true) {
+                    if (x >= 0 && y >= 0)
+                        writePixel(image.rgba, image.width, image.height,
+                            static_cast<uint32_t>(x),
+                            static_cast<uint32_t>(y), theme.graph);
+                    if (x == endX && y == endY)
+                        break;
+                    const int doubled = error * 2;
+                    if (doubled >= dy) {
+                        error += dy;
+                        x += sx;
+                    }
+                    if (doubled <= dx) {
+                        error += dx;
+                        y += sy;
+                    }
+                }
+            };
+            bool havePrevious = false;
+            uint32_t previousX = 0;
+            uint32_t previousY = 0;
+            for (size_t i = 0; i < sampleCount; i++) {
+                const double value = frameHistory[first + i];
+                const double norm = range > 0.001
+                    ? std::clamp((value - minMs) / range, 0.0, 1.0)
+                    : 0.0;
+                const uint32_t row = static_cast<uint32_t>(std::lround(
+                    norm * static_cast<double>(rows - 1)));
+                const uint32_t pointX = padding +
+                    (firstColumn + static_cast<uint32_t>(i)) * scale +
+                    scale / 2;
+                const uint32_t pointY = graphTop +
+                    (rows - 1 - row) * scale + scale / 2;
+                if (havePrevious) {
+                    drawLine(previousX, previousY, pointX, pointY);
+                } else {
+                    writePixel(image.rgba, image.width, image.height,
+                        pointX, pointY, theme.graph);
+                }
+                previousX = pointX;
+                previousY = pointY;
+                havePrevious = true;
+            }
+        }
+    }
+    return image;
+}
+
+bool queueFamilySupportsOverlay(VkQueueFlags flags) {
+    return (flags & VK_QUEUE_GRAPHICS_BIT) != 0;
+}
+
 void Overlay::frame(
     const LayerDeviceFns& fns,
     uint32_t generated,
@@ -398,6 +695,19 @@ void Overlay::frame(
     const openfg::config::OverlayOptions& options
 ) {
     const auto now = std::chrono::steady_clock::now();
+    if (m_lastFrameSample != std::chrono::steady_clock::time_point{}) {
+        const double frameMs =
+            std::chrono::duration<double, std::milli>(
+                now - m_lastFrameSample).count();
+        if (frameMs > 0.0 && frameMs < 500.0) {
+            m_frameHistory.push_back(frameMs);
+            while (m_frameHistory.size() > 600)
+                m_frameHistory.pop_front();
+        } else if (frameMs >= 500.0) {
+            m_frameHistory.clear();
+        }
+    }
+    m_lastFrameSample = now;
     if (m_rateSince == std::chrono::steady_clock::time_point{}) {
         m_rateSince = now;
         m_windowReal = 0;
@@ -428,6 +738,8 @@ void Overlay::frame(
         m_lastInfo.performanceMode != info.performanceMode ||
         m_lastInfo.videoSafe != info.videoSafe ||
         m_lastInfo.crossGpu != info.crossGpu ||
+        m_lastInfo.vrrCapable != info.vrrCapable ||
+        m_lastInfo.vrrEnabled != info.vrrEnabled ||
         m_lastInfo.multiplier != info.multiplier ||
         m_lastInfo.fillFps != info.fillFps ||
         m_lastInfo.targetFps != info.targetFps ||
@@ -442,6 +754,17 @@ void Overlay::frame(
     if (!m_haveOptions || !(m_lastOptions == options)) {
         m_lastOptions = options;
         m_haveOptions = true;
+        if (!m_themeLoaded || m_themeId != options.theme) {
+            const auto loaded =
+                openfg::config::loadOverlayTheme(options.theme);
+            m_theme = loaded.theme;
+            m_themeId = options.theme;
+            m_themeLoaded = true;
+            if (!loaded.error.empty()) {
+                std::fprintf(stderr, "[openfg] overlay theme: %s; using "
+                    "the default palette\n", loaded.error.c_str());
+            }
+        }
         m_dirty = true;
     }
     if (m_lastExtent.width != extent.width ||
@@ -452,68 +775,57 @@ void Overlay::frame(
     if (!m_enabled || !m_dirty)
         return;
 
-    const std::string text = buildOverlayText(
-        m_lastInfo, m_lastOptions, m_lastReal, m_lastGenerated);
-    if (text.empty()) {
-        m_text = {};
-        m_dirty = false;
-        return;
-    }
+    const std::vector<double> history(
+        m_frameHistory.begin(), m_frameHistory.end());
+    m_telemetry = computeOverlayTelemetry(history);
     const uint32_t scale = options.size > 0
         ? options.size
         : std::max(2u, extent.height / 360u);
-    auto pixels = drawOverlayText(text, scale, options.font);
-    if (pixels.width == 0 || pixels.height == 0 ||
-        pixels.width > extent.width || pixels.height > extent.height) {
-        m_text = {};
+    const auto image = renderOverlayFrame(m_lastInfo, m_lastOptions,
+        m_lastReal, m_lastGenerated, m_telemetry, m_theme, history, scale);
+    if (image.width == 0 || image.height == 0 ||
+        image.width > extent.width || image.height > extent.height) {
+        m_image = {};
         m_dirty = false;
         return;
     }
 
     const uint32_t autoMargin = glyphHeight(options.font) * scale;
     uint32_t margin = options.margin > 0 ? options.margin : autoMargin;
-    const uint32_t maxMarginX = (extent.width - pixels.width) / 2;
-    const uint32_t maxMarginY = (extent.height - pixels.height) / 2;
+    const uint32_t maxMarginX = (extent.width - image.width) / 2;
+    const uint32_t maxMarginY = (extent.height - image.height) / 2;
     const uint32_t marginX = std::min(margin, maxMarginX);
     const uint32_t marginY = std::min(margin, maxMarginY);
     const auto& position = options.position;
     uint32_t x = marginX;
     uint32_t y = marginY;
     if (position.find("center") != std::string::npos) {
-        x = (extent.width - pixels.width) / 2;
+        x = (extent.width - image.width) / 2;
         if (position.find("middle") != std::string::npos)
-            y = (extent.height - pixels.height) / 2;
+            y = (extent.height - image.height) / 2;
         else if (position.find("bottom") != std::string::npos)
-            y = extent.height - pixels.height - marginY;
+            y = extent.height - image.height - marginY;
     } else {
         if (position.find("right") != std::string::npos)
-            x = extent.width - pixels.width - marginX;
+            x = extent.width - image.width - marginX;
         if (position.find("middle") != std::string::npos)
-            y = (extent.height - pixels.height) / 2;
+            y = (extent.height - image.height) / 2;
         else if (position.find("bottom") != std::string::npos)
-            y = extent.height - pixels.height - marginY;
+            y = extent.height - image.height - marginY;
     }
     m_rect[0] = static_cast<float>(x);
     m_rect[1] = static_cast<float>(y);
-    m_rect[2] = static_cast<float>(pixels.width);
-    m_rect[3] = static_cast<float>(pixels.height);
+    m_rect[2] = static_cast<float>(image.width);
+    m_rect[3] = static_cast<float>(image.height);
     m_opacity = static_cast<float>(std::min(100u, options.opacity)) / 100.0f;
 
-    const size_t size = pixels.ink.size() * 4;
+    const size_t size = image.rgba.size();
     if (!createBuffer(fns, size)) {
-        m_text = {};
+        m_image = {};
         m_dirty = false;
         return;
     }
-    std::vector<uint8_t> bytes(size);
-    for (size_t i = 0; i < pixels.ink.size(); i++) {
-        const uint8_t value = pixels.ink[i] ? 255 : 0;
-        bytes[i * 4 + 0] = value;
-        bytes[i * 4 + 1] = value;
-        bytes[i * 4 + 2] = value;
-        bytes[i * 4 + 3] = 255;
-    }
-    std::memcpy(m_pixels, bytes.data(), size);
+    std::memcpy(m_pixels, image.rgba.data(), size);
     if (const auto flush = reinterpret_cast<PFN_vkFlushMappedMemoryRanges>(
             fns.gdpa(fns.device, "vkFlushMappedMemoryRanges"))) {
         VkMappedMemoryRange range{};
@@ -529,14 +841,13 @@ void Overlay::frame(
         m_graphicsExtent.height != extent.height ||
         m_graphicsImages != images) {
         if (!createGraphics(fns, format, extent, images)) {
-            m_text = {};
+            m_image = {};
             m_dirty = false;
             return;
         }
     }
-    m_text.width = pixels.width;
-    m_text.height = pixels.height;
-    m_text.ink.clear();
+    m_image.width = image.width;
+    m_image.height = image.height;
     m_dirty = false;
 }
 
@@ -1106,7 +1417,7 @@ void Overlay::destroy(const LayerDeviceFns& fns) {
         fns.deviceWaitIdle(fns.device);
     destroyGraphics(fns);
     destroyBuffer(fns);
-    m_text = {};
+    m_image = {};
     // Keep the rate counters across a swapchain-state reset, but force the
     // text to be rebuilt with fresh resources on the next frame.
     m_dirty = true;

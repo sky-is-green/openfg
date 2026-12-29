@@ -532,8 +532,13 @@ bool validate(const Config& config, std::string& error) {
         error = "openfg.gpu must not contain whitespace";
         return false;
     }
-    if (config.fillFps < 0.0 || config.fillFps > 1000.0) {
-        error = "openfg.fill_fps must be between 0 and 1000";
+    if (config.fillFps < -1.0 || config.fillFps > 1000.0) {
+        error = "openfg.fill_fps must be -1 (display refresh), 0 (off) "
+            "or between 1 and 1000";
+        return false;
+    }
+    if (config.benchmarkPath.find_first_of("\r\n") != std::string::npos) {
+        error = "openfg.benchmark_path must be a single-line path";
         return false;
     }
     auto validHotkey = [](const std::string& value) {
@@ -597,13 +602,18 @@ bool validate(const Config& config, std::string& error) {
         error = "overlay.detail must be compact, normal or detailed";
         return false;
     }
+    if (overlay.theme.size() > 256 ||
+        overlay.theme.find_first_of("\r\n") != std::string::npos) {
+        error = "overlay.theme must be a single-line name or path";
+        return false;
+    }
     if (overlay.items.empty()) {
         error = "overlay.items must contain at least one item";
         return false;
     }
     static const std::set<std::string> overlayItems{
-        "fps", "real_fps", "gen_fps", "frametime", "mode", "state",
-        "fill", "gate", "overhead"
+        "fps", "real_fps", "gen_fps", "frametime", "p99", "low1",
+        "low01", "mode", "state", "fill", "gate", "overhead", "graph"
     };
     for (const auto& item : overlay.items) {
         if (!overlayItems.count(item)) {
@@ -771,9 +781,11 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "openfg.target_fps", "openfg.max_presented_fps",
             "openfg.performance_mode", "openfg.generator", "openfg.pacing",
             "openfg.extra_swapchain_images",
-            "openfg.present_timing", "openfg.debug",
+            "openfg.present_timing", "openfg.benchmark",
+            "openfg.benchmark_path", "openfg.debug",
             "overlay.position", "overlay.margin", "overlay.opacity",
             "overlay.size", "overlay.font", "overlay.detail",
+            "overlay.theme", "overlay.single_line",
             "overlay.items",
             "processes.include", "processes.exclude",
             "video.processes", "video.multiplier", "video.target_fps",
@@ -793,7 +805,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
 
         std::string error;
         Config& config = result.config;
-        unsigned fillFps{0};
+        int fillFps{0};
         if (!getBool(values, "openfg", "enabled", config.enabled, error) ||
             !getString(values, "openfg", "gpu", config.gpu, error) ||
             !getBool(values, "openfg", "cross_gpu", config.crossGpu, error) ||
@@ -806,8 +818,11 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getString(values, "openfg", "extra_swapchain_images",
                 config.extraSwapchainImages, error) ||
             !getBool(values, "openfg", "present_timing", config.presentTiming, error) ||
+            !getBool(values, "openfg", "benchmark", config.benchmark, error) ||
+            !getString(values, "openfg", "benchmark_path",
+                config.benchmarkPath, error) ||
             !getBool(values, "openfg", "debug", config.debug, error) ||
-            !getUnsigned(values, "openfg", "fill_fps", fillFps, error) ||
+            !getInt(values, "openfg", "fill_fps", fillFps, error) ||
             !getBool(values, "openfg", "overlay", config.overlay, error) ||
             !getString(values, "overlay", "position",
                 config.overlayOptions.position, error) ||
@@ -821,6 +836,10 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
                 config.overlayOptions.font, error) ||
             !getString(values, "overlay", "detail",
                 config.overlayOptions.detail, error) ||
+            !getString(values, "overlay", "theme",
+                config.overlayOptions.theme, error) ||
+            !getBool(values, "overlay", "single_line",
+                config.overlayOptions.singleLine, error) ||
             !getStringArray(values, "overlay", "items",
                 config.overlayOptions.items, error) ||
             !getStringArray(values, "video", "processes", config.video.processes, error) ||
@@ -889,10 +908,11 @@ LoadResult load(const std::filesystem::path& path) {
             result.warnings.push_back("OPENFG_MULTIPLIER must be 2, 3 or 4; ignored");
     }
     if (const auto value = envInt("OPENFG_FILL_FPS"); value) {
-        if (*value >= 0 && *value <= 1000)
+        if (*value >= -1 && *value <= 1000)
             config.fillFps = static_cast<double>(*value);
         else
-            result.warnings.push_back("OPENFG_FILL_FPS must be between 0 and 1000; ignored");
+            result.warnings.push_back(
+                "OPENFG_FILL_FPS must be -1, 0 or between 1 and 1000; ignored");
     }
     if (const auto value = envBool("OPENFG_OVERLAY"); value)
         config.overlay = *value;
@@ -940,6 +960,10 @@ LoadResult load(const std::filesystem::path& path) {
     }
     if (const auto value = envBool("OPENFG_PRESENT_TIMING"); value)
         config.presentTiming = *value;
+    if (const auto value = envBool("OPENFG_BENCHMARK"); value)
+        config.benchmark = *value;
+    if (const char* path = std::getenv("OPENFG_BENCHMARK_PATH"); path && *path)
+        config.benchmarkPath = path;
     if (const auto value = envBool("OPENFG_DEBUG"); value)
         config.debug = *value;
 
@@ -1164,6 +1188,11 @@ bool matchesVideoProfile(const Config& config,
     return listMatches(config.video.processes, names);
 }
 
+std::filesystem::path profilePathFor(
+    const std::vector<std::string>& names) {
+    return profilePath(names);
+}
+
 bool savedGameMatches(const std::vector<std::string>& names) {
     if (names.empty())
         return false;
@@ -1252,22 +1281,22 @@ cross_gpu = false
 # Generated frames per real frame: 2, 3 or 4.
 multiplier = 2
 
-# Fill generated frames up to this presented frame rate. 0 = off. The
-# multiplier above still bounds the generated frames per real frame.
+# Fill generated frames to this presented rate: 0 = off, -1 = detected display
+# refresh (fractional pacing up to the multiplier), or an explicit 1..1000 fps.
+# The multiplier above remains the max generated frames per real frame.
 fill_fps = 0
 
 # Show the diagnostic overlay (real and generated frames per second).
 overlay = false
 
-# Manual activation threshold. 0 = no manual threshold; the presented cap
-# still applies. The effective threshold is min(target_fps,
-# max_presented_fps / multiplier). Above it, the layer stays off.
+# Manual activation threshold. 0 = no manual threshold; the fill target or
+# presented cap still applies. Above the effective threshold the layer stays
+# off.
 target_fps = 0
 
-# Cap presented frames per second and set the automatic activation threshold:
-# source threshold = this value / multiplier. -1 = detected display refresh
-# (recommended for efficiency), 0 = off (always generate), or an explicit
-# value such as 165.
+# Cap presented frames per second. -1 = detected display refresh, 0 = off, or
+# an explicit value such as 165. With fill_fps active this clamps the fill
+# target; otherwise it sets the automatic source gate = this / multiplier.
 max_presented_fps = 0
 
 # Half-resolution flow: for flow it also narrows refinement; for ffx it runs
@@ -1295,6 +1324,16 @@ extra_swapchain_images = "auto"
 # presents, so leave it off for normal use.
 present_timing = false
 
+# Record benchmark mode while active: per-frame CSV samples plus a JSON
+# summary with p50/p95/p99 frame times, 1%/0.1% lows, jitter, overhead and
+# per-mode buckets. Can also be toggled live from the OSD, CLI control file or
+# the control panel. Requires the layer to be active.
+benchmark = false
+
+# Benchmark CSV/JSON path or prefix. Empty = automatic file under
+# $XDG_STATE_HOME/openfg/benchmark/. A .csv or .json suffix selects the pair.
+benchmark_path = ""
+
 # Log generated frames and present results to stderr.
 debug = false
 
@@ -1318,8 +1357,17 @@ font = "pixel"
 # How much each item prints: "compact", "normal" or "detailed".
 detail = "normal"
 
-# One line per selected item, in this order. Anything omitted is hidden.
-# Items: fps, real_fps, gen_fps, frametime, mode, state, fill, gate, overhead.
+# User-made theme id or path. "default" is the neutral black/white palette.
+# Theme files are simple TOML; see docs/THEMING.md and ~/.config/openfg/themes/.
+theme = "default"
+
+# Join the selected text items on one line ("a | b | c") instead of one line
+# per item.
+single_line = false
+
+# One line per selected item (or pipe-separated with single_line), in order.
+# Items: fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
+#        fill, gate, overhead, graph.
 items = ["fps", "mode", "state"]
 
 [video]
@@ -1390,7 +1438,8 @@ std::string toToml(const Config& config) {
     result += "gpu = " + quote(config.gpu) + "\n";
     result += std::string("cross_gpu = ") + (config.crossGpu ? "true" : "false") + "\n";
     result += "multiplier = " + std::to_string(config.multiplier) + "\n";
-    result += "fill_fps = " + std::to_string(static_cast<unsigned>(config.fillFps)) + "\n";
+    result += "fill_fps = " + std::to_string(
+        static_cast<long long>(std::llround(config.fillFps))) + "\n";
     result += std::string("overlay = ") + (config.overlay ? "true" : "false") + "\n";
     result += "target_fps = " + std::to_string(config.targetFps) + "\n";
     result += "max_presented_fps = " + std::to_string(config.maxPresentedFps) + "\n";
@@ -1401,6 +1450,9 @@ std::string toToml(const Config& config) {
     result += "extra_swapchain_images = " + quote(config.extraSwapchainImages) + "\n";
     result += std::string("present_timing = ") +
         (config.presentTiming ? "true" : "false") + "\n";
+    result += std::string("benchmark = ") +
+        (config.benchmark ? "true" : "false") + "\n";
+    result += "benchmark_path = " + quote(config.benchmarkPath) + "\n";
     result += std::string("debug = ") + (config.debug ? "true" : "false") + "\n\n";
     result += "[overlay]\n";
     result += "position = " + quote(config.overlayOptions.position) + "\n";
@@ -1409,6 +1461,9 @@ std::string toToml(const Config& config) {
     result += "size = " + std::to_string(config.overlayOptions.size) + "\n";
     result += "font = " + quote(config.overlayOptions.font) + "\n";
     result += "detail = " + quote(config.overlayOptions.detail) + "\n";
+    result += "theme = " + quote(config.overlayOptions.theme) + "\n";
+    result += std::string("single_line = ") +
+        (config.overlayOptions.singleLine ? "true" : "false") + "\n";
     result += "items = " + list(config.overlayOptions.items) + "\n\n";
     result += "[video]\n";
     result += "processes = " + list(config.video.processes) + "\n";

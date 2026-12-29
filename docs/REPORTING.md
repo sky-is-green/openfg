@@ -3,6 +3,12 @@
 `tools/openfg-report.py` summarises the layer log without opening the raw
 file. It parses `session:`, `perf:`, `path:`, `adaptive:` and startup lines.
 
+For new measurement runs, prefer the structured benchmark mode
+([BENCHMARK.md](BENCHMARK.md)): it writes a per-frame CSV and a JSON summary
+with percentiles, 1%/0.1% lows, jitter, overhead and per-mode buckets without
+requiring `debug = true`. The log report remains useful for existing captures,
+gate churn analysis and debugging.
+
 ## Usage
 
 ```sh

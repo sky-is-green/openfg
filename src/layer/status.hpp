@@ -19,6 +19,24 @@ struct Status {
     int maxPresentedFps{0};
     std::string generator{"ffx"};
     bool performanceMode{false};
+    bool vrrCapable{false};
+    bool vrrEnabled{false};
+
+    // Benchmark/telemetry recording (live rolling window while active).
+    bool benchmark{false};
+    std::string benchmarkCsv;
+    std::string benchmarkJson;
+    unsigned long long benchmarkSamples{0};
+    double benchmarkAppFps{0.0};
+    double benchmarkPresentedFps{0.0};
+    double benchmarkP50Ms{0.0};
+    double benchmarkP95Ms{0.0};
+    double benchmarkP99Ms{0.0};
+    double benchmarkLow1Fps{0.0};
+    double benchmarkLow01Fps{0.0};
+    double benchmarkJitterMs{0.0};
+    double benchmarkOverheadMs{0.0};
+    double benchmarkOverheadP95Ms{0.0};
 };
 
 /// Write the current layer state for the tray indicator and OSD.

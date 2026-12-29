@@ -37,6 +37,8 @@ performance_mode = false
 generator = "blend"
 pacing = "capped"
 present_timing = true
+benchmark = true
+benchmark_path = "/tmp/openfg-bench/run1"
 debug = false
 
 [overlay]
@@ -46,6 +48,8 @@ opacity = 75
 size = 2
 font = "compact"
 detail = "detailed"
+theme = "custom"
+single_line = true
 items = ["fps", "frametime", "overhead"]
 
 [video]
@@ -92,6 +96,9 @@ int main() {
     expect(parsed.config.generator == "blend", "generator parsed");
     expect(parsed.config.pacing == "capped", "pacing parsed");
     expect(parsed.config.presentTiming, "present timing parsed");
+    expect(parsed.config.benchmark, "benchmark parsed");
+    expect(parsed.config.benchmarkPath == "/tmp/openfg-bench/run1",
+        "benchmark path parsed");
     expect(parsed.config.fillFps == 165.0, "fill_fps parsed");
     expect(parsed.config.overlay, "overlay parsed");
     expect(parsed.config.extraSwapchainImages == "auto",
@@ -114,6 +121,9 @@ int main() {
         "overlay font parsed");
     expect(parsed.config.overlayOptions.detail == "detailed",
         "overlay detail parsed");
+    expect(parsed.config.overlayOptions.theme == "custom" &&
+        parsed.config.overlayOptions.singleLine,
+        "overlay theme and single-line parsed");
     expect(parsed.config.overlayOptions.items.size() == 3 &&
         parsed.config.overlayOptions.items[1] == "frametime",
         "overlay items parsed");
@@ -127,6 +137,14 @@ int main() {
     expect(parsed.config.scaler.maxNeuralArea == 0.08F, "scaler max area parsed");
     expect(parsed.config.scaler.model == "/models/v6/model.ofg", "scaler model parsed");
     expect(parsed.config.scaler.gate == "/models/v6/gate.json", "scaler gate parsed");
+    const auto newItems = parse(
+        "[overlay]\ntheme = \"mine\"\nsingle_line = true\n"
+        "items = [\"p99\", \"low1\", \"low01\", \"graph\"]\n",
+        "new-overlay-items.toml");
+    expect(newItems.error.empty() &&
+        newItems.config.overlayOptions.items.size() == 4 &&
+        newItems.config.overlayOptions.items[3] == "graph",
+        "telemetry and graph overlay items parse");
 
     std::string ffxConfig{CONFIG};
     const auto ffxPosition = ffxConfig.find("generator = \"blend\"");
@@ -140,6 +158,12 @@ int main() {
     expect(defaults.error.empty(), "minimal config parses");
     expect(defaults.config.pacing == "adaptive",
         "pacing defaults to adaptive");
+    const auto autoFill = parse("[openfg]\nenabled = true\nfill_fps = -1\n",
+        "auto-fill.toml");
+    expect(autoFill.error.empty() && autoFill.config.fillFps == -1.0,
+        "fill_fps = -1 resolves to the display refresh later");
+    expect(parse(toToml(autoFill.config), "auto-fill-roundtrip.toml").config
+        .fillFps == -1.0, "round-trip keeps fill_fps = -1");
     expect(defaults.config.generator == "ffx",
         "generator defaults to ffx");
     expect(defaults.config.overlayOptions.position == "bottom-left" &&
@@ -209,6 +233,9 @@ int main() {
         "round-trip keeps the presented-frame cap");
     expect(roundTrip.config.pacing == "capped",
         "round-trip keeps the pacing mode");
+    expect(roundTrip.config.benchmark &&
+        roundTrip.config.benchmarkPath == "/tmp/openfg-bench/run1",
+        "round-trip keeps benchmark mode and path");
     expect(roundTrip.config.fillFps == 165.0,
         "round-trip keeps fill_fps");
     expect(roundTrip.config.overlay, "round-trip keeps overlay");
@@ -221,6 +248,8 @@ int main() {
     expect(roundTrip.config.overlayOptions.position == "top-right" &&
         roundTrip.config.overlayOptions.opacity == 75 &&
         roundTrip.config.overlayOptions.font == "compact" &&
+        roundTrip.config.overlayOptions.theme == "custom" &&
+        roundTrip.config.overlayOptions.singleLine &&
         roundTrip.config.overlayOptions.items.size() == 3,
         "round-trip keeps overlay customization");
     expect(roundTrip.config.scaler.filter == "hybrid" &&
@@ -253,6 +282,13 @@ int main() {
         "fill_fps = 2000");
     expect(!parse(badFill, "bad-fill.toml").error.empty(),
         "an out-of-range fill_fps is rejected");
+
+    std::string negFill{CONFIG};
+    const auto negFillPosition = negFill.find("fill_fps = 165");
+    negFill.replace(negFillPosition, std::string("fill_fps = 165").size(),
+        "fill_fps = -2");
+    expect(!parse(negFill, "neg-fill.toml").error.empty(),
+        "fill_fps below -1 is rejected");
 
     std::string badImages{CONFIG};
     const auto imagesPosition =
@@ -309,6 +345,10 @@ int main() {
         }
         unsetenv("OPENFG_CONFIG");
         setenv("OPENFG_PROFILE_DIR", directory.c_str(), 1);
+        expect(profilePathFor({names.front()}) == profilePath,
+            "profilePathFor finds the matching profile");
+        expect(profilePathFor({"not-a-profile.exe"}).empty(),
+            "profilePathFor returns empty when no profile matches");
         const auto& profile = processConfig();
         expect(profile.path == profilePath, "per-game profile path selected");
         expect(profile.config.maxPresentedFps == 60,

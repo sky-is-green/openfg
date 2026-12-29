@@ -29,7 +29,10 @@ scripts/install-local.sh
 This builds with CMake/Ninja and installs under `~/.local`. It creates
 `~/.config/openfg/conf.toml` if missing; frame generation stays disabled until
 you set `enabled = true`. `scripts/uninstall-local.sh` removes the per-user
-install.
+layer, CLI/tool binaries, docs/licenses and GUI files while preserving your
+config, saved games, profiles, themes and state; pass `--purge` to remove
+those user-data directories too. Restart running Vulkan applications after
+uninstalling so they unload the layer.
 
 Check the install:
 
@@ -46,11 +49,13 @@ enabled = true
 gpu = "auto"
 cross_gpu = false
 multiplier = 2
+fill_fps = 0
 target_fps = 0
 max_presented_fps = -1
 pacing = "adaptive"
 performance_mode = false
 extra_swapchain_images = "auto"
+benchmark = false
 debug = false
 
 [video]
@@ -105,8 +110,12 @@ between them:
    stays above the game, drag it, change opacity, then without restarting:
    toggle **FPS overlay** (it appears/disappears steadily, including while
    paused), pause generation (app keeps presenting the real rate; status shows
-   `paused`), pick 2x/3x/4x directly, change fill target and start below, and
-   press **Reset live** to return to config values. Check that generator,
+   `paused`), pick 2x/3x/4x directly, change fill target, start below and max
+   presented cap, and press **Reset live** to return to config values. Check
+   that **Detach** stops generation live and the game keeps presenting, and
+   that the tray menu's **Record benchmark** and **Stop frame generation**
+   actions mirror the OSD/control panel (tooltip shows VRR and benchmark
+   state). Check that generator,
    performance mode and GPU remain marked restart-only. Scroll the wheel over
    an unfocused multiplier/fill/start-below control: its value must not change
    until the control is clicked/focused. Close the OSD with its **✕** button
@@ -129,7 +138,15 @@ between them:
    update live. **Reset live** in the OSD should return the layout to the
    saved config values. Save the config and relaunch the game to confirm the
    saved `[overlay]` layout persists; verify at least one item is required
-   and invalid values are rejected by `openfg-cli validate`.
+   and invalid values are rejected by `openfg-cli validate`. Exercise the
+   **Compact one-line preset** (single-line pipe-separated text), add
+   `p99`/`low1`/`low01` and `graph` items (values should populate after a
+   few seconds and the line graph should draw), and create a user theme in
+   `$XDG_CONFIG_HOME/openfg/themes/` (see `docs/THEMING.md`), press
+   **Refresh**, select it, and verify background/text/graph colors apply
+   live in both stacked and single-line modes. Confirm an invalid/missing
+   theme falls back to the default palette with a log message and that a
+   present-only queue still presents without the overlay.
 10. **Global hotkeys** — run `openfg-tray`, approve the desktop shortcut dialog
     on first registration (KDE/GNOME Wayland via the GlobalShortcuts portal),
     then test `Meta+Shift+O` (overlay), `Meta+Shift+G` (pause/resume) and
@@ -176,7 +193,139 @@ between them:
     turn it off. Reload/reopen the panel and confirm the saved gate state
     persists. Save once with a legacy `[processes]` section in the config and
     confirm the section is dropped; confirm custom `[overlay]` settings are
-    written by the GUI and preserved when editing/creating profiles.
+    written by the GUI and preserved when editing/creating profiles. In the
+    profile editor try each **Template** (Efficiency 2×, Quality 4×,
+    Performance 2×, Refresh fill 4×, Video 4×) and verify it updates the
+    frame-generation fields while leaving overlay layout/theme values alone;
+    edit the profile's overlay position/items/theme/single-line fields and
+    confirm they are saved to that profile only. Export a profile from the
+    editor/context menu (**.openfg-profile.json**), inspect that it contains
+    only settings metadata, delete the profile, then use **Profiles → Import…**
+    to import it (and also try a raw profile `.toml`), confirm validation and
+    the overwrite prompt, that the game returns to the saved list and the
+    imported settings apply on the next launch.
+15. **Benchmark mode** — with the test game running, toggle the OSD
+    **Benchmark** checkbox or run `openfg-cli control benchmark on` (also
+    test the control panel's **Start live benchmark** button and
+    `benchmark = true` in a config). Confirm `status.json` reports
+    `benchmark: true` with rolling p50/p95/overhead values, the OSD/control
+    panel show them, and a `.csv` plus `.json` appear under
+    `$XDG_STATE_HOME/openfg/benchmark/` (or the configured
+    `benchmark_path` prefix). Check the CSV has one row per real frame and
+    the JSON has `overall` and `modes` buckets; wait at least 5 seconds and
+    verify a partial JSON checkpoint (`"complete": false`) exists before the
+    final `"complete": true` summary. Toggle generation (gate or pause) and
+    confirm `idle`/`generating Nx` buckets split accordingly. Toggle
+    benchmark off and confirm the JSON is finalized; recreate/resize the
+    window and confirm a running benchmark continues in the same files.
+    With `present_timing = true`, confirm `present_latency_ms` has samples.
+16. **Fractional fill / refresh lock** — with a 60 fps source on a high-refresh
+    display (>120 Hz), set **Fill target** to **Auto (detected display
+    refresh)** (or `fill_fps = -1`, `multiplier = 4`, adaptive gate). Status
+    and benchmark should show presented fps near the display refresh with
+    fractional average generated frames per real frame (for 60 → 165 about
+    1.75, not only 2×/3× integer jumps). Confirm the overlay/OSD show
+    `fill auto`, the control panel's **Refresh fill · 4x** preset fills the
+    same way, and a custom target is clamped by **Max presented FPS** (for
+    example custom 165 with cap 120 targets 120). Check hysteresis: staying
+    within ~1% of the target does not flap generation; a lower manual
+    **Start below** overrides the fill gate. Live-change `fill_fps` with
+    `openfg-cli control fill-fps -1` / `--pid` and confirm the accumulator
+    resets cleanly (no burst) and `openfg-cli validate` accepts `-1` while
+    rejecting `-2`.
+17. **Read-only VRR detection** — on a VRR-capable display with DRM access,
+    confirm `debug = true` logs display VRR state, `status.json` and the
+    control panel/OSD show `VRR active` or `VRR capable`, and benchmark JSON
+    includes `vrr_capable`/`vrr_enabled`. With VRR enabled by the compositor,
+    the control panel cadence note should switch to the VRR message instead
+    of the fixed-refresh warning. Verify pacing is unchanged and no DRM
+    property is ever written; in a sandbox without DRM access the fields
+    should simply report false without affecting refresh detection.
+18. **Diagnostics/support bundle** — in **Benchmarking and logs**, toggle the
+    include options (config/games/profiles, recent layer log, latest benchmark
+    summary) and redaction options, then press **Create support bundle…**.
+    Verify the preview lists `README.txt`, environment/CLI/probe output,
+    status/control, selected config/profile files, log excerpt (when present),
+    benchmark summary (when present), overlay summary and `manifest.json`, and
+    that no captures/screenshots/raw CSV are included. Cancel without writing,
+    then create a bundle: confirm the ZIP appears under
+    `$XDG_STATE_HOME/openfg/support/`, **Open bundle folder** opens it, its
+    files validate against the manifest SHA-256 hashes, and home paths,
+    username/hostname and (when enabled) game/process names and profile
+    filenames are redacted. Confirm missing optional files are listed in the
+    manifest instead of failing; keep bundles local unless sharing an issue.
+19. **Steam/Proton library discovery (read-only)** — press **Scan Steam
+    library…** in the Games section (or set `OPENFG_STEAM_DIRS` to a test
+    library root). Confirm it lists installed Steam manifests with likely
+    main `.exe` candidates, skips crash handlers/uninstallers/helper exes and
+    uninstalled apps, flags known anti-cheat folders, and adds nothing until
+    you select entries and press **Add selected**. Confirm already-saved games
+    are marked/disabled, the anti-cheat confirmation appears for flagged
+    selections, added games land in `games.json` with title/path, and the
+    scan never launches a game, writes into the Steam library or edits game
+    files. Check the saved entries can then get profiles/overlay settings as
+    usual.
+20. **CLI/UI parity** — run `openfg-cli --help` and confirm it lists
+    `show`, `test`, `status`, `themes`, `path`, `init`, `--version` and every
+    `control` action (including attach/detach, overlay layout/theme fields,
+    fill/target/max-presented and reset). Check `openfg-cli show` prints the
+    full `[overlay]`/`[video]`/`[hotkeys]` sections plus `# profile match:`,
+    saved/video/auto-start and the effective fill/cap/overlay summary;
+    `openfg-cli test` reports saved games, video profiles, per-game profiles
+    (including `enabled = false`) and exits nonzero for an invalid profile.
+    With a fresh `status.json` verify `openfg-cli status` shows fps, mode,
+    VRR state, overlay and benchmark rolling stats/paths, `status --json`
+    matches the file, and both handle missing/stale status. Verify
+    `openfg-cli themes` lists the default and user themes, `themes path`
+    prints the folder, and `themes check` validates good themes and rejects
+    bad/missing ones while agreeing with the control-panel preview (invalid
+    theme files fall back to the neutral palette). Confirm a user theme with
+    an unknown key or bad color is previewed with defaults rather than custom
+    colors.
+21. **CLI UI and GUI switch** — run `openfg-cli ui` (or `openfg-cli-ui`) in a
+    terminal. Verify the full-screen UI uses the alternate screen, shows the
+    `OpenFG` wordmark with inverted `FG`, border panels, live gauges and the
+    bottom key-hint/status bars in a monochrome black/white/gray palette
+    (reverse video for active tabs/focus/state; only user theme swatches and
+    the theme preview panel show their actual colors). Resize the terminal:
+    confirm the full two-column layout at ≥80×22, compact single-panel views
+    below that (including 60×18 and 40×12) with tabs/panels still visible, no
+    "terminal too small" blocking screen, and no overflow or traceback; check
+    compact config scrolls with the wheel/PgUp/PgDn when fields do not fit.
+    Click every tab
+    and confirm it switches; click Dashboard quick-control chips (Overlay,
+    Pause, Bench, Attach/Detach, Reset, multiplier, Fill/Target/Cap) with a
+    game running and verify `control` updates without restarting a game and
+    `conf.toml` also saves the persistent settings. Then close the game (no
+    active status) and verify Overlay/Bench/multiplier/Fill/Start-below/Cap and
+    the Overlay layout/theme/items rows still edit and save `conf.toml` without
+    error, while Pause/Attach/Detach explain they are runtime-only. Repeat with
+    a stale `status.json` left by a closed game (old overlay/multiplier values)
+    and confirm every quick control immediately reflects the saved value and
+    the active white chip moves correctly (no stale ON/2x state). Confirm the
+    same no-game persistence in `--plain` mode. Click live-control rows
+    to open choice/input popups (type to replace selected text, `Esc` cancels,
+    `Enter` submits, popup buttons are clickable), toggle overlay items in the
+    multi-select popup, and verify live overlay layout apply/reset. Edit and
+    save config values through the sectioned Config editor (invalid values are
+    rejected before saving), create a profile from the current config and
+    apply a template, check profile edit/validate/export/import/delete, add a
+    game, run the read-only Steam scan, select a theme swatch, click **Use
+    theme** and confirm `conf.toml` updates, and preview/create a support
+    bundle (verify ZIP contents). Press `?` for help, `g`/the header `⇄ GUI`
+    button to switch to the GUI, and confirm `q`/Ctrl+C restores the terminal.
+    Check piped input or `--plain` uses the line menu. In the control panel
+    press **Switch to CLI** at the bottom: a terminal should open on the CLI UI
+    and the control panel should hide; choose **Switch to OpenFG Control (GUI)**
+    in the CLI menu and confirm the existing control panel reappears (no
+    duplicate GUI process). Open the GUI with no unsaved edits, change a
+    setting from the CLI UI (e.g. multiplier or overlay theme), and confirm
+    the GUI auto-reloads `conf.toml` and shows the new value with a
+    "changed on disk" notice; make an unsaved GUI widget change, change the
+    file externally again, and confirm the GUI keeps the unsaved value and
+    shows the "click Revert" notice until Revert is pressed. Confirm
+    `OPENFG_TERMINAL` overrides the terminal command and a missing terminal
+    shows a clear status error without hiding the panel.
 
 ## Synthetic present benchmark
 

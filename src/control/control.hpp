@@ -20,8 +20,9 @@ struct State {
     std::optional<bool> attached;
     std::optional<bool> overlay;
     std::optional<bool> paused;
+    std::optional<bool> benchmark;
     std::optional<unsigned> multiplier;
-    std::optional<unsigned> fillFps;
+    std::optional<int> fillFps;
     std::optional<unsigned> targetFps;
     std::optional<int> maxPresentedFps;
 
@@ -32,6 +33,8 @@ struct State {
     std::optional<unsigned> overlaySize;
     std::optional<std::string> overlayFont;
     std::optional<std::string> overlayDetail;
+    std::optional<std::string> overlayTheme;
+    std::optional<bool> overlaySingleLine;
     std::optional<std::vector<std::string>> overlayItems;
 
     bool empty() const;

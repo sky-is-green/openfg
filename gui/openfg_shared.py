@@ -9,6 +9,7 @@ Vulkan layer (`src/control/control.cpp`).
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -37,6 +38,7 @@ CONTROL_KEYS = (
     "attached",
     "overlay",
     "paused",
+    "benchmark",
     "multiplier",
     "fill_fps",
     "target_fps",
@@ -47,6 +49,8 @@ CONTROL_KEYS = (
     "overlay_size",
     "overlay_font",
     "overlay_detail",
+    "overlay_theme",
+    "overlay_single_line",
     "overlay_items",
 )
 
@@ -58,9 +62,126 @@ OVERLAY_POSITIONS = (
 OVERLAY_FONTS = ("pixel", "compact")
 OVERLAY_DETAILS = ("compact", "normal", "detailed")
 OVERLAY_ITEMS = (
-    "fps", "real_fps", "gen_fps", "frametime", "mode", "state",
-    "fill", "gate", "overhead",
+    "fps", "real_fps", "gen_fps", "frametime", "p99", "low1", "low01",
+    "mode", "state", "fill", "gate", "overhead", "graph",
 )
+
+
+def themes_dir() -> Path:
+    override = os.environ.get("OPENFG_THEMES_DIR")
+    if override:
+        return Path(override)
+    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "openfg" / "themes"
+
+
+def _strip_theme_comment(line: str) -> str:
+    quote = None
+    escaped = False
+    out = []
+    for char in line:
+        if quote:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+            out.append(char)
+        elif char == "#":
+            break
+        else:
+            out.append(char)
+    return "".join(out).strip()
+
+
+def _parse_theme_quoted(value: str):
+    """Parse one quoted theme string, matching the layer's parser."""
+    if len(value) < 2 or value[0] not in "\"'" or value[-1] != value[0]:
+        return None
+    quote = value[0]
+    result = []
+    index = 1
+    end = len(value) - 1
+    while index < end:
+        char = value[index]
+        if quote == '"' and char == "\\":
+            index += 1
+            if index >= end:
+                return None
+            result.append(value[index])
+        else:
+            result.append(char)
+        index += 1
+    return "".join(result)
+
+
+def parse_theme_file(path: Path) -> dict:
+    """Parse the small user-theme format (name/background/text/graph).
+
+    Returns an empty dict when the file is missing or invalid (unknown keys,
+    bad colors, unquoted values or an unsupported section), matching the
+    layer's ``parseOverlayTheme`` behaviour so the GUI preview falls back to
+    the neutral palette exactly like the in-game overlay.
+    """
+    result = {}
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {}
+    for raw in lines:
+        line = _strip_theme_comment(raw)
+        if not line:
+            continue
+        if line.startswith("["):
+            if line != "[theme]":
+                return {}
+            continue
+        if "=" not in line:
+            return {}
+        key, value_text = (part.strip() for part in line.split("=", 1))
+        value = _parse_theme_quoted(value_text)
+        if value is None:
+            return {}
+        if key == "name":
+            if not value:
+                return {}
+            result[key] = value
+        elif key in ("background", "text", "graph"):
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?",
+                                value):
+                return {}
+            result[key] = value
+        else:
+            return {}
+    return result
+
+
+def theme_path(theme_id: str) -> Path:
+    """Resolve a theme id or explicit path the same way the layer does."""
+    value = str(theme_id or "").strip()
+    if "/" in value or "\\" in value or value.lower().endswith(".toml"):
+        return Path(value).expanduser()
+    return themes_dir() / f"{value}.toml"
+
+
+def list_overlay_themes() -> list[tuple[str, str]]:
+    directory = themes_dir()
+    found = []
+    try:
+        entries = sorted(directory.glob("*.toml"))
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        theme_id = entry.stem
+        parsed = parse_theme_file(entry)
+        found.append((theme_id, str(parsed.get("name") or theme_id)))
+    return found
 
 
 def state_dir() -> Path:
@@ -184,7 +305,8 @@ def read_control(path: Path | None = None) -> dict:
                 state["pid"] = int(value)
             except ValueError:
                 return {}
-        elif key in ("attached", "overlay", "paused"):
+        elif key in ("attached", "overlay", "paused", "benchmark",
+                     "overlay_single_line"):
             parsed = _parse_bool(value)
             if parsed is None:
                 return {}
@@ -195,7 +317,8 @@ def read_control(path: Path | None = None) -> dict:
                 state[key] = int(value)
             except ValueError:
                 return {}
-        elif key in ("overlay_position", "overlay_font", "overlay_detail"):
+        elif key in ("overlay_position", "overlay_font", "overlay_detail",
+                     "overlay_theme"):
             value = value.strip().strip("\"'")
             if not value or "\n" in value or "\r" in value:
                 return {}
@@ -230,11 +353,19 @@ def _serialize_control(state: dict) -> str:
         lines.append(f"overlay = {'true' if state['overlay'] else 'false'}")
     if "paused" in state:
         lines.append(f"paused = {'true' if state['paused'] else 'false'}")
+    if "benchmark" in state:
+        lines.append(
+            f"benchmark = {'true' if state['benchmark'] else 'false'}")
+    if "overlay_single_line" in state:
+        lines.append(
+            "overlay_single_line = "
+            f"{'true' if state['overlay_single_line'] else 'false'}")
     for key in ("multiplier", "fill_fps", "target_fps",
                 "max_presented_fps"):
         if key in state:
             lines.append(f"{key} = {int(state[key])}")
-    for key in ("overlay_position", "overlay_font", "overlay_detail"):
+    for key in ("overlay_position", "overlay_font", "overlay_detail",
+                "overlay_theme"):
         if key in state:
             lines.append(f"{key} = {str(state[key]).strip()}")
     for key in ("overlay_margin", "overlay_opacity", "overlay_size"):
@@ -501,6 +632,47 @@ def send_gui_command(command: str, timeout: float = 0.75) -> bool:
             sock.close()
         except OSError:
             pass
+
+
+def terminal_command(args: list[str]):
+    """Return (terminal_name, argv) that runs `args` in a terminal window."""
+    command_args = list(args)
+    override = os.environ.get("OPENFG_TERMINAL")
+    if override:
+        return "OPENFG_TERMINAL", shlex.split(override) + command_args
+    candidates = [
+        ("konsole", ["konsole", "--new-tab", "-e", *command_args]),
+        ("alacritty", ["alacritty", "--title", "OpenFG CLI",
+                       "-e", *command_args]),
+        ("kitty", ["kitty", "--title", "OpenFG CLI", *command_args]),
+        ("foot", ["foot", *command_args]),
+        ("gnome-terminal", ["gnome-terminal", "--title=OpenFG CLI",
+                            "--", *command_args]),
+        ("xterm", ["xterm", "-T", "OpenFG CLI", "-e", *command_args]),
+        ("xdg-terminal-exec", ["xdg-terminal-exec", *command_args]),
+    ]
+    for name, command in candidates:
+        if shutil.which(name):
+            return name, command
+    return None
+
+
+def launch_terminal(args: list[str]) -> tuple[bool, str]:
+    """Open `args` in a terminal window, detached from this process."""
+    found = terminal_command(args)
+    if not found:
+        return False, (
+            "No terminal emulator found (install konsole, alacritty, kitty, "
+            "foot, gnome-terminal or xterm, or set OPENFG_TERMINAL).")
+    name, command = found
+    try:
+        proc = subprocess.Popen(
+            command, start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        return False, f"Cannot launch {name}: {error}"
+    _reap_later(proc)
+    return True, name
 
 
 def launch_gui(args: list[str] | None = None) -> bool:

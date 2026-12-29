@@ -23,8 +23,13 @@ struct OverlayOptions {
     std::string font{"pixel"};
     /// "compact", "normal" or "detailed".
     std::string detail{"normal"};
-    /// One line each, in this order: fps, real_fps, gen_fps, frametime,
-    /// mode, state, fill, gate, overhead.
+    /// User theme id in the themes directory, explicit path, or "default".
+    std::string theme{"default"};
+    /// Join selected text items into one compact line.
+    bool singleLine{false};
+    /// One line each (or pipe-separated in single-line mode), in this order:
+    /// fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
+    /// fill, gate, overhead, graph.
     std::vector<std::string> items{"fps", "mode", "state"};
 
     bool operator==(const OverlayOptions&) const = default;
@@ -67,8 +72,9 @@ struct Config {
     std::string gpu{"auto"};
     bool crossGpu{false};
     unsigned multiplier{2};
-    /// Fill generated frames up to this presented rate. 0 = off.
-    /// (The existing generated/real multiplier is still the upper bound.)
+    /// Fill generated frames up to this presented rate. 0 = off,
+    /// -1 = detected display refresh, >0 = explicit target. The multiplier
+    /// remains the upper bound on generated frames per real frame.
     double fillFps{0.0};
     /// Show the diagnostic overlay. Runtime can toggle it live.
     bool overlay{false};
@@ -78,11 +84,12 @@ struct Config {
     /// native Vulkan games (for example Path of Exile 2 on an sRGB swapchain)
     /// crash if the count changes.
     std::string extraSwapchainImages{"auto"};
-    /// Rate generation starts below, if manual. 0 = off. `multiplier` bounds
-    /// each gap.
+    /// Manual source-rate threshold generation starts below. 0 = off. The
+    /// fill target or max_presented_fps / multiplier also gates when set.
     unsigned targetFps{0};
-    /// Stop generating when the presented rate would exceed this value.
-    /// -1 = detected display refresh, 0 = off, >0 = explicit presents/s.
+    /// Presented-frame cap. -1 = detected display refresh, 0 = off, >0 =
+    /// explicit presents/s. Also clamps the fill target and otherwise sets the
+    /// automatic source gate (cap / multiplier).
     int maxPresentedFps{0};
     /// Skip the full-resolution flow refinement (faster, softer edges).
     bool performanceMode{false};
@@ -95,6 +102,11 @@ struct Config {
     /// Enable present-id/wait instrumentation. It can make the compositor pace
     /// presents, so it is off by default.
     bool presentTiming{false};
+    /// Record per-frame benchmark samples to CSV and a JSON summary.
+    bool benchmark{false};
+    /// Output path or prefix for benchmark files; empty = automatic state-dir
+    /// path. A `.csv`/`.json` suffix selects the matching pair explicitly.
+    std::string benchmarkPath;
     bool debug{false};
     /// Global shortcuts registered by openfg-tray. Qt key sequence syntax;
     /// an empty string disables that shortcut.
@@ -155,6 +167,10 @@ bool matchesVideoProfile(const Config& config,
 /// True when one of `names` is recorded in
 /// `$XDG_CONFIG_HOME/openfg/games.json`.
 bool savedGameMatches(const std::vector<std::string>& names);
+
+/// Per-game profile path matching one of `names` (case-insensitive
+/// `<process>.toml`), or an empty path when none exists.
+std::filesystem::path profilePathFor(const std::vector<std::string>& names);
 
 /// Copy `config` and apply the `[video]` overrides if a player matches.
 /// The returned config is what the layer should use.

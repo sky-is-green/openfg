@@ -8,14 +8,17 @@
 
 #include "display.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if __has_include(<drm/drm.h>) && __has_include(<drm/drm_mode.h>)
@@ -91,6 +94,72 @@ namespace {
         entry.card = name.substr(0, dash);
         entry.connector = name.substr(dash + 1);
         return !entry.connector.empty();
+    }
+
+    std::string lower(std::string_view text) {
+        std::string result(text);
+        for (char& c : result)
+            c = static_cast<char>(
+                std::tolower(static_cast<unsigned char>(c)));
+        return result;
+    }
+
+    /// Read a scalar (range/enum) property from a DRM object. Returns nullopt
+    /// when the object, property or ioctl is unavailable. Read-only: this
+    /// never writes DRM state.
+    std::optional<uint64_t> readObjectProperty(int fd, uint32_t objectId,
+        uint32_t objectType, std::string_view wanted) {
+        drm_mode_obj_get_properties query{};
+        query.obj_id = objectId;
+        query.obj_type = objectType;
+        if (::ioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &query) < 0)
+            return std::nullopt;
+        uint32_t count = query.count_props;
+        for (int attempt = 0; attempt < 2 && count > 0; attempt++) {
+            std::vector<uint32_t> ids(count);
+            std::vector<uint64_t> values(count);
+            drm_mode_obj_get_properties list{};
+            list.obj_id = objectId;
+            list.obj_type = objectType;
+            list.count_props = count;
+            list.props_ptr = static_cast<uint64_t>(
+                reinterpret_cast<uintptr_t>(ids.data()));
+            list.prop_values_ptr = static_cast<uint64_t>(
+                reinterpret_cast<uintptr_t>(values.data()));
+            if (::ioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &list) < 0)
+                return std::nullopt;
+            if (list.count_props != count) {
+                count = list.count_props;
+                continue;
+            }
+            const std::string target = lower(wanted);
+            for (uint32_t i = 0; i < count; i++) {
+                drm_mode_get_property property{};
+                property.prop_id = ids[i];
+                if (::ioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &property) < 0)
+                    continue;
+                const std::string name(property.name,
+                    ::strnlen(property.name, DRM_PROP_NAME_LEN));
+                if (lower(name) == target)
+                    return values[i];
+            }
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::pair<bool, bool>> readVrrState(int fd,
+        uint32_t connectorId, uint32_t crtcId) {
+        const auto capable = readObjectProperty(fd, connectorId,
+            DRM_MODE_OBJECT_CONNECTOR, "vrr_capable");
+        const auto enabled = readObjectProperty(fd, crtcId,
+            DRM_MODE_OBJECT_CRTC, "VRR_ENABLED");
+        if (!capable && !enabled)
+            return std::nullopt;
+        return std::pair<bool, bool>{
+            capable.value_or(0) != 0,
+            enabled.value_or(0) != 0
+        };
     }
 
     std::optional<DisplayInfo> queryDrm(
@@ -185,11 +254,17 @@ namespace {
             if (!(refresh > 0.0))
                 continue;
 
+            const auto vrr = readVrrState(fd, connectorId, encoder.crtc_id);
             candidates.push_back({
                 refresh,
                 mode.hdisplay,
                 mode.vdisplay,
-                connector.connector
+                connector.connector,
+                vrr ? vrr->first : false,
+                vrr ? vrr->second : false,
+                connector.card,
+                connectorId,
+                encoder.crtc_id
             });
         }
 
@@ -220,6 +295,27 @@ namespace {
 
 }
 
+bool refreshDisplayVrr(DisplayInfo& info) {
+#ifdef OPENFG_HAVE_DRM_UAPI
+    if (info.card.empty() || info.connectorId == 0)
+        return false;
+    const std::string path = "/dev/dri/" + info.card;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    const auto vrr = readVrrState(fd, info.connectorId, info.crtcId);
+    ::close(fd);
+    if (!vrr)
+        return false;
+    info.vrrCapable = vrr->first;
+    info.vrrEnabled = vrr->second;
+    return true;
+#else
+    (void)info;
+    return false;
+#endif
+}
+
 std::optional<DisplayInfo> queryDisplayRefresh(
     const std::string& pciAddress,
     uint32_t width,
@@ -233,6 +329,12 @@ std::optional<DisplayInfo> queryDisplayRefresh(
             DisplayInfo info;
             info.refreshHz = refresh;
             info.connector = "OPENFG_REFRESH";
+#ifdef OPENFG_HAVE_DRM_UAPI
+            if (const auto drm = queryDrm(pciAddress, width, height)) {
+                info.vrrCapable = drm->vrrCapable;
+                info.vrrEnabled = drm->vrrEnabled;
+            }
+#endif
             return info;
         }
     }

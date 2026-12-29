@@ -27,12 +27,14 @@ int main() {
     State state;
     std::string error;
     expect(parse("pid = 42\nattached = true\noverlay = true\npaused = off\n"
+                 "benchmark = true\n"
                  "multiplier = 3\nfill_fps = 165\ntarget_fps = 60\n"
                  "max_presented_fps = -1\n"
                  "overlay_position = top-right\noverlay_margin = 12\n"
                  "overlay_opacity = 70\noverlay_size = 2\n"
                  "overlay_font = compact\noverlay_detail = detailed\n"
-                 "overlay_items = fps,frametime,overhead\n"
+                 "overlay_theme = mine\noverlay_single_line = true\n"
+                 "overlay_items = fps,p99,low1,low01,graph\n"
                  "unknown_key = 7\n",
                  state, error),
         "control sample parses");
@@ -40,6 +42,7 @@ int main() {
     expect(state.attached && *state.attached, "attached parsed");
     expect(state.overlay && *state.overlay, "overlay parsed");
     expect(state.paused && !*state.paused, "paused parsed");
+    expect(state.benchmark && *state.benchmark, "benchmark parsed");
     expect(state.multiplier && *state.multiplier == 3, "multiplier parsed");
     expect(state.fillFps && *state.fillFps == 165, "fill_fps parsed");
     expect(state.targetFps && *state.targetFps == 60, "target_fps parsed");
@@ -54,8 +57,12 @@ int main() {
     expect(state.overlayFont && *state.overlayFont == "compact" &&
         state.overlayDetail && *state.overlayDetail == "detailed",
         "overlay font and detail parsed");
-    expect(state.overlayItems && state.overlayItems->size() == 3 &&
-        state.overlayItems->at(1) == "frametime",
+    expect(state.overlayTheme && *state.overlayTheme == "mine" &&
+        state.overlaySingleLine && *state.overlaySingleLine,
+        "overlay theme and single-line parsed");
+    expect(state.overlayItems && state.overlayItems->size() == 5 &&
+        state.overlayItems->at(1) == "p99" &&
+        state.overlayItems->at(4) == "graph",
         "overlay items parsed");
 
     const std::string text = serialize(state);
@@ -65,6 +72,7 @@ int main() {
     expect(roundTrip.pid == state.pid && roundTrip.attached == state.attached &&
         roundTrip.overlay == state.overlay &&
         roundTrip.paused == state.paused &&
+        roundTrip.benchmark == state.benchmark &&
         roundTrip.multiplier == state.multiplier &&
         roundTrip.fillFps == state.fillFps &&
         roundTrip.targetFps == state.targetFps &&
@@ -75,18 +83,25 @@ int main() {
         roundTrip.overlaySize == state.overlaySize &&
         roundTrip.overlayFont == state.overlayFont &&
         roundTrip.overlayDetail == state.overlayDetail &&
+        roundTrip.overlayTheme == state.overlayTheme &&
+        roundTrip.overlaySingleLine == state.overlaySingleLine &&
         roundTrip.overlayItems == state.overlayItems,
         "round trip keeps every override");
 
     expect(!parse("multiplier = 5\n", state, error), "bad multiplier rejected");
     expect(!parse("overlay = maybe\n", state, error), "bad bool rejected");
-    expect(!parse("fill_fps = -1\n", state, error), "negative fill rejected");
+    expect(!parse("fill_fps = -2\n", state, error), "out-of-range fill rejected");
+    State autoFill;
+    expect(parse("fill_fps = -1\n", autoFill, error) && autoFill.fillFps &&
+        *autoFill.fillFps == -1, "auto display-refresh fill parsed");
     expect(!parse("max_presented_fps = 5\n", state, error),
         "out of range presented cap rejected");
     expect(!parse("overlay_position = nowhere\n", state, error),
         "invalid overlay position rejected");
     expect(!parse("overlay_items = fps,unknown\n", state, error),
         "invalid overlay item rejected");
+    expect(!parse("overlay_theme = \n", state, error),
+        "empty overlay theme rejected");
 
     const auto directory = std::filesystem::temp_directory_path() /
         ("openfg-control-test-" + std::to_string(::getpid()));
