@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 
 project(openfg
   DESCRIPTION "Open frame generation for Linux"
-  LANGUAGES CXX)
+  LANGUAGES C CXX)
 
 set(OPENFG_VERSION "0.1.0-preview1")
 
@@ -74,7 +74,8 @@ add_custom_command(OUTPUT "${EMBED_CPP}"
 
 add_library(openfg-config STATIC
   "src/config/config.cpp"
-  "src/config/theme.cpp")
+  "src/config/theme.cpp"
+  "src/plugin/plugin_registry.cpp")
 target_include_directories(openfg-config PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set_target_properties(openfg-config PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -152,6 +153,27 @@ enable_testing()
 add_executable(openfg-config-test "tests/config_test.cpp")
 target_link_libraries(openfg-config-test PRIVATE openfg-config)
 add_test(NAME config COMMAND openfg-config-test)
+
+add_library(example-upscaler-plugin SHARED
+  "examples/example.upscaler/upscaler.c")
+target_include_directories(example-upscaler-plugin PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_target_properties(example-upscaler-plugin PROPERTIES
+  OUTPUT_NAME "openfg_example_upscaler")
+
+add_library(example-generator-plugin SHARED
+  "examples/example.generator/plugin.cpp")
+target_include_directories(example-generator-plugin PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
+target_link_libraries(example-generator-plugin PRIVATE openfg vkutil)
+set_target_properties(example-generator-plugin PROPERTIES
+  OUTPUT_NAME "openfg_example_generator")
+
+add_executable(openfg-plugin-test "tests/plugin_test.cpp")
+target_link_libraries(openfg-plugin-test PRIVATE openfg-config)
+add_test(NAME plugin COMMAND openfg-plugin-test)
 
 add_executable(openfg-status-test
   "tests/status_test.cpp"
@@ -246,6 +268,7 @@ add_executable(openfg-scaler
   "src/scaler/upscale/easu.cpp"
   "src/scaler/upscale/hybrid.cpp"
   "src/scaler/upscale/neural.cpp"
+  "src/scaler/upscale/plugin_upscaler.cpp"
   "src/scaler/upscale/neural_tiled.cpp"
   "src/scaler/upscale/neural_vulkan.cpp"
   "src/scaler/upscale/fsr1_constants.cpp"
@@ -254,9 +277,10 @@ add_executable(openfg-scaler
   "src/scaler/present/headless_presenter.cpp")
 target_include_directories(openfg-scaler PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
-target_link_libraries(openfg-scaler PRIVATE openfg vkutil openfg-config)
+target_link_libraries(openfg-scaler PRIVATE openfg vkutil openfg-config ${CMAKE_DL_LIBS})
 set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
   PROPERTIES COMPILE_OPTIONS
   "-Wno-unused-function;-Wno-ignored-qualifiers")
@@ -295,11 +319,13 @@ add_library(openfg-layer SHARED
   "src/layer/fg.cpp"
   "src/layer/display.cpp"
   "src/layer/overlay.cpp"
+  "src/layer/plugin_generator.cpp"
   "src/layer/status.cpp")
 target_include_directories(openfg-layer PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
-target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config openfg-control openfg-benchmark openfg-pacing)
+target_link_libraries(openfg-layer PRIVATE openfg vkutil openfg-config openfg-control openfg-benchmark openfg-pacing ${CMAKE_DL_LIBS})
 set_target_properties(openfg-layer PROPERTIES
   PREFIX "lib"
   OUTPUT_NAME "openfg-layer"
@@ -327,6 +353,10 @@ install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
   "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY.md"
   DESTINATION share/licenses/openfg)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/openfg/upscaler_plugin.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/openfg/generator_plugin.h"
+  DESTINATION share/openfg/include/openfg)
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders/ffx/LICENSE.txt"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders/ffx/NOTICE.md"

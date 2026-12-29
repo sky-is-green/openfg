@@ -468,6 +468,23 @@ The probe and logs contain GPU names, PCI addresses, driver versions and
 process names. Remove anything you do not want public before pasting them into
 an issue.
 
+## Plugins and external frameworks
+
+- `openfg-plugin-test` checks manifest parsing, plugin id/library validation,
+  discovery and plugin config keys.
+- `python3 tools/test_openfg_config.py` checks Python plugin/model-package
+  import/discovery and plugin launch flags.
+- Build the example upscaler plugin and run it end to end:
+  `cmake --build build -j"$(nproc)"`; install
+  `examples/example.upscaler` plus `build/libopenfg_example_upscaler.so` as a
+  temp `OPENFG_PLUGINS_DIR`; run
+  `openfg-scaler --headless --source test --static --frames 1 --filter
+  plugin:example.upscaler --input 320x180 --output 640x360 --dump ...` and
+  verify the output matches nearest-neighbour 2x. `openfg-cli plugins
+  list|validate|install` should agree with Control's plugin list. Generator
+  plugins are native Vulkan backends; test them in a real game only with
+  trusted builds and confirm passthrough fallback on a missing plugin.
+
 ## Companion scaler
 
 The scaler has a deterministic test path that does not need a portal or a

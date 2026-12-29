@@ -8,6 +8,7 @@
 #include "scaler/upscale/easu.hpp"
 #include "scaler/upscale/hybrid.hpp"
 #include "scaler/upscale/neural.hpp"
+#include "scaler/upscale/plugin_upscaler.hpp"
 #include "scaler/upscale/passthrough.hpp"
 #include "scaler/vulkan.hpp"
 
@@ -16,6 +17,7 @@
 #endif
 
 #include "config/config.hpp"
+#include "plugin/plugin_registry.hpp"
 #include "vkutil/vkutil.hpp"
 
 #include <algorithm>
@@ -109,12 +111,13 @@ void usage(const char* argv0)
         << "Output:\n"
         << "  --output WxH             upscaled resolution (default: input x scale)\n"
         << "  --scale N                output = input * N (default: 2)\n"
-        << "  --filter easu|easu+rcas|passthrough|neural|hybrid\n"
+        << "  --filter easu|easu+rcas|passthrough|neural|hybrid|plugin:<id>\n"
         << "                           spatial filter (default: easu+rcas; neural\n"
-        << "                           modes are opt-in and need a model package)\n"
-        << "  --model PATH.ofg        2x/3x/4x model for --filter neural/hybrid\n"
-        << "                           (.param selects the optional ncnn backend)\n"
-        << "  --gate PATH.json        tile gate for --filter hybrid\n"
+        << "                           modes are opt-in and need a model package;\n"
+        << "                           plugin:<id> loads an installed upscaler plugin)\n"
+        << "  --model PATH.ofg        2x/3x/4x model for --filter neural/hybrid, or\n"
+        << "                           plugin option (.param selects ncnn)\n"
+        << "  --gate PATH.json        tile gate for hybrid, or plugin option\n"
         << "  --frame-gate PATH.json  optional frame-level abstention gate\n"
         << "  --frame-gate-threshold F reject frames below this probability (default: JSON threshold)\n"
         << "  --preset balanced|quality|low-cost\n"
@@ -164,6 +167,13 @@ void usage(const char* argv0)
         << "PipeWire capture uses the desktop ScreenCast portal and requests a\n"
         << "DMA-BUF stream. It never records frames to disk unless --dump-input\n"
         << "is explicitly set.\n";
+}
+
+bool isPluginFilter(std::string_view filter)
+{
+    constexpr std::string_view prefix{"plugin:"};
+    return filter.starts_with(prefix) &&
+        openfg::plugin::validId(filter.substr(prefix.size()));
 }
 
 std::string_view nextArg(int argc, char** argv, int& index, const char* name)
@@ -378,12 +388,14 @@ Options parseOptions(int argc, char** argv, Options options)
         }
     }
 
-    if (options.filter != "neural" && options.filter != "hybrid" &&
-        !modelFromCli)
+    const bool pluginFilter = isPluginFilter(options.filter);
+    const bool neuralFilter =
+        options.filter == "neural" || options.filter == "hybrid";
+    if (!neuralFilter && !pluginFilter && !modelFromCli)
         options.model.clear();
-    if (options.filter != "hybrid" && !gateFromCli)
+    if (options.filter != "hybrid" && !pluginFilter && !gateFromCli)
         options.gate.clear();
-    if (options.filter != "hybrid") {
+    if (!neuralFilter && !pluginFilter) {
         if (!detailGainFromCli)
             options.detailGain = 1.0F;
         if (!neuralSharpenFromCli)
@@ -408,9 +420,10 @@ Options parseOptions(int argc, char** argv, Options options)
         };
     if (options.filter != "easu" && options.filter != "easu+rcas" &&
         options.filter != "passthrough" && options.filter != "neural" &&
-        options.filter != "hybrid")
+        options.filter != "hybrid" && !pluginFilter)
         throw std::runtime_error(
-            "--filter must be easu, easu+rcas, passthrough, neural or hybrid");
+            "--filter must be easu, easu+rcas, passthrough, neural, hybrid "
+            "or plugin:<id>");
     if (options.preset != "balanced" && options.preset != "quality" &&
         options.preset != "low-cost")
         throw std::runtime_error(
@@ -469,9 +482,9 @@ Options parseOptions(int argc, char** argv, Options options)
             throw std::runtime_error(
                 "neural/hybrid output must be input * 2, 3 or 4; "
                 "use EASU/RCAS for fractional ratios such as 1080p -> 1440p");
-    } else if (!options.model.empty()) {
+    } else if (!options.model.empty() && !pluginFilter) {
         throw std::runtime_error(
-            "--model requires --filter neural or --filter hybrid");
+            "--model requires --filter neural, hybrid or plugin:<id>");
     }
     if (options.filter == "hybrid") {
         if (options.gate.empty())
@@ -479,12 +492,14 @@ Options parseOptions(int argc, char** argv, Options options)
         if (options.motionThreshold == 0.0F && options.tileSize != 128)
             throw std::runtime_error(
                 "--motion-threshold 0 legacy mode requires --tile-size 128");
-    } else {
+    } else if (!pluginFilter) {
         if (options.detailGain != 1.0F || options.neuralSharpen != 0.0F)
             throw std::runtime_error(
-                "--detail-gain/--neural-sharpen require --filter hybrid");
+                "--detail-gain/--neural-sharpen require --filter hybrid or "
+                "plugin:<id>");
         if (!options.gate.empty())
-            throw std::runtime_error("--gate requires --filter hybrid");
+            throw std::runtime_error(
+                "--gate requires --filter hybrid or plugin:<id>");
     }
     if (!options.frameGate.empty() && options.filter != "hybrid")
         throw std::runtime_error("--frame-gate requires --filter hybrid");
@@ -543,8 +558,10 @@ int main(int argc, char** argv)
     if (loaded.error.empty()) {
         const auto& scaler = loaded.config.scaler;
         base.filter = scaler.filter;
+        const bool storedPluginFilter = isPluginFilter(base.filter);
         if (!scaler.neuralEnabled &&
-            (base.filter == "hybrid" || base.filter == "neural")) {
+            (base.filter == "hybrid" || base.filter == "neural" ||
+                storedPluginFilter)) {
             // Neural upscaling is opt-in. A stored neural filter without the
             // explicit [scaler] neural_enabled opt-in falls back to the safe
             // EASU+RCAS baseline; an explicit CLI --filter hybrid/neural is
@@ -709,6 +726,22 @@ int main(int argc, char** argv)
         } else if (options.filter == "neural") {
             upscaler = std::make_unique<NeuralUpscaler>(
                 *runtime, options.model);
+        } else if (isPluginFilter(options.filter)) {
+            PluginUpscalerOptions pluginOptions;
+            pluginOptions.model = options.model;
+            pluginOptions.gate = options.gate;
+            pluginOptions.sharpness = options.sharpness;
+            pluginOptions.preset = options.preset;
+            pluginOptions.tileSize = options.tileSize;
+            pluginOptions.maxNeuralArea = options.maxNeuralArea;
+            pluginOptions.detailGain = options.detailGain;
+            pluginOptions.neuralSharpen = options.neuralSharpen;
+            std::string pluginError;
+            upscaler = createPluginUpscaler(
+                *runtime, options.filter.substr(7), pluginOptions,
+                pluginError);
+            if (!upscaler)
+                throw std::runtime_error(pluginError);
         } else if (options.filter == "passthrough") {
             upscaler = std::make_unique<PassthroughUpscaler>();
         } else {

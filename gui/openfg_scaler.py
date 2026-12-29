@@ -114,20 +114,44 @@ def build_scaler_args(settings: dict, *, source: str = "pipewire",
         args += ["--gpu", gpu.strip()]
     sharpness = _format_number(settings.get("scaler_sharpness", 4.0), 4.0)
     if settings.get("scaler_neural_enabled"):
-        args += ["--filter", "hybrid",
-                 "--model", str(settings.get("scaler_model", "")).strip(),
-                 "--gate", str(settings.get("scaler_gate", "")).strip(),
-                 "--preset", str(settings.get("scaler_preset", "balanced")),
-                 "--tile-size", str(int(settings.get("scaler_tile_size", 16))),
-                 "--sharpness", sharpness,
-                 "--detail-gain", _format_number(
-                     settings.get("scaler_detail_gain", 1.0), 1.0),
-                 "--neural-sharpen", _format_number(
-                     settings.get("scaler_neural_sharpen", 0.0), 0.0),
-                 "--flicker-weight", _format_number(
-                     settings.get("scaler_flicker_weight", 0.0), 0.0),
-                 "--max-neural-area", _format_number(
-                     settings.get("scaler_max_neural_area", 0.06), 0.06)]
+        filter_value = str(
+            settings.get("scaler_filter", "hybrid") or "hybrid")
+        if filter_value == "hybrid":
+            args += ["--filter", "hybrid",
+                     "--model", str(settings.get("scaler_model", "")).strip(),
+                     "--gate", str(settings.get("scaler_gate", "")).strip()]
+        elif filter_value == "neural":
+            args += ["--filter", "neural",
+                     "--model", str(settings.get("scaler_model", "")).strip()]
+        elif filter_value.startswith("plugin:"):
+            args += ["--filter", filter_value]
+            model = str(settings.get("scaler_model", "")).strip()
+            gate = str(settings.get("scaler_gate", "")).strip()
+            if model:
+                args += ["--model", model]
+            if gate:
+                args += ["--gate", gate]
+        else:
+            # A baseline filter selected while opt-in is on (for example a
+            # hand-edited config): keep it explicit and safe.
+            if filter_value not in ("easu+rcas", "easu", "passthrough"):
+                filter_value = "easu+rcas"
+            return args + ["--filter", filter_value, "--sharpness", sharpness]
+        if filter_value != "neural":
+            args += [
+                "--preset", str(settings.get("scaler_preset", "balanced")),
+                "--tile-size", str(int(settings.get("scaler_tile_size", 16))),
+                "--sharpness", sharpness,
+                "--detail-gain", _format_number(
+                    settings.get("scaler_detail_gain", 1.0), 1.0),
+                "--neural-sharpen", _format_number(
+                    settings.get("scaler_neural_sharpen", 0.0), 0.0),
+                "--flicker-weight", _format_number(
+                    settings.get("scaler_flicker_weight", 0.0), 0.0),
+                "--max-neural-area", _format_number(
+                    settings.get("scaler_max_neural_area", 0.06), 0.06)]
+        else:
+            args += ["--sharpness", sharpness]
     else:
         filter_value = str(
             settings.get("scaler_filter", "easu+rcas") or "easu+rcas")
@@ -143,14 +167,24 @@ def run_scaler_check(settings: dict, timeout: int = 40) -> tuple[bool, str]:
     if not binary:
         return False, ("openfg-scaler was not found. Build or install the "
                        "companion scaler first.")
-    details = scaler_model_details(
-        str(settings.get("scaler_model", "")),
-        str(settings.get("scaler_gate", "")))
-    scale = details.get("scale") or 2
-    try:
-        scale = int(scale)
-    except (TypeError, ValueError):
-        scale = 2
+    filter_value = (
+        str(settings.get("scaler_filter", "hybrid") or "hybrid")
+        if settings.get("scaler_neural_enabled") else "")
+    scale = None
+    if filter_value.startswith("plugin:"):
+        try:
+            from openfg_shared import discover_plugins
+            for plugin in discover_plugins("upscaler"):
+                if plugin["id"] == filter_value[7:]:
+                    scale = plugin.get("scale") or None
+                    break
+        except Exception:
+            scale = None
+    else:
+        details = scaler_model_details(
+            str(settings.get("scaler_model", "")),
+            str(settings.get("scaler_gate", "")))
+        scale = details.get("scale")
     if scale not in (2, 3, 4):
         scale = 2
     input_size = "320x180"

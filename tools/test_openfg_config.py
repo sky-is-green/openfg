@@ -118,6 +118,90 @@ class ModelDiscoveryTest(unittest.TestCase):
                                  "gate-synthetic-q0.json")
 
 
+class PluginAndImportTest(unittest.TestCase):
+    def test_plugin_discovery_import_and_removal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source-folder"
+            source.mkdir()
+            (source / "libdemo.so").write_bytes(b"plugin")
+            (source / "openfg-plugin.json").write_text(json.dumps({
+                "format": "openfg-plugin",
+                "manifest_version": 1,
+                "id": "demo.upscaler",
+                "name": "Demo upscaler",
+                "plugin_version": "1.0.0",
+                "kind": "upscaler",
+                "abi": 1,
+                "license": "MIT",
+                "scale": 2,
+                "hdr": False,
+                "library": "libdemo.so",
+            }), encoding="utf-8")
+            plugins_root = root / "plugins"
+            with mock.patch.dict(os.environ,
+                                 {"OPENFG_PLUGINS_DIR": str(plugins_root)}):
+                self.assertEqual(openfg_shared.discover_plugins("upscaler"),
+                                 [])
+                info = openfg_shared.import_plugin(source)
+                self.assertEqual(info["id"], "demo.upscaler")
+                self.assertEqual(info["scale"], 2)
+                self.assertEqual(info["library"].name, "libdemo.so")
+                self.assertEqual(
+                    info["directory"],
+                    plugins_root / "upscalers" / "demo.upscaler")
+                listed = openfg_shared.discover_plugins("upscaler")
+                self.assertEqual([item["id"] for item in listed],
+                                 ["demo.upscaler"])
+                with self.assertRaises(FileExistsError):
+                    openfg_shared.import_plugin(source)
+                replaced = openfg_shared.import_plugin(source, overwrite=True)
+                self.assertEqual(replaced["id"], "demo.upscaler")
+                openfg_shared.remove_plugin("demo.upscaler", "upscaler")
+                self.assertEqual(openfg_shared.discover_plugins("upscaler"),
+                                 [])
+
+    def test_plugin_manifest_rejects_escaping_library(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            plugin = root / "bad.upscaler"
+            plugin.mkdir()
+            (root / "outside.so").write_bytes(b"x")
+            (plugin / "openfg-plugin.json").write_text(json.dumps({
+                "format": "openfg-plugin",
+                "manifest_version": 1,
+                "id": "bad.upscaler",
+                "name": "Bad",
+                "kind": "upscaler",
+                "abi": 1,
+                "library": "../outside.so",
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                openfg_shared.inspect_plugin_dir(plugin)
+
+    def test_model_package_import(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source-model"
+            source.mkdir()
+            (source / "model.ofg").write_bytes(b"weights")
+            (source / "gate-synthetic-q0.json").write_text(
+                json.dumps({"scale": 2}), encoding="utf-8")
+            (source / "config.json").write_text(
+                json.dumps({"name": "demo-model", "scale": 2}),
+                encoding="utf-8")
+            models_root = root / "models"
+            with mock.patch.dict(os.environ,
+                                 {"OPENFG_MODELS_DIR": str(models_root)}):
+                package = openfg_shared.import_model_package(source)
+                self.assertTrue((package["directory"] / "model.ofg").is_file())
+                listed = openfg_shared.discover_model_packages()
+                self.assertEqual(len(listed), 1)
+                self.assertEqual(listed[0]["scale"], 2)
+                with self.assertRaises(FileExistsError):
+                    openfg_shared.import_model_package(source)
+
+
 class ScalerHelperTest(unittest.TestCase):
     def test_geometry_parsing(self):
         self.assertEqual(openfg_scaler.parse_size("640x350"), (640, 350))
@@ -128,6 +212,31 @@ class ScalerHelperTest(unittest.TestCase):
             openfg_scaler.parse_size("640")
         with self.assertRaises(ValueError):
             openfg_scaler.parse_crop("640x350")
+
+    def test_build_args_plugin(self):
+        settings = {
+            "scaler_neural_enabled": True,
+            "scaler_filter": "plugin:demo.upscaler",
+            "scaler_preset": "balanced",
+            "scaler_tile_size": 16,
+            "scaler_sharpness": 4.0,
+            "scaler_detail_gain": 1.0,
+            "scaler_neural_sharpen": 0.0,
+            "scaler_flicker_weight": 0.0,
+            "scaler_max_neural_area": 0.06,
+            "scaler_model": "/tmp/demo.onnx",
+            "scaler_gate": "",
+        }
+        args = openfg_scaler.build_scaler_args(
+            settings, source="window", input_size="640x350",
+            output_size="1280x700")
+        self.assertIn("plugin:demo.upscaler", args)
+        self.assertIn("--model", args)
+        self.assertIn("/tmp/demo.onnx", args)
+        self.assertNotIn("--gate", args)
+        self.assertNotIn("--model", openfg_scaler.build_scaler_args(
+            dict(settings, scaler_model=""), source="window",
+            input_size="640x350", output_size="1280x700"))
 
     def test_build_args_neural_and_baseline(self):
         settings = {

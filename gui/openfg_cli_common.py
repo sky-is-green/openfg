@@ -11,6 +11,7 @@ from pathlib import Path
 from openfg_config import default_config, load_config, save_config_to
 from openfg_shared import (
     OVERLAY_DETAILS,
+    discover_plugins,
     OVERLAY_FONTS,
     OVERLAY_ITEMS,
     OVERLAY_POSITIONS,
@@ -225,7 +226,7 @@ FIELD_HINTS = {
     "gpu": "auto, PCI address, device name or vendor:device",
     "multiplier": "2, 3 or 4",
     "fill_fps": "-1 = display refresh, 0 = off, 1..1000 fps",
-    "generator": "ffx, flow, blend, hold or off",
+    "generator": "ffx, flow, blend, hold, off or plugin:<id>",
     "extra_swapchain_images": "auto, always or never",
     "overlay_position": ", ".join(OVERLAY_POSITIONS),
     "overlay_margin": "0..512; 0 = auto",
@@ -245,7 +246,7 @@ FIELD_HINTS = {
     "hotkey_toggle_overlay": "Qt key sequence (e.g. Meta+Shift+O); '-' clears",
     "hotkey_pause_generation": "Qt key sequence; '-' clears",
     "hotkey_toggle_osd": "Qt key sequence; '-' clears",
-    "scaler_filter": "easu+rcas, easu, passthrough, hybrid or neural",
+    "scaler_filter": "easu+rcas, easu, passthrough, hybrid, neural or plugin:<id>",
     "scaler_preset": "low-cost, balanced or quality",
     "scaler_tile_size": "multiple of 8 in 8..256 (default 16)",
     "scaler_sharpness": "0..20; EASU/RCAS baseline sharpness",
@@ -269,6 +270,15 @@ FIELD_CHOICES = {
     ],
     "scaler_preset": ["low-cost", "balanced", "quality"],
 }
+
+for _plugin in discover_plugins("upscaler"):
+    _value = "plugin:" + _plugin["id"]
+    if _value not in FIELD_CHOICES["scaler_filter"]:
+        FIELD_CHOICES["scaler_filter"].append(_value)
+for _plugin in discover_plugins("generator"):
+    _value = "plugin:" + _plugin["id"]
+    if _value not in FIELD_CHOICES["generator"]:
+        FIELD_CHOICES["generator"].append(_value)
 
 
 def format_field_value(key: str, value) -> str:

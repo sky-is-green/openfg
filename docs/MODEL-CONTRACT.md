@@ -158,6 +158,12 @@ The optional ncnn backend consumes a `.param` model produced by
 validation path, not the production runtime. The model package and weights
 stay local unless their licence explicitly allows redistribution.
 
+Other model runtimes/frameworks can be tested without converting to `.ofg`
+through an external upscaler plugin (`--filter plugin:<id>`); the plugin
+receives `model` and `gate` in its options JSON and runs behind a portable
+RGBA8 CPU bridge. See [`PLUGINS.md`](PLUGINS.md). Model packages can be
+imported through OpenFG Control or copied into `~/.local/share/openfg/models`.
+
 ## Distribution and hosting
 
 Code and model weights live in separate repositories on purpose. The GitHub

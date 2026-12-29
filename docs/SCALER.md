@@ -22,6 +22,10 @@ Implemented in `openfg-scaler`:
 - `--filter passthrough` for a native/A-B and latency reference.
 - Optional `--filter neural` for a full-image 2x/3x/4x `.ofg` model, with an
   ncnn `.param` validation path.
+- Optional external frameworks via `--filter plugin:<id>`: manifest-validated
+  upscaler plugins using the portable RGBA8 C ABI (see
+  [`PLUGINS.md`](PLUGINS.md)); model/gate paths and tuning values are passed
+  as plugin options. Native built-in paths stay zero-copy.
 - `--filter hybrid`: EASU+RCAS full-screen baseline plus selective neural
   refinement on a fine 16-pixel low-resolution tile grid. The active path uses
   motion scheduling, a tile-aligned DCT high-frequency detail detector,
@@ -80,6 +84,7 @@ src/scaler/
   upscale/hybrid.*               EASU + gate + neural + feather composite
   upscale/neural_ncnn.*          ncnn inference boundary
   upscale/neural_ncnn_backend.*  optional ncnn validation backend
+  upscale/plugin_upscaler.*      external plugin:<id> RGBA8 bridge
   gate/gate_features.*           cached Vulkan 31-feature tile-gate pass
   gate/gate_model.*              portable gate JSON loader and dot product
   gate/gate_selector.*           causal budget/smoothing/hysteresis selector
@@ -299,7 +304,9 @@ explicit and avoids doing Vulkan work on the PipeWire data thread.
 - Small residual CNN or U-Net, FP16.
 - Target under ~3 ms at 1080p -> 1440p on the RX 7900 XT.
 - Inference via IREE/SPIR-V or NCNN Vulkan; no mandatory system dependency.
-- Model format versioned; a plugin API is a later step.
+- Model format versioned; external upscaler frameworks can use the portable
+  `plugin:<id>` C ABI in [`PLUGINS.md`](PLUGINS.md) (slow CPU RGBA8 bridge for
+  framework iteration; built-in Vulkan hybrid remains the fast path).
 
 ### Temporal approximation
 

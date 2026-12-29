@@ -45,12 +45,16 @@ from openfg_shared import (
     config_stamp,
     control_path as shared_control_path,
     discover_model_packages,
+    discover_plugins,
     gui_socket_path,
+    import_model_package,
+    import_plugin,
     inspect_model_package,
     launch_terminal,
     list_overlay_themes,
     models_dir,
     parse_theme_file,
+    plugins_dir,
     profiles_dir,
     read_status,
     send_gui_command,
@@ -82,6 +86,45 @@ OVERLAY_ITEMS = (
     ("overhead", "Layer overhead", "Layer present-path overhead in ms"),
     ("graph", "Frametime graph", "Recent frame-time line graph below the text"),
 )
+
+GENERATOR_BUILTINS = (
+    ("ffx", "FidelityFX optical flow (default, fast)"),
+    ("flow", "OpenFG optical flow (alternative; slower)"),
+    ("blend", "Linear blend (testing baseline)"),
+    ("hold", "Hold current frame (testing)"),
+    ("off", "Off / timing only"),
+)
+
+
+def generator_items() -> list[tuple[str, str]]:
+    items = [(label, value) for value, label in GENERATOR_BUILTINS]
+    for plugin in discover_plugins("generator"):
+        items.append((
+            f"Plugin: {plugin['name']} ({plugin['id']})",
+            "plugin:" + plugin["id"],
+        ))
+    return items
+
+
+def find_plugin(kind: str, plugin_id: str):
+    for plugin in discover_plugins(kind):
+        if plugin["id"] == plugin_id:
+            return plugin
+    return None
+
+
+def populate_generator_combo(combo: QtWidgets.QComboBox, selected: str) -> None:
+    combo.blockSignals(True)
+    combo.clear()
+    for label, value in generator_items():
+        combo.addItem(label, value)
+    index = combo.findData(selected)
+    if index < 0 and selected:
+        combo.addItem(f"{selected} (not installed)", selected)
+        index = combo.count() - 1
+    combo.setCurrentIndex(index if index >= 0 else 0)
+    combo.blockSignals(False)
+
 
 OVERLAY_POSITIONS = (
     ("top-left", "Top left"),
@@ -693,15 +736,7 @@ class ProfileDialog(QtWidgets.QDialog):
         form.addRow("", self.overlay)
 
         self.generator = QtWidgets.QComboBox()
-        for value, label in (
-            ("ffx", "FidelityFX optical flow (default, fast)"),
-            ("flow", "OpenFG optical flow (alternative, slower)"),
-            ("blend", "Linear blend (testing baseline)"),
-            ("hold", "Hold current frame (testing)"),
-            ("off", "Off / timing only"),
-        ):
-            self.generator.addItem(label, value)
-        _set_combo_data(self.generator, config.get("generator", "ffx"))
+        populate_generator_combo(self.generator, config.get("generator", "ffx"))
         form.addRow("Generator:", self.generator)
 
         self.performance = QtWidgets.QCheckBox(
@@ -940,7 +975,7 @@ class ProfileDialog(QtWidgets.QDialog):
         self.auto_enabled.setChecked(bool(config.get("enabled", True)))
         _set_combo_data(self.multiplier, config.get("multiplier", 2))
         self.fill_fps.setValue(int(config.get("fill_fps", 0)))
-        _set_combo_data(self.generator, config.get("generator", "ffx"))
+        populate_generator_combo(self.generator, config.get("generator", "ffx"))
         self.performance.setChecked(
             bool(config.get("performance_mode", False)))
         _set_combo_data(self.extra_images,
@@ -1182,11 +1217,7 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         self.source.currentIndexChanged.connect(self._source_changed)
         self.input_size.textChanged.connect(self._input_changed)
         self._output_manual = False
-        self._scale = (scaler_model_details(
-            str(self.settings.get("scaler_model", "")),
-            str(self.settings.get("scaler_gate", ""))).get("scale") or 2)
-        if self._scale not in (2, 3, 4):
-            self._scale = 2
+        self._scale = self._model_scale()
         self._sync_output()
         self._source_changed()
         self._update_mode_label()
@@ -1194,6 +1225,12 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
     def _model_scale(self) -> int:
         if not self.settings.get("scaler_neural_enabled"):
             return 2
+        filter_value = str(
+            self.settings.get("scaler_filter", "hybrid") or "hybrid")
+        if filter_value.startswith("plugin:"):
+            plugin = find_plugin("upscaler", filter_value[7:])
+            scale = plugin.get("scale") if plugin else 0
+            return scale if scale in (2, 3, 4) else 2
         details = scaler_model_details(
             str(self.settings.get("scaler_model", "")),
             str(self.settings.get("scaler_gate", "")))
@@ -1202,14 +1239,39 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
 
     def _update_mode_label(self):
         if self.settings.get("scaler_neural_enabled"):
+            filter_value = str(
+                self.settings.get("scaler_filter", "hybrid") or "hybrid")
+            if filter_value.startswith("plugin:"):
+                plugin = find_plugin("upscaler", filter_value[7:])
+                if plugin:
+                    self.mode_label.setText(
+                        f"Mode: plugin {plugin['name']} ({plugin['id']}) · "
+                        "external framework (CPU RGBA8 bridge)")
+                    self.mode_label.setStyleSheet(
+                        "color:#e6e8eb; background:#1a1f26; "
+                        "border:1px solid #2b333d; border-radius:6px; "
+                        "padding:7px 9px;")
+                else:
+                    self.mode_label.setText(
+                        "Mode: external upscaler plugin requested, but it is "
+                        "not installed. Import it in Control or switch the "
+                        "opt-in off for EASU+RCAS.")
+                    self.mode_label.setStyleSheet(
+                        "color:#e06c75; background:#1a1f26; "
+                        "border:1px solid #3a2b2d; border-radius:6px; "
+                        "padding:7px 9px;")
+                return
             details = scaler_model_details(
                 str(self.settings.get("scaler_model", "")),
                 str(self.settings.get("scaler_gate", "")))
-            if details["model_exists"] and details["gate_exists"]:
+            needs_gate = filter_value == "hybrid"
+            if details["model_exists"] and (
+                    not needs_gate or details["gate_exists"]):
                 scale = details.get("scale")
-                scale_text = f"{scale}x" if scale else "scale from gate"
+                scale_text = f"{scale}x" if scale else "scale unknown"
+                label = "neural hybrid" if needs_gate else "native spatial"
                 self.mode_label.setText(
-                    f"Mode: neural hybrid ({scale_text}) · "
+                    f"Mode: {label} ({scale_text}) · "
                     f"{details['name'] or 'custom model'}")
                 self.mode_label.setStyleSheet(
                     "color:#e6e8eb; background:#1a1f26; "
@@ -1217,7 +1279,7 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                     "padding:7px 9px;")
             else:
                 self.mode_label.setText(
-                    "Mode: neural hybrid requested, but the model or gate "
+                    "Mode: native neural requested, but the model or gate "
                     "file is missing. Choose a package in Control or switch "
                     "the opt-in off for EASU+RCAS.")
                 self.mode_label.setStyleSheet(
@@ -1279,6 +1341,14 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         crop = (parse_crop(self.crop.text())
                 if self.source.currentData() != "test" else "")
         if self.settings.get("scaler_neural_enabled"):
+            filter_value = str(
+                self.settings.get("scaler_filter", "hybrid") or "hybrid")
+            if filter_value.startswith("plugin:"):
+                if find_plugin("upscaler", filter_value[7:]) is None:
+                    raise ValueError(
+                        "The selected upscaler plugin is not installed. "
+                        "Import it in Control or disable the opt-in.")
+                return input_size, output_size, crop
             details = scaler_model_details(
                 str(self.settings.get("scaler_model", "")),
                 str(self.settings.get("scaler_gate", "")))
@@ -1286,7 +1356,7 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                 raise ValueError(
                     "Neural upscaling is enabled, but the model file is "
                     "missing. Choose a package or disable the opt-in.")
-            if not details["gate_exists"]:
+            if filter_value == "hybrid" and not details["gate_exists"]:
                 raise ValueError(
                     "Neural upscaling is enabled, but the gate file is "
                     "missing. Choose a package or disable the opt-in.")
@@ -1808,23 +1878,16 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow("Fill target:", self.fill_fps)
 
         self.generator = QtWidgets.QComboBox()
-        for value, label in (
-            ("ffx", "FidelityFX optical flow (default, fast)"),
-            ("flow", "OpenFG optical flow (alternative; slower)"),
-            ("blend", "Linear blend (testing baseline)"),
-            ("hold", "Hold current frame (testing)"),
-            ("off", "Off / timing only"),
-        ):
-            self.generator.addItem(label, value)
+        populate_generator_combo(self.generator, self.config["generator"])
         self.generator.setSizePolicy(
             QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
-        index = self.generator.findData(self.config["generator"])
-        self.generator.setCurrentIndex(index if index >= 0 else 0)
         self.generator.setToolTip(
             "Use FidelityFX unless you are comparing generators. It includes "
             "the static-UI mask for HUD text; unsupported GPUs fall back to "
             "OpenFG flow. Blend and hold are testing baselines; off keeps the "
-            "layer loaded for timing."
+            "layer loaded for timing. Installed external generator plugins "
+            "appear as Plugin entries (arbitrary native code; install only "
+            "trusted plugins)."
         )
         form.addRow("Generator:", self.generator)
 
@@ -1936,7 +1999,7 @@ class MainWindow(QtWidgets.QMainWindow):
         neural_layout = QtWidgets.QVBoxLayout(neural_group)
         neural_layout.setSpacing(8)
         self.scaler_neural_enabled = QtWidgets.QCheckBox(
-            "Enable neural hybrid upscaling (opt-in)")
+            "Enable neural / external upscaling (opt-in)")
         self.scaler_neural_enabled.setStyleSheet("font-weight:600;")
         self.scaler_neural_enabled.setChecked(bool(
             self.config.get("scaler_neural_enabled", False)))
@@ -1959,10 +2022,24 @@ class MainWindow(QtWidgets.QMainWindow):
         neural_panel_layout.addWidget(hint(
             "Experimental and hardware-dependent: needs Vulkan features "
             "checked at launch plus a public model package (model.ofg and a "
-            "matching gate JSON). Missing or unsupported files refuse to "
-            "start the neural path or fall back, leaving the EASU baseline "
-            "intact. HDR/10-bit paths stay EASU/RCAS. Stored under [scaler] "
-            "in conf.toml; restart openfg-scaler to apply."))
+            "matching gate JSON), or an installed external framework plugin. "
+            "Missing or unsupported files refuse to start the opt-in path or "
+            "fall back, leaving the EASU baseline intact. HDR/10-bit paths "
+            "stay EASU/RCAS. Stored under [scaler] in conf.toml; restart "
+            "openfg-scaler to apply."))
+
+        framework_row = QtWidgets.QHBoxLayout()
+        framework_row.addWidget(QtWidgets.QLabel("Framework:"))
+        self.scaler_framework = QtWidgets.QComboBox()
+        self.scaler_framework.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.scaler_framework.setToolTip(
+            "Native OpenFG Vulkan frameworks keep the zero-copy fast path. "
+            "Installed upscaler plugins are user-supplied native code run "
+            "through the portable CPU RGBA8 bridge (framework/experiment "
+            "path). Import plugins under External frameworks & plugins below.")
+        framework_row.addWidget(self.scaler_framework, 1)
+        neural_panel_layout.addLayout(framework_row)
 
         package_row = QtWidgets.QHBoxLayout()
         package_row.addWidget(QtWidgets.QLabel("Installed package:"))
@@ -1974,6 +2051,13 @@ class MainWindow(QtWidgets.QMainWindow):
             "(~/.local/share/openfg/models). Selecting one fills the model "
             "and gate paths below; use Custom to browse elsewhere.")
         package_row.addWidget(self.scaler_package, 1)
+        import_models = QtWidgets.QPushButton("Import…")
+        import_models.setToolTip(
+            "Import a model package folder (model.ofg + gate JSON) into the "
+            "OpenFG models folder. Existing packages are not overwritten "
+            "without confirmation.")
+        import_models.clicked.connect(self.import_scaler_model_package)
+        package_row.addWidget(import_models)
         open_models = QtWidgets.QPushButton("Open folder")
         open_models.setToolTip(
             "Open the OpenFG models folder (place downloaded public model "
@@ -2111,12 +2195,56 @@ class MainWindow(QtWidgets.QMainWindow):
         neural_layout.addWidget(self.scaler_neural_panel)
         root.addWidget(neural_group)
 
+        # External framework plugins and import management
+        plugins_group = QtWidgets.QGroupBox("External frameworks & plugins")
+        plugins_layout = QtWidgets.QVBoxLayout(plugins_group)
+        plugins_layout.addWidget(hint(
+            "Plugins are shared libraries implementing the documented OpenFG "
+            "upscaler or frame-generator ABI. They run inside OpenFG with the "
+            "same privileges and are not sandboxed; install only plugins you "
+            "trust. No plugins or third-party weights are bundled. Upscaler "
+            "plugins appear in Framework above; generator plugins appear in "
+            "the Frame generation Generator list. Installed plugins and model "
+            "packages stay local."))
+        self.plugins_status = QtWidgets.QLabel("")
+        self.plugins_status.setWordWrap(True)
+        self.plugins_status.setStyleSheet(
+            "color:#aab3bf; background:#1a1f26; border:1px solid #2b333d; "
+            "border-radius:6px; padding:7px 9px; font-size:12px;")
+        plugins_layout.addWidget(self.plugins_status)
+        plugin_buttons = QtWidgets.QHBoxLayout()
+        open_plugins = QtWidgets.QPushButton("Open plugins folder")
+        open_plugins.setToolTip(
+            "Open the user plugin folder "
+            "(~/.local/share/openfg/plugins with upscalers/ and generators/).")
+        open_plugins.clicked.connect(self.open_plugins_folder)
+        plugin_buttons.addWidget(open_plugins)
+        import_plugin_button = QtWidgets.QPushButton("Import plugin folder…")
+        import_plugin_button.setToolTip(
+            "Validate and copy a plugin folder (openfg-plugin.json + shared "
+            "library) into the user plugin folder after a trust prompt.")
+        import_plugin_button.clicked.connect(self.import_plugin_dialog)
+        plugin_buttons.addWidget(import_plugin_button)
+        refresh_plugins = QtWidgets.QPushButton("Refresh")
+        refresh_plugins.setToolTip("Rescan installed plugins and model packages")
+        refresh_plugins.clicked.connect(self.refresh_plugin_views)
+        plugin_buttons.addWidget(refresh_plugins)
+        plugin_buttons.addStretch(1)
+        plugins_layout.addLayout(plugin_buttons)
+        root.addWidget(plugins_group)
+
         self._scaler_packages = []
         self._refresh_scaler_packages(select_current=True)
+        configured_filter = str(
+            self.config.get("scaler_filter", "hybrid") or "hybrid")
+        self._refresh_scaler_frameworks(configured_filter)
+        self._refresh_plugin_status()
         self._scaler_neural_toggled(
             self.scaler_neural_enabled.isChecked())
         self.scaler_neural_enabled.toggled.connect(
             self._scaler_neural_toggled)
+        self.scaler_framework.currentIndexChanged.connect(
+            self._scaler_framework_changed)
         self.scaler_package.currentIndexChanged.connect(
             self._scaler_package_changed)
         self.scaler_model.textChanged.connect(
@@ -2691,6 +2819,145 @@ class MainWindow(QtWidgets.QMainWindow):
             if text:
                 widget.setToolTip(wrap_tooltip(text))
 
+    def _refresh_scaler_frameworks(self, selected: str | None = None) -> None:
+        if not hasattr(self, "scaler_framework"):
+            return
+        combo = self.scaler_framework
+        if selected is None:
+            selected = combo.currentData() if combo.count() else "hybrid"
+        selected = str(selected or "hybrid")
+        if selected not in ("hybrid", "neural") and not selected.startswith(
+                "plugin:"):
+            selected = "hybrid"
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(
+            "OpenFG native hybrid · EASU residual (.ofg v2)", "hybrid")
+        combo.addItem(
+            "OpenFG native spatial · .ofg v1 (legacy)", "neural")
+        for plugin in discover_plugins("upscaler"):
+            combo.addItem(
+                f"Plugin: {plugin['name']} ({plugin['id']})",
+                "plugin:" + plugin["id"])
+        index = combo.findData(selected)
+        if index < 0 and selected.startswith("plugin:"):
+            combo.addItem(f"{selected} (not installed)", selected)
+            index = combo.count() - 1
+        combo.setCurrentIndex(index if index >= 0 else 0)
+        combo.blockSignals(False)
+
+    def _scaler_framework_changed(self, _index: int) -> None:
+        self._update_scaler_model_status()
+
+    def _refresh_plugin_status(self) -> None:
+        if not hasattr(self, "plugins_status"):
+            return
+        upscalers = discover_plugins("upscaler")
+        generators = discover_plugins("generator")
+        parts = []
+        if upscalers:
+            parts.append("upscalers: " + ", ".join(
+                f"{p['id']} ({p['name']})" for p in upscalers))
+        if generators:
+            parts.append("generators: " + ", ".join(
+                f"{p['id']} ({p['name']})" for p in generators))
+        summary = ("Installed plugins: " + " · ".join(parts)) if parts else (
+            "No external plugins installed.")
+        self.plugins_status.setText(
+            f"{summary}\nFolders: {short_path(plugins_dir())} · "
+            f"{len(upscalers)} upscaler, {len(generators)} generator plugin(s)")
+
+    def refresh_plugin_views(self) -> None:
+        self._refresh_scaler_packages(select_current=True)
+        self._refresh_scaler_frameworks(
+            self.scaler_framework.currentData() if hasattr(
+                self, "scaler_framework") else None)
+        if hasattr(self, "generator"):
+            populate_generator_combo(
+                self.generator, self.generator.currentData() or "ffx")
+        self._refresh_plugin_status()
+        self._update_scaler_model_status()
+
+    def open_plugins_folder(self) -> None:
+        directory = plugins_dir()
+        try:
+            for kind_dir in ("upscalers", "generators"):
+                (directory / kind_dir).mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self._set_status(f"Cannot create {directory}: {error}", True)
+            return
+        QtGui.QDesktopServices.openUrl(
+            QtCore.QUrl.fromLocalFile(str(directory)))
+
+    def import_plugin_dialog(self) -> None:
+        source = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Choose plugin folder", str(Path.home()))
+        if not source:
+            return
+        answer = QtWidgets.QMessageBox.question(
+            self, "Import plugin",
+            "External plugins are native code that runs inside OpenFG with "
+            "your user privileges and is not sandboxed. Only import plugins "
+            "from sources you trust.\n\n"
+            "The plugin folder is validated and copied into the local OpenFG "
+            "plugins folder. Continue?",
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+            QtWidgets.QMessageBox.No)
+        if answer != QtWidgets.QMessageBox.Yes:
+            return
+        try:
+            try:
+                info = import_plugin(Path(source), overwrite=False)
+            except FileExistsError as error:
+                replace = QtWidgets.QMessageBox.question(
+                    self, "Replace plugin",
+                    f"{error}\n\nReplace the installed plugin?",
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    QtWidgets.QMessageBox.No)
+                if replace != QtWidgets.QMessageBox.Yes:
+                    return
+                info = import_plugin(Path(source), overwrite=True)
+        except (OSError, ValueError) as error:
+            self._set_status(f"Cannot import plugin: {error}", True)
+            return
+        self.refresh_plugin_views()
+        self._set_status(
+            f"Imported {info['kind']} plugin '{info['id']}' "
+            f"({info['name']}). Select it in the matching framework/generator "
+            "list, then Save.")
+
+    def import_scaler_model_package(self) -> None:
+        source = QtWidgets.QFileDialog.getExistingDirectory(
+            self, "Choose model package folder", str(Path.home()))
+        if not source:
+            return
+        try:
+            try:
+                package = import_model_package(Path(source), overwrite=False)
+            except FileExistsError as error:
+                replace = QtWidgets.QMessageBox.question(
+                    self, "Replace model package",
+                    f"{error}\n\nReplace the installed model package?",
+                    QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No,
+                    QtWidgets.QMessageBox.No)
+                if replace != QtWidgets.QMessageBox.Yes:
+                    return
+                package = import_model_package(Path(source), overwrite=True)
+        except (OSError, ValueError) as error:
+            self._set_status(f"Cannot import model package: {error}", True)
+            return
+        self._scaler_packages = discover_model_packages()
+        self._refresh_scaler_packages(select_current=True)
+        directory = str(package["directory"])
+        index = self.scaler_package.findData(directory)
+        if index >= 0:
+            self.scaler_package.setCurrentIndex(index)
+        self._update_scaler_model_status()
+        self._set_status(
+            f"Imported model package '{package['name']}' into "
+            f"{short_path(package['directory'].parent)}. It is selected in "
+            "Framework above.")
+
     def _scaler_neural_toggled(self, checked: bool) -> None:
         if not hasattr(self, "scaler_neural_panel"):
             return
@@ -2743,15 +3010,46 @@ class MainWindow(QtWidgets.QMainWindow):
     def _update_scaler_model_status(self, *_args) -> None:
         if not hasattr(self, "scaler_model_status"):
             return
+        filter_value = (self.scaler_framework.currentData()
+                        if hasattr(self, "scaler_framework") else "hybrid")
+        filter_value = str(filter_value or "hybrid")
+        if filter_value.startswith("plugin:"):
+            plugin_id = filter_value[7:]
+            plugin = find_plugin("upscaler", plugin_id)
+            if plugin is None:
+                text = (
+                    f"Plugin '{plugin_id}' is not installed. Import it under "
+                    "External frameworks & plugins or choose another "
+                    "framework.")
+                color = "#e06c75"
+            else:
+                details = []
+                if plugin.get("version"):
+                    details.append(f"v{plugin['version']}")
+                if plugin.get("scale"):
+                    details.append(f"{plugin['scale']}x")
+                if plugin.get("license"):
+                    details.append(plugin["license"])
+                suffix = (" · " + " · ".join(details)) if details else ""
+                text = (
+                    f"Plugin: {plugin['name']} ({plugin_id}){suffix} — "
+                    "external framework over the portable CPU RGBA8 bridge; "
+                    "model/gate paths are passed as plugin options.")
+                color = "#7ec699"
+            self.scaler_model_status.setText(text)
+            self.scaler_model_status.setStyleSheet(
+                f"color:{color}; font-size:11px;")
+            return
+        needs_gate = filter_value == "hybrid"
         model_text = self.scaler_model.text().strip()
         gate_text = self.scaler_gate.text().strip()
         color = "#9aa0a6"
-        if not model_text and not gate_text:
+        if not model_text and not (needs_gate and gate_text):
             text = (
                 "No model selected. Put downloaded public packages in "
                 f"{short_path(models_dir())} (subfolders with model.ofg and "
                 "gate JSON) or browse to the files.")
-        elif not model_text or not gate_text:
+        elif not model_text or (needs_gate and not gate_text):
             missing = "model (.ofg)" if not model_text else "gate (.json)"
             text = f"Select the {missing} file to complete the package."
             color = "#e0b05a"
@@ -2760,7 +3058,7 @@ class MainWindow(QtWidgets.QMainWindow):
             missing = []
             if not details["model_exists"]:
                 missing.append(f"model {short_path(details['model'])}")
-            if not details["gate_exists"]:
+            if needs_gate and not details["gate_exists"]:
                 missing.append(f"gate {short_path(details['gate'])}")
             if missing:
                 text = "Missing file: " + " · ".join(missing)
@@ -2775,12 +3073,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 if details.get("version"):
                     parts.append(details["version"])
                 size_kb = max(1, details["model"].stat().st_size // 1024)
-                suffix = (f"model {size_kb} KB · gate "
-                          f"{details['gate'].name}")
+                gate_suffix = (
+                    f" · gate {details['gate'].name}"
+                    if needs_gate and details.get("gate") else "")
+                suffix = f"model {size_kb} KB{gate_suffix}"
                 if parts:
                     text = " · ".join(parts) + " — " + suffix
                 else:
-                    text = f"Model and gate found — {suffix}"
+                    text = f"Model found — {suffix}"
                 if not scale:
                     text += (" · scale not reported in metadata; make sure "
                              "input/output match the model")
@@ -2853,7 +3153,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return {
             "scaler_neural_enabled": neural,
             "scaler_filter": (
-                "hybrid" if neural
+                self.scaler_framework.currentData() if neural
                 else self.scaler_baseline_filter.currentData()),
             "scaler_preset": self.scaler_preset.currentData(),
             "scaler_tile_size": int(self.scaler_tile_size.value()),
@@ -2874,9 +3174,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         c = self.config
         configured_filter = str(c.get("scaler_filter", "easu+rcas"))
-        if configured_filter not in ("easu", "easu+rcas", "passthrough"):
-            configured_filter = "easu+rcas"
-        _set_combo_data(self.scaler_baseline_filter, configured_filter)
+        baseline_filter = configured_filter
+        if baseline_filter not in ("easu", "easu+rcas", "passthrough"):
+            baseline_filter = "easu+rcas"
+        _set_combo_data(self.scaler_baseline_filter, baseline_filter)
+        framework_filter = configured_filter
+        if (framework_filter not in ("hybrid", "neural") and
+                not framework_filter.startswith("plugin:")):
+            framework_filter = "hybrid"
+        self._refresh_scaler_frameworks(framework_filter)
         self.scaler_sharpness.setValue(
             float(c.get("scaler_sharpness", 4.0)))
         self.scaler_neural_enabled.blockSignals(True)
@@ -2900,6 +3206,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.scaler_tile_size.setValue(
             max(8, min(256, int(c.get("scaler_tile_size", 16)))))
         self._refresh_scaler_packages(select_current=True)
+        self._refresh_plugin_status()
         self._scaler_neural_toggled(
             self.scaler_neural_enabled.isChecked())
 
@@ -2917,8 +3224,15 @@ class MainWindow(QtWidgets.QMainWindow):
         box.setWindowTitle("Scaler setup check")
         box.setIcon(QtWidgets.QMessageBox.Information if ok
                     else QtWidgets.QMessageBox.Warning)
-        mode = ("neural hybrid" if config.get("scaler_neural_enabled")
-                else "EASU + RCAS baseline")
+        filter_value = str(config.get("scaler_filter", ""))
+        if not config.get("scaler_neural_enabled"):
+            mode = "EASU + RCAS baseline"
+        elif filter_value.startswith("plugin:"):
+            mode = f"upscaler plugin {filter_value[7:]}"
+        elif filter_value == "neural":
+            mode = "native spatial .ofg"
+        else:
+            mode = "neural hybrid"
         box.setText(
             f"Setup test passed for {mode}." if ok else
             f"Setup test failed for {mode}.")
@@ -3936,19 +4250,30 @@ class MainWindow(QtWidgets.QMainWindow):
             self._set_status("Video target FPS must be 0 (always) or at least 20.", True)
             return False
         if config.get("scaler_neural_enabled"):
-            details = scaler_model_details(
-                str(config.get("scaler_model", "")),
-                str(config.get("scaler_gate", "")))
-            if not details["model_exists"]:
-                self._set_status(
-                    "Neural upscaling needs an existing model file "
-                    "(.ofg). Choose a package or disable the opt-in.", True)
-                return False
-            if not details["gate_exists"]:
-                self._set_status(
-                    "Neural upscaling needs an existing gate JSON. Choose a "
-                    "package or disable the opt-in.", True)
-                return False
+            filter_value = str(
+                config.get("scaler_filter", "hybrid") or "hybrid")
+            if filter_value.startswith("plugin:"):
+                if find_plugin("upscaler", filter_value[7:]) is None:
+                    self._set_status(
+                        f"Upscaler plugin '{filter_value[7:]}' is not "
+                        "installed. Import it or choose another framework.",
+                        True)
+                    return False
+            elif filter_value in ("hybrid", "neural"):
+                details = scaler_model_details(
+                    str(config.get("scaler_model", "")),
+                    str(config.get("scaler_gate", "")))
+                if not details["model_exists"]:
+                    self._set_status(
+                        "Neural upscaling needs an existing model file "
+                        "(.ofg). Choose a package or disable the opt-in.",
+                        True)
+                    return False
+                if filter_value == "hybrid" and not details["gate_exists"]:
+                    self._set_status(
+                        "Neural upscaling needs an existing gate JSON. "
+                        "Choose a package or disable the opt-in.", True)
+                    return False
         return True
 
     def populate_overlay_themes(self, selected="default") -> None:
@@ -4538,8 +4863,7 @@ If display detection fails, add OPENFG_REFRESH=165.
         self.swapchain_images.setCurrentIndex(max(
             0, self.swapchain_images.findData(
                 self.config["extra_swapchain_images"])))
-        self.generator.setCurrentIndex(
-            max(0, self.generator.findData(self.config["generator"])))
+        populate_generator_combo(self.generator, self.config["generator"])
         self.pacing.setCurrentIndex(
             max(0, self.pacing.findData(self.config["pacing"])))
         self.target_fps.setSizePolicy(

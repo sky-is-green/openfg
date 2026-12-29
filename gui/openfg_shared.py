@@ -241,6 +241,204 @@ def models_dir() -> Path:
     return base / "openfg" / "models"
 
 
+PLUGIN_KIND_DIRS = {
+    "upscaler": "upscalers",
+    "generator": "generators",
+}
+PLUGIN_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
+
+
+def plugins_dir() -> Path:
+    """Directory for user-installed external framework plugins."""
+    override = os.environ.get("OPENFG_PLUGINS_DIR")
+    if override:
+        return Path(override).expanduser()
+    data = os.environ.get("XDG_DATA_HOME")
+    base = Path(data).expanduser() if data else (
+        Path.home() / ".local" / "share")
+    return base / "openfg" / "plugins"
+
+
+def _valid_plugin_id(value: str) -> bool:
+    value = str(value or "")
+    return bool(PLUGIN_ID_RE.fullmatch(value)) and value not in (".", "..")
+
+
+def inspect_plugin_dir(
+    directory: Path | str,
+    expected_kind: str | None = None,
+    require_dir_match: bool = True,
+) -> dict:
+    """Validate an openfg-plugin.json plugin folder and return metadata."""
+    directory = Path(directory).expanduser()
+    manifest = directory / "openfg-plugin.json"
+    if not manifest.is_file():
+        raise ValueError(f"missing {manifest}")
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"invalid plugin manifest {manifest}: {error}") from error
+    if not isinstance(data, dict):
+        raise ValueError("plugin manifest must be a JSON object")
+    if data.get("format") != "openfg-plugin":
+        raise ValueError('plugin format must be "openfg-plugin"')
+    if data.get("manifest_version") != 1:
+        raise ValueError("unsupported plugin manifest_version")
+    plugin_id = str(data.get("id", ""))
+    if not _valid_plugin_id(plugin_id):
+        raise ValueError("invalid plugin id")
+    if require_dir_match and directory.name != plugin_id:
+        raise ValueError("plugin id must match its folder name")
+    kind = str(data.get("kind", ""))
+    if kind not in PLUGIN_KIND_DIRS:
+        raise ValueError('plugin kind must be "upscaler" or "generator"')
+    if expected_kind is not None and kind != expected_kind:
+        raise ValueError(f"expected a {expected_kind} plugin, found {kind}")
+    name = str(data.get("name", "")).strip()
+    if not name:
+        raise ValueError("plugin name must not be empty")
+    if data.get("abi") != 1:
+        raise ValueError("unsupported plugin abi")
+    library_text = str(data.get("library", ""))
+    if not library_text or Path(library_text).is_absolute():
+        raise ValueError("plugin library must be a relative path")
+    if ".." in Path(library_text).parts:
+        raise ValueError("plugin library must stay inside the plugin folder")
+    library = directory / library_text
+    try:
+        root_resolved = directory.resolve()
+        library_resolved = library.resolve()
+        library_resolved.relative_to(root_resolved)
+    except (OSError, ValueError) as error:
+        raise ValueError("plugin library must stay inside the plugin folder") from error
+    if not library_resolved.is_file():
+        raise ValueError(f"plugin library not found: {library}")
+    scale = data.get("scale", 0)
+    if isinstance(scale, bool) or not isinstance(scale, int) or (
+            scale != 0 and not 2 <= scale <= 4):
+        raise ValueError("plugin scale must be 0 or 2..4")
+    hdr = data.get("hdr", False)
+    if not isinstance(hdr, bool):
+        raise ValueError("plugin hdr must be a boolean")
+    return {
+        "kind": kind,
+        "id": plugin_id,
+        "name": name,
+        "version": str(data.get("plugin_version", "")),
+        "license": str(data.get("license", "")),
+        "description": str(data.get("description", "")),
+        "abi": int(data.get("abi", 1)),
+        "scale": scale,
+        "hdr": hdr,
+        "directory": directory,
+        "manifest": manifest,
+        "library": library_resolved,
+    }
+
+
+def discover_plugins(
+    kind: str | None = None,
+    errors: list[str] | None = None,
+) -> list[dict]:
+    """List installed valid plugins, optionally for one kind."""
+    kinds = [kind] if kind else list(PLUGIN_KIND_DIRS)
+    root = plugins_dir()
+    found = []
+    for plugin_kind in kinds:
+        kind_dir = root / PLUGIN_KIND_DIRS[plugin_kind]
+        try:
+            entries = sorted(kind_dir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_dir():
+                continue
+            manifest = entry / "openfg-plugin.json"
+            if not manifest.is_file():
+                continue
+            try:
+                found.append(inspect_plugin_dir(
+                    entry, expected_kind=plugin_kind))
+            except ValueError as error:
+                if errors is not None:
+                    errors.append(str(error))
+    found.sort(key=lambda item: (item["kind"], item["id"].lower()))
+    return found
+
+
+def import_plugin(source: Path | str, overwrite: bool = False) -> dict:
+    """Validate and copy a plugin folder into the user plugin directory."""
+    source = Path(source).expanduser()
+    info = inspect_plugin_dir(source, require_dir_match=False)
+    if any(path.is_symlink() for path in source.rglob("*")):
+        raise ValueError("plugin folders must not contain symlinks")
+    target = plugins_dir() / PLUGIN_KIND_DIRS[info["kind"]] / info["id"]
+    if target.exists() and not overwrite:
+        raise FileExistsError(
+            f"plugin '{info['id']}' is already installed at {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.parent / (info["id"] + f".tmp.{os.getpid()}")
+    if temporary.exists():
+        shutil.rmtree(temporary)
+    try:
+        shutil.copytree(source, temporary, symlinks=False)
+        inspect_plugin_dir(
+            temporary, expected_kind=info["kind"], require_dir_match=False)
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary, ignore_errors=True)
+    return inspect_plugin_dir(target, expected_kind=info["kind"])
+
+
+def remove_plugin(plugin_id: str, kind: str) -> None:
+    if not _valid_plugin_id(plugin_id) or kind not in PLUGIN_KIND_DIRS:
+        raise ValueError("invalid plugin id or kind")
+    directory = plugins_dir() / PLUGIN_KIND_DIRS[kind] / plugin_id
+    if directory.exists():
+        shutil.rmtree(directory)
+
+
+def import_model_package(source: Path | str, overwrite: bool = False) -> dict:
+    """Validate and copy a model package folder into the models folder."""
+    source = Path(source).expanduser()
+    package = inspect_model_package(source)
+    if package is None:
+        raise ValueError(f"{source} has no model.ofg")
+    if package.get("gate") is None:
+        raise ValueError(
+            f"{source} has no gate JSON (gate-synthetic-q0.json or gate.json)")
+    if any(path.is_symlink() for path in source.rglob("*")):
+        raise ValueError("model package folders must not contain symlinks")
+    name = source.name
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", name) or name in (".", ".."):
+        name = package.get("name", "")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,96}", name) or name in (".", ".."):
+        raise ValueError("model package folder name is not a safe identifier")
+    target = models_dir() / name
+    if target.exists() and not overwrite:
+        raise FileExistsError(
+            f"model package '{name}' is already installed at {target}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.parent / (name + f".tmp.{os.getpid()}")
+    if temporary.exists():
+        shutil.rmtree(temporary)
+    try:
+        shutil.copytree(source, temporary, symlinks=False)
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary, ignore_errors=True)
+    result = inspect_model_package(target)
+    if result is None:
+        raise ValueError("imported model package is invalid")
+    return result
+
+
 def _read_json_quiet(path: Path) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))

@@ -1,0 +1,13 @@
+{
+  "format": "openfg-plugin",
+  "manifest_version": 1,
+  "id": "example.generator",
+  "name": "Example OpenFG flow generator",
+  "plugin_version": "1.0.0",
+  "kind": "generator",
+  "abi": 1,
+  "license": "MIT",
+  "description": "Reference plugin wrapping OpenFG's built-in flow backend.",
+  "hdr": true,
+  "library": "libopenfg_example_generator.so"
+}

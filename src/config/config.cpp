@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "config.hpp"
+#include "plugin/plugin_registry.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -508,10 +509,14 @@ bool validate(const Config& config, std::string& error) {
             "0 (off) or between 20 and 1000";
         return false;
     }
+    const bool generatorPlugin = config.generator.starts_with("plugin:") &&
+        openfg::plugin::validId(
+            std::string_view(config.generator).substr(7));
     if (config.generator != "flow" && config.generator != "ffx" &&
         config.generator != "blend" && config.generator != "hold" &&
-        config.generator != "off") {
-        error = "openfg.generator must be flow, ffx, blend, hold or off";
+        config.generator != "off" && !generatorPlugin) {
+        error = "openfg.generator must be flow, ffx, blend, hold, off or "
+            "plugin:<id>";
         return false;
     }
     if (config.pacing != "adaptive" && config.pacing != "capped") {
@@ -625,8 +630,11 @@ bool validate(const Config& config, std::string& error) {
     static const std::set<std::string> scalerFilters{
         "easu", "easu+rcas", "passthrough", "neural", "hybrid"
     };
-    if (!scalerFilters.count(scaler.filter)) {
-        error = "scaler.filter must be easu, easu+rcas, passthrough, neural or hybrid";
+    const bool scalerPlugin = scaler.filter.starts_with("plugin:") &&
+        openfg::plugin::validId(std::string_view(scaler.filter).substr(7));
+    if (!scalerFilters.count(scaler.filter) && !scalerPlugin) {
+        error = "scaler.filter must be easu, easu+rcas, passthrough, neural, "
+            "hybrid or plugin:<id>";
         return false;
     }
     if (scaler.preset != "balanced" && scaler.preset != "quality" &&

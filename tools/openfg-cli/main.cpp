@@ -3,6 +3,7 @@
 #include "config/config.hpp"
 #include "config/theme.hpp"
 #include "control/control.hpp"
+#include "plugin/plugin_registry.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -35,6 +36,8 @@ namespace {
             "  themes [path|check ID_OR_PATH]\n"
             "                   list user overlay themes, print the themes\n"
             "                   folder, or validate a theme file/id\n"
+            "  plugins [list [upscaler|generator]|validate|install PATH|path]\n"
+            "                   list/validate/import external framework plugins\n"
             "  path             print the config path\n"
             "  init [--force]   write the default config file\n"
             "  ui [--plain] [--no-clear]\n"
@@ -463,6 +466,139 @@ namespace {
                 themeColor(result.theme.background).c_str(),
                 themeColor(result.theme.text).c_str(),
                 themeColor(result.theme.graph).c_str());
+            return 0;
+        }
+        usage();
+        return 2;
+    }
+
+    int pluginsCommand(const std::vector<std::string>& args) {
+        using namespace openfg::plugin;
+        const auto printPlugin = [](const Info& info) {
+            std::printf("%s\t%s\t%s\t%s\t%s\n",
+                kindName(info.kind), info.id.c_str(), info.name.c_str(),
+                info.version.c_str(),
+                info.kind == Kind::Upscaler
+                    ? (info.scale ? (std::to_string(info.scale) + "x").c_str()
+                                  : "any-scale")
+                    : (info.hdr ? "hdr" : "sdr"));
+        };
+        if (args.empty() || args[0] == "list") {
+            if (args.size() > 2) {
+                usage();
+                return 2;
+            }
+            std::vector<Kind> kinds{Kind::Upscaler, Kind::Generator};
+            if (args.size() == 2) {
+                if (args[1] == "upscaler")
+                    kinds = {Kind::Upscaler};
+                else if (args[1] == "generator")
+                    kinds = {Kind::Generator};
+                else {
+                    std::fprintf(stderr,
+                        "error: plugin kind must be upscaler or generator\n");
+                    return 2;
+                }
+            }
+            for (const Kind kind : kinds) {
+                std::vector<std::string> errors;
+                const auto plugins = listPlugins(kind, &errors);
+                for (const auto& info : plugins)
+                    printPlugin(info);
+                for (const auto& error : errors)
+                    std::fprintf(stderr, "warning: %s\n", error.c_str());
+            }
+            if (args.empty() || args.size() == 1) {
+                const bool any = !listPlugins(Kind::Upscaler).empty() ||
+                    !listPlugins(Kind::Generator).empty();
+                if (!any)
+                    std::printf("# no external plugins in %s\n",
+                        pluginsDir().c_str());
+                else
+                    std::printf("# plugins: %s\n", pluginsDir().c_str());
+            }
+            return 0;
+        }
+        if (args[0] == "path" && args.size() == 1) {
+            std::printf("%s\n", pluginsDir().c_str());
+            return 0;
+        }
+        if (args[0] == "validate" && args.size() == 1) {
+            bool failed{false};
+            for (const Kind kind : {Kind::Upscaler, Kind::Generator}) {
+                std::vector<std::string> errors;
+                const auto plugins = listPlugins(kind, &errors);
+                for (const auto& info : plugins)
+                    std::printf("ok: %s plugin '%s'\n",
+                        kindName(info.kind), info.id.c_str());
+                for (const auto& error : errors) {
+                    failed = true;
+                    std::fprintf(stderr, "error: %s\n", error.c_str());
+                }
+            }
+            if (!failed)
+                std::printf("ok: %s\n", pluginsDir().c_str());
+            return failed ? 1 : 0;
+        }
+        if (args[0] == "install" && (args.size() == 2 || args.size() == 3)) {
+            const bool force = args.size() == 3 && args[2] == "--force";
+            if (args.size() == 3 && !force) {
+                usage();
+                return 2;
+            }
+            const std::filesystem::path source = args[1];
+            const auto manifest = source / "openfg-plugin.json";
+            Info probe;
+            std::string error;
+            // Detect the kind from the manifest without requiring the source
+            // folder name to match yet.
+            // Try both expected kinds; parseManifest reports a helpful error
+            // when the folder/id or kind is wrong.
+            bool found{false};
+            std::string firstError;
+            for (const Kind kind : {Kind::Upscaler, Kind::Generator}) {
+                std::string attemptError;
+                Info attempt;
+                if (parseManifest(manifest, kind, attempt, attemptError)) {
+                    probe = std::move(attempt);
+                    found = true;
+                    break;
+                }
+                if (firstError.empty())
+                    firstError = attemptError;
+                if (attemptError.find("expected a ") == std::string::npos) {
+                    firstError = attemptError;
+                    error = attemptError;
+                }
+            }
+            if (!found) {
+                std::fprintf(stderr, "error: %s\n", error.c_str());
+                return 1;
+            }
+            const auto target = pluginsDir() / kindDirectory(probe.kind) /
+                probe.id;
+            std::error_code ec;
+            if (std::filesystem::exists(target, ec)) {
+                if (!force) {
+                    std::fprintf(stderr,
+                        "error: plugin '%s' already installed at %s "
+                        "(use --force to replace)\n",
+                        probe.id.c_str(), target.c_str());
+                    return 1;
+                }
+                std::filesystem::remove_all(target, ec);
+            }
+            std::filesystem::create_directories(target.parent_path(), ec);
+            std::filesystem::copy(source, target,
+                std::filesystem::copy_options::recursive |
+                std::filesystem::copy_options::copy_symlinks, ec);
+            if (ec) {
+                std::fprintf(stderr, "error: cannot install plugin: %s\n",
+                    ec.message().c_str());
+                return 1;
+            }
+            std::printf("installed %s plugin '%s' at %s\n",
+                kindName(probe.kind), probe.id.c_str(), target.c_str());
             return 0;
         }
         usage();
@@ -948,6 +1084,9 @@ int main(int argc, char** argv) {
 
     if (command == "themes")
         return themesCommand(args);
+
+    if (command == "plugins")
+        return pluginsCommand(args);
 
     if (command == "ui")
         return uiCommand(args);

@@ -1,0 +1,14 @@
+{
+  "format": "openfg-plugin",
+  "manifest_version": 1,
+  "id": "example.upscaler",
+  "name": "Example nearest-neighbour upscaler",
+  "plugin_version": "1.0.0",
+  "kind": "upscaler",
+  "abi": 1,
+  "license": "MIT",
+  "description": "Portable test plugin for the OpenFG upscaler ABI.",
+  "scale": 0,
+  "hdr": false,
+  "library": "libopenfg_example_upscaler.so"
+}

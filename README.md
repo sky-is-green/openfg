@@ -41,6 +41,7 @@ design.
 | **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
 | **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional, opt-in v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
+| **Plugins** | Manifest-validated external framework plugins: upscaler ABI (portable CPU RGBA8 bridge, selectable as `plugin:<id>`) and in-process frame-generator ABI (external-memory/timeline backend, `generator = "plugin:<id>"`), with Control/CLI import, validation and docs |
 
 ## Quick start
 
@@ -793,6 +794,36 @@ Hover tooltips explain each tuning knob. The validated defaults stay neutral
 Settings are stored under `[scaler]` in `conf.toml` and apply to newly started
 `openfg-scaler` processes; CLI flags override config values.
 
+### External frameworks and plugins
+
+The app can load user-installed frameworks through a manifest-validated plugin
+interface, so model work can be iterated outside the OpenFG tree:
+
+- **Upscaler plugins** use the portable RGBA8 C ABI in
+  [`include/openfg/upscaler_plugin.h`](include/openfg/upscaler_plugin.h) and
+  select as `--filter plugin:<id>` / `Framework: Plugin …` in Control.
+  `model` and `gate` are passed in the options JSON for framework-specific
+  weights or settings. A complete MIT example lives in
+  [`examples/example.upscaler/`](examples/example.upscaler/upscaler.c).
+- **Generator plugins** use
+  [`include/openfg/generator_plugin.h`](include/openfg/generator_plugin.h) and
+  select as `openfg.generator = "plugin:<id>"`. They own a Vulkan device and
+  export the same source/destination images and timeline semaphore as the
+  built-in backend; missing/broken plugins fall back to passthrough.
+- OpenFG Control has an **External frameworks & plugins** section with
+  **Open plugins folder**, **Import plugin folder…**, **Refresh**, and model
+  package **Import…**. Plugins and model packages are validated and copied
+  locally; existing installs require confirmation to replace.
+- `openfg-cli plugins list|validate|install PATH|path` manages the same
+  folders. See [`docs/PLUGINS.md`](docs/PLUGINS.md) for the manifest schema,
+  ABIs, examples and security/licence notes.
+
+Plugins are arbitrary native code and are not sandboxed; only install trusted
+plugins. Third-party weights/code are not bundled. Projects such as
+MFG-SUPER-MOTION (PolyForm Strict, some game-trained weights) can be studied
+for ideas or adapted independently by a user who has the rights, but their
+code/shader/weights are not copied or redistributed here.
+
 ### Legacy EASU + selective neural hybrid (31-feature gate)
 
 The earlier gate path uses 128x128 low-res tiles, the cached 31-feature
@@ -852,7 +883,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `[overlay] theme` | `"default"` | Neutral default palette, a user theme id from the themes folder, or a theme file path. See [docs/THEMING.md](docs/THEMING.md). |
 | `[overlay] single_line` | `false` | Join selected text items on one line with `|` separators. |
 | `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`. |
-| `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold` or `off`. |
+| `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold`, `off` or `plugin:<id>` (installed external generator). |
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
 | `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds them on non-sRGB swapchains; `always` on every swapchain; `never` leaves the app's count. Some native Vulkan games (Path of Exile 2) crash if an sRGB swapchain's count changes. |
@@ -863,7 +894,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `benchmark_path` | `""` | Benchmark path/prefix; empty = timestamped files under `$XDG_STATE_HOME/openfg/benchmark/`. |
 | `debug` | `false` | Per-frame logging to stderr. |
 | `[scaler] neural_enabled` | `false` | Explicit opt-in for neural/hybrid scaler modes; off keeps EASU + RCAS baseline. |
-| `[scaler] filter` | `"easu+rcas"` | Companion scaler filter: `easu+rcas`, `easu`, `passthrough`, or opt-in `hybrid`/`neural`. |
+| `[scaler] filter` | `"easu+rcas"` | Companion scaler filter: `easu+rcas`, `easu`, `passthrough`, opt-in `hybrid`/`neural`, or `plugin:<id>` (external upscaler). |
 | `[scaler] preset` | `"balanced"` | Neural tile budget: `low-cost` (25%), `balanced` (40%) or `quality` (50%). |
 | `[scaler] sharpness` | `4.0` | RCAS sharpness on the EASU baseline (`0..20`, `0` = maximum). |
 | `[scaler] detail_gain` | `1.0` | Neural residual gain before blending (`0..4`). |
@@ -1087,7 +1118,9 @@ Companion scaler:
 - [x] FP16 packed-weight, 2x1-pixel register-tiled direct-convolution kernel
   for the tiled hybrid (GravityMark x2/x3/x4 GPU p50 2.74/1.23/1.29 ms;
   FP32 fallback 4.40/1.89/1.92 ms), with further kernels (progressive halo,
-  Winograd/cooperative matrix) and a model plugin API remaining.
+  Winograd/cooperative matrix) and a model plugin API (external upscaler and
+  frame-generator plugin ABIs now available; see [docs/PLUGINS.md](docs/PLUGINS.md))
+  remaining iterations.
 - [ ] Real-capture v1 model and broader game evaluation.
 - [ ] Measure capture-to-present latency against native and Lossless Scaling.
 - [ ] Capture/display path for non-Vulkan video players such as VLC 3, or a

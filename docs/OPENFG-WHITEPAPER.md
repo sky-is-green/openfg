@@ -1331,6 +1331,11 @@ The companion scaler is not finished:
   opt-in config surface and GUI/launcher wiring now exist; live x3/x4 tests
   passed and broader real-game validation plus faster convolution kernels
   remain open.
+- External framework plugins now cover an upscaler ABI (portable CPU RGBA8
+  bridge, `plugin:<id>`) and an in-process Vulkan generator ABI
+  (`generator = "plugin:<id>"`); see `docs/PLUGINS.md`. They are user-installed
+  and unsandboxed; no third-party weights are bundled. Generator-plugin live
+  validation remains open.
 - Click-through mouse input is Wayland-only; keyboard focus still needs a
   dedicated real-game test.
 - No HDR, VRR or explicit sync-object wait.

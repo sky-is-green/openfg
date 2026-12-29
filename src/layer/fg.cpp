@@ -17,6 +17,7 @@
 #include "openfg_backend.hpp"
 #include "overlay.hpp"
 #include "pacing.hpp"
+#include "plugin_generator.hpp"
 #include "status.hpp"
 
 #include <vulkan/vulkan.h>
@@ -491,8 +492,8 @@ namespace {
         VkSwapchainKHR swapchain{};
         VkExtent2D extent{};
         uint32_t queueFamily{};
-        std::shared_ptr<openfg::Instance> instance;
-        std::unique_ptr<openfg::Context> context;
+        std::shared_ptr<openfg_layer::GeneratorInstance> instance;
+        std::unique_ptr<openfg_layer::GeneratorContext> context;
 
         VkImage source{};
         VkDeviceMemory sourceMemory{};
@@ -551,7 +552,8 @@ namespace {
     // A backend instance is per application device; frame-generation state is
     // per swapchain so applications with more than one swapchain do not
     // destroy and recreate the context on every present.
-    std::map<VkDevice, std::shared_ptr<openfg::Instance>> g_instances;
+    std::map<VkDevice, std::map<std::string,
+        std::shared_ptr<openfg_layer::GeneratorInstance>>> g_instances;
     std::map<VkSwapchainKHR, std::unique_ptr<FgState>> g_states;
     std::map<VkSwapchainKHR, SwapchainInfo> g_swapchains;
 
@@ -1328,39 +1330,46 @@ namespace {
             state.multiplier, activeConfig().generator.c_str(),
             activeConfig().videoSafe ? ", video-safe" : "");
 
-        auto& instance = g_instances[fns.device];
+        const std::string generatorName = activeConfig().generator;
+        auto& generatorInstances = g_instances[fns.device];
+        auto& instance = generatorInstances[generatorName];
         if (!instance) {
-            instance = std::make_shared<openfg::Instance>(
-                deviceId,
-                std::filesystem::path{},
-                state.crossGpu,
-                // Destroying the backend VkDevice while the application's
-                // device still has imports from it can hang RADV. Leak the
-                // backend device/instance at process exit; the layer still
-                // tears down all images, semaphores and its context.
-                true,
-                [](const std::string& message) {
-                    logLine("%s %s\n", TAG, message.c_str());
-                }
-            );
+            const auto logCallback = [](const std::string& message) {
+                logLine("%s %s\n", TAG, message.c_str());
+            };
+            if (generatorName.starts_with("plugin:")) {
+                instance = openfg_layer::GeneratorInstance::createPlugin(
+                    generatorName.substr(7),
+                    deviceId,
+                    std::string{},
+                    state.crossGpu,
+                    // Keep the built-in backend device alive for process exit
+                    // as well; external plugins get the same flag in their
+                    // create info.
+                    true,
+                    logCallback
+                );
+                logLine("%s external generator plugin '%s' loaded\n", TAG,
+                    generatorName.substr(7).c_str());
+            } else {
+                instance = openfg_layer::GeneratorInstance::createBuiltin(
+                    deviceId,
+                    std::string{},
+                    state.crossGpu,
+                    true,
+                    logCallback
+                );
+            }
         }
         state.instance = instance;
-        openfg::Generator generator{openfg::Generator::Flow};
-        if (activeConfig().generator == "ffx")
-            generator = openfg::Generator::Ffx;
-        else if (activeConfig().generator == "blend")
-            generator = openfg::Generator::Blend;
-        else if (activeConfig().generator == "hold")
-            generator = openfg::Generator::Hold;
-
-        state.context = std::make_unique<openfg::Context>(
+        state.context = std::make_unique<openfg_layer::GeneratorContext>(
             *instance,
             swapchain.extent.width,
             swapchain.extent.height,
             activeConfig().performanceMode,
             activeConfig().videoSafe,
-            static_cast<vk::Format>(state.colorFormat),
-            generator
+            state.colorFormat,
+            generatorName
         );
 
         const auto fds = state.context->exportFds();
