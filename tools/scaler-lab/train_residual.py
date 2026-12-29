@@ -158,26 +158,66 @@ class ResidualPairs(Dataset):
         self.cache_size = max(1, int(cache_size))
         self.cache = OrderedDict()
         self._mms = {}
+        self.tiled = False
+        self.tile_count = 0
+        self.tile_cols = 0
+        self.tile_rows = 0
+        self.tile_low = 0
+        self.tile_high = 0
         if self.raw_cache is not None:
             meta = json.loads(
                 (self.raw_cache / "index.json").read_text())
             count = len(meta["items"])
             high_h, high_w = meta["high"]
             low_h, low_w = meta["low"]
-            self.raw = {
-                "high": np.memmap(
-                    self.raw_cache / "high.raw", dtype=np.uint8, mode="r",
-                    shape=(count, high_h, high_w, 3)),
-                "low": np.memmap(
-                    self.raw_cache / "low.raw", dtype=np.uint8, mode="r",
-                    shape=(count, low_h, low_w, 3)),
-                "easu": np.memmap(
-                    self.raw_cache / "easu.raw", dtype=np.uint8, mode="r",
-                    shape=(count, high_h, high_w, 3)),
-                "mask": np.memmap(
-                    self.raw_cache / "mask.raw", dtype=np.uint8, mode="r",
-                    shape=(count, high_h, high_w)),
-            }
+            self.tiled = meta.get("layout") == "tiled"
+            if self.tiled:
+                self.tile_low = int(meta["tile_low"])
+                self.tile_high = int(meta["tile_high"])
+                self.tile_cols = int(meta["tile_cols"])
+                self.tile_rows = int(meta["tile_rows"])
+                self.tile_count = int(meta["tiles_per_item"])
+                if self.patch != self.tile_low:
+                    raise ValueError(
+                        f"--patch {self.patch} must equal cached tile size "
+                        f"{self.tile_low} for a tiled raw cache")
+                total = count * self.tile_count
+                files = meta.get("files", {
+                    "low": "low_tiles.raw", "high": "high_tiles.raw",
+                    "easu": "easu_tiles.raw", "mask": "mask_tiles.raw"})
+                self.raw = {
+                    "high": np.memmap(
+                        self.raw_cache / files["high"], dtype=np.uint8,
+                        mode="r",
+                        shape=(total, self.tile_high, self.tile_high, 3)),
+                    "low": np.memmap(
+                        self.raw_cache / files["low"], dtype=np.uint8,
+                        mode="r",
+                        shape=(total, self.tile_low, self.tile_low, 3)),
+                    "easu": np.memmap(
+                        self.raw_cache / files["easu"], dtype=np.uint8,
+                        mode="r",
+                        shape=(total, self.tile_high, self.tile_high, 3)),
+                    "mask": np.memmap(
+                        self.raw_cache / files["mask"], dtype=np.uint8,
+                        mode="r",
+                        shape=(total, self.tile_high, self.tile_high)),
+                }
+            else:
+                self.raw = {
+                    "high": np.memmap(
+                        self.raw_cache / "high.raw", dtype=np.uint8, mode="r",
+                        shape=(count, high_h, high_w, 3)),
+                    "low": np.memmap(
+                        self.raw_cache / "low.raw", dtype=np.uint8, mode="r",
+                        shape=(count, low_h, low_w, 3)),
+                    "easu": np.memmap(
+                        self.raw_cache / "easu.raw", dtype=np.uint8, mode="r",
+                        shape=(count, high_h, high_w, 3)),
+                    "mask": np.memmap(
+                        self.raw_cache / "mask.raw", dtype=np.uint8, mode="r",
+                        shape=(count, high_h, high_w)),
+                }
 
     def __len__(self):
         return len(self.items) * self.repeat
@@ -210,39 +250,67 @@ class ResidualPairs(Dataset):
         scale = self.scale
         if self.raw is not None:
             ci = self.raw_indices[item_index]
-            low_u8 = self.raw["low"][ci]
-            high_u8 = self.raw["high"][ci]
-            easu_u8 = self.raw["easu"][ci]
-            mask_u8 = self.raw["mask"][ci]
-            if high_u8.shape[:2] != (low_u8.shape[0] * scale,
-                                     low_u8.shape[1] * scale):
-                raise ValueError(
-                    f"{item['name']}: high/low shape mismatch for scale "
-                    f"{scale}")
-            if easu_u8.shape != high_u8.shape:
-                raise ValueError(
-                    f"{item['name']}: EASU reference shape mismatch")
-            h, w = low_u8.shape[:2]
-            p = min(self.patch, w, h)
-            if self.augment:
-                x = random.randint(0, w - p)
-                y = random.randint(0, h - p)
+            if self.tiled:
+                base = ci * self.tile_count
+                if self.augment:
+                    tile_index = random.randrange(self.tile_count)
+                else:
+                    tile_index = ((self.tile_rows // 2) * self.tile_cols +
+                                  self.tile_cols // 2)
+                ti = base + tile_index
+                low_u8 = self.raw["low"][ti]
+                high_u8 = self.raw["high"][ti]
+                easu_u8 = self.raw["easu"][ti]
+                mask_u8 = self.raw["mask"][ti]
+                p = self.tile_low
+                hp = self.tile_high
+                if high_u8.shape != (hp, hp, 3) or                         easu_u8.shape != (hp, hp, 3) or                         low_u8.shape != (p, p, 3):
+                    raise ValueError(
+                        f"{item['name']}: tiled cache shape mismatch")
+                low_patch = low_u8.astype(np.float32) / 255.0
+                high_patch = high_u8.astype(np.float32) / 255.0
+                easu_patch = easu_u8.astype(np.float32) / 255.0
+                easu_low = easu_patch.reshape(
+                    p, scale, p, scale, 3).mean(axis=(1, 3))
+                if self.return_mask and item.get("has_mask", True):
+                    mask_patch = mask_u8.astype(np.float32) / 255.0
+                else:
+                    mask_patch = np.zeros((hp, hp), dtype=np.float32)
             else:
-                x = max(0, (w - p) // 2)
-                y = max(0, (h - p) // 2)
-            low_patch = low_u8[y:y + p, x:x + p].astype(np.float32) / 255.0
-            hx, hy, hp = x * scale, y * scale, p * scale
-            high_patch = high_u8[hy:hy + hp, hx:hx + hp].astype(
-                np.float32) / 255.0
-            easu_patch = easu_u8[hy:hy + hp, hx:hx + hp].astype(
-                np.float32) / 255.0
-            easu_low = easu_patch.reshape(
-                p, scale, p, scale, 3).mean(axis=(1, 3))
-            if self.return_mask and item.get("has_mask", True):
-                mask_patch = mask_u8[hy:hy + hp, hx:hx + hp].astype(
+                low_u8 = self.raw["low"][ci]
+                high_u8 = self.raw["high"][ci]
+                easu_u8 = self.raw["easu"][ci]
+                mask_u8 = self.raw["mask"][ci]
+                if high_u8.shape[:2] != (low_u8.shape[0] * scale,
+                                         low_u8.shape[1] * scale):
+                    raise ValueError(
+                        f"{item['name']}: high/low shape mismatch for scale "
+                        f"{scale}")
+                if easu_u8.shape != high_u8.shape:
+                    raise ValueError(
+                        f"{item['name']}: EASU reference shape mismatch")
+                h, w = low_u8.shape[:2]
+                p = min(self.patch, w, h)
+                if self.augment:
+                    x = random.randint(0, w - p)
+                    y = random.randint(0, h - p)
+                else:
+                    x = max(0, (w - p) // 2)
+                    y = max(0, (h - p) // 2)
+                low_patch = low_u8[y:y + p, x:x + p].astype(
                     np.float32) / 255.0
-            else:
-                mask_patch = np.zeros((hp, hp), dtype=np.float32)
+                hx, hy, hp = x * scale, y * scale, p * scale
+                high_patch = high_u8[hy:hy + hp, hx:hx + hp].astype(
+                    np.float32) / 255.0
+                easu_patch = easu_u8[hy:hy + hp, hx:hx + hp].astype(
+                    np.float32) / 255.0
+                easu_low = easu_patch.reshape(
+                    p, scale, p, scale, 3).mean(axis=(1, 3))
+                if self.return_mask and item.get("has_mask", True):
+                    mask_patch = mask_u8[hy:hy + hp, hx:hx + hp].astype(
+                        np.float32) / 255.0
+                else:
+                    mask_patch = np.zeros((hp, hp), dtype=np.float32)
         else:
             low_u8, high_u8, easu_u8, mask_u8 = self._load(item_index)
             if high_u8.shape[:2] != (low_u8.shape[0] * scale,

@@ -87,17 +87,22 @@ python3 tools/scaler-lab/build_easu_refs.py \
   --out ../openfg-datasets/synthetic-v5-2x-720p/easu \
   --scaler-gpu build/scaler-gpu --parallel 4 --chunk-size 128
 
-# Optional local memmap cache for fast random-crop training.
+# Optional local memmap cache for fast random-crop training. Repack the flat
+# cache into contiguous 128px-low tiles when the dataset exceeds page cache
+# (train_residual.py detects layout=tiled automatically).
 python3 tools/scaler-lab/build_raw_cache.py \
   --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
   --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
   --out ../openfg-datasets/synthetic-v5-2x-720p/raw-cache --splits train,val
+python3 tools/scaler-lab/tile_raw_cache.py \
+  --flat ../openfg-datasets/synthetic-v5-2x-720p/raw-cache \
+  --out ../openfg-datasets/synthetic-v5-2x-720p/raw-tiles --workers 6
 
 # Scale-aware EASU-anchored residual training (matched 48ch/5-block family).
 python3 tools/scaler-lab/train_residual.py \
   --manifest ../openfg-datasets/synthetic-v5-2x-720p/dataset.json \
   --easu-root ../openfg-datasets/synthetic-v5-2x-720p/easu \
-  --raw-cache ../openfg-datasets/synthetic-v5-2x-720p/raw-cache \
+  --raw-cache ../openfg-datasets/synthetic-v5-2x-720p/raw-tiles \
   --out ../openfg-runs/spatial-2x-v7-residual-synthetic \
   --arch easu_residual --scale 2 --channels 48 --blocks 5 --patch 128 \
   --batch-size 8 --epochs 60 --lr 2e-4 --samples-per-image 1 \
