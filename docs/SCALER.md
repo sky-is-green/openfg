@@ -44,8 +44,9 @@ Implemented in `openfg-scaler`:
   counts and optional progress output.
 
 Not in this slice: HDR/VRR, explicit PipeWire sync, the Gamescope capture
-backend, and faster neural convolution kernels (v7 sparse Vulkan latency is
-still ~10x the PyTorch 6%-patch reference). Real-game
+backend, and further neural convolution kernel work (the FP16/register-tiled
+v7 sparse runtime is now 2.74/1.23/1.29 ms GPU p50, still above the PyTorch
+6%-patch proxy). Real-game
 debug and clean passes have been run manually; automated game validation and
 HUD/UI coverage still need more captures.
 
@@ -337,10 +338,16 @@ convolution layers for 5 residual blocks need a 2-block/16px low-res halo,
 versus 1 block for the 3-block v6 network). Scale-aware gate features match
 the training reference within 1.6e-4 across scales 2/3/4. Revision timings on
 the local 40-frame GravityMark validation sequences (balanced preset, RX 7900
-XT, 0000:07:00.0) are x2 GPU p50 8.14 ms / prepare 0.53 ms; x3 3.55 / 0.25 ms;
-x4 3.55 / 0.36 ms (EASU baseline 0.20 / 0.09 / 0.26 ms). The training
-reference 6%-patch PyTorch latency is 0.82 / 0.75 / 0.75 ms, so the fp32 scalar
-convolution kernel is the main remaining performance gap; see [OPENFG-WHITEPAPER.md](OPENFG-WHITEPAPER.md) and the model cards for
+XT, 0000:07:00.0) are x2 GPU p50 **2.74 ms** / prepare 0.51 ms; x3 **1.23** /
+0.26 ms; x4 **1.29** / 0.39 ms (EASU baseline 0.20 / 0.09 / 0.26 ms;
+same-session pre-change baseline 6.50 / 2.89 / 2.91 ms). The tiled convolution
+kernel packs weights for vec4 loads, computes 2x1 pixel pairs over six z
+slices, and uses FP16 weight storage/packed FP16 accumulation when
+`shaderFloat16` and `storageBuffer16BitAccess` are available; otherwise it
+uses the FP32 fallback (4.40 / 1.89 / 1.92 ms). The training reference
+6%-patch PyTorch latency is 0.82 / 0.75 / 0.75 ms, so further kernel work
+(progressive halo, Winograd, cooperative matrix) remains; see
+[OPENFG-WHITEPAPER.md](OPENFG-WHITEPAPER.md) and the model cards for
 full-model metrics.
 
 ### Fine-grid hybrid attention

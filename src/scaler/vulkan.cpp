@@ -96,6 +96,31 @@ std::unique_ptr<Runtime> createRuntime(
         presentIdFeature.pNext = &presentWaitFeature;
     }
 
+    const auto properties = runtime->physical.getProperties(runtime->dld);
+    const bool core12 = properties.apiVersion >= vk::ApiVersion12;
+    vk::PhysicalDeviceShaderFloat16Int8Features queriedFloat16{};
+    vk::PhysicalDevice16BitStorageFeatures queriedStorage16{};
+    if (core12) {
+        vk::PhysicalDeviceFeatures2 queriedFeatures{
+            .pNext = &queriedFloat16
+        };
+        queriedFloat16.pNext = &queriedStorage16;
+        runtime->physical.getFeatures2(&queriedFeatures, runtime->dld);
+    }
+    vk::PhysicalDeviceShaderFloat16Int8Features float16Feature{};
+    vk::PhysicalDevice16BitStorageFeatures storage16Feature{};
+    void* featureChain = presentTiming ? &presentIdFeature : nullptr;
+    if (core12 && queriedFloat16.shaderFloat16 &&
+        queriedStorage16.storageBuffer16BitAccess) {
+        runtime->shaderFloat16 = true;
+        runtime->storage16 = true;
+        float16Feature.shaderFloat16 = true;
+        storage16Feature.storageBuffer16BitAccess = true;
+        storage16Feature.pNext = featureChain;
+        float16Feature.pNext = &storage16Feature;
+        featureChain = &float16Feature;
+    }
+
     const float priority{1.0F};
     const vk::DeviceQueueCreateInfo queueInfo{
         .queueFamilyIndex = runtime->queueFamily,
@@ -103,7 +128,7 @@ std::unique_ptr<Runtime> createRuntime(
         .pQueuePriorities = &priority
     };
     const vk::DeviceCreateInfo deviceInfo{
-        .pNext = presentTiming ? &presentIdFeature : nullptr,
+        .pNext = featureChain,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &queueInfo,
         .enabledExtensionCount =
@@ -118,7 +143,6 @@ std::unique_ptr<Runtime> createRuntime(
     runtime->commandPool = vkutil::createCommandPool(
         runtime->dld, *runtime->device, runtime->queueFamily);
 
-    const auto properties = runtime->physical.getProperties(runtime->dld);
     runtime->deviceName = properties.deviceName.data();
     runtime->timestampPeriod =
         static_cast<float>(properties.limits.timestampPeriod);

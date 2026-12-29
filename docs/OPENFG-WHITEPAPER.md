@@ -97,7 +97,7 @@ evidence.
 | The neural v0 beats Lanczos perceptually | Wilds held-out: LPIPS 0.1168 vs 0.1340, DISTS 0.01114 vs 0.01141, PSNR/SSIM parity; HUD SSIM 0.9331 vs 0.9345 |
 | The neural v0 runs without a CPU round trip | The Vulkan backend records prepare, convolution, residual and PixelShuffle passes in the present command buffer; 7.0 ms p50 at 720p -> 1440p, 1 LSB against the training model |
 | The v6 residual hybrid is fast enough for live play | Spyro 720p -> 1440p clean pass: 151.5 fps vs 143.8 EASU, prepare p50 1.95 ms, GPU p50 0.84 ms, 84.3% neural frames, 129.9/3,600 tiles avg; no issues reported |
-| The v7 family covers all three multipliers | Dedicated x2/x3/x4 packages: held-out LPIPS -39.1%/-37.1%/-35.3% vs EASU; runtime test vectors within 1 LSB; sparse GravityMark GPU p50 8.14/3.55/3.55 ms |
+| The v7 family covers all three multipliers | Dedicated x2/x3/x4 packages: held-out LPIPS -39.1%/-37.1%/-35.3% vs EASU; runtime test vectors within 1 LSB; sparse GravityMark GPU p50 2.74/1.23/1.29 ms (FP16 tiled conv; FP32 fallback 4.40/1.89/1.92 ms) |
 
 Three layer results carry the paper:
 
@@ -1166,10 +1166,17 @@ The sparse runtime's active-block halo is 16 low-res pixels (2 blocks) for the
 12-layer v7 network, versus 8 pixels for the 8-layer v6 model. Gate features
 were generalized to scale-aware bicubic comparison and tile slicing, and match
 the training reference within 1.6e-4 at 2x/3x/4x; gate JSON `scale` is checked
-against the model. The v7 sparse runtime currently measures 8.14/3.55/3.55 ms
+against the model. The v7 sparse runtime now measures **2.74/1.23/1.29 ms**
 GPU p50 at x2/x3/x4 on the local GravityMark sequences (EASU 0.20/0.09/0.26 ms;
-PyTorch 6%-patch reference 0.82/0.75/0.75 ms), so the fp32 scalar convolution
-kernel is the main remaining performance optimization target.
+same-session pre-change baseline 6.50/2.89/2.91 ms; PyTorch 6%-patch reference
+0.82/0.75/0.75 ms). The tiled convolution packs weights for vec4 loads,
+computes 2x1 pixel pairs over six z slices, and uses FP16 weight storage and
+packed FP16 accumulation when `shaderFloat16` and `storageBuffer16BitAccess`
+are available; devices without those features use the FP32 fallback
+(4.40/1.89/1.92 ms). Outputs differ from the FP32 path by at most 1 LSB on
+the package test vectors (max 2 LSB on GravityMark frame 39; PSNR unchanged).
+Further kernel work (progressive halo, Winograd, cooperative matrix) remains
+to close the PyTorch proxy gap.
 
 **Fine-grid attention.** Instead of a dense high-resolution learned gate, the
 active runtime uses a sparse 16-pixel low-resolution tile grid (3,600 tiles at
@@ -1309,9 +1316,10 @@ The companion scaler is not finished:
   the reference; the v7 x2/x3/x4 residual family is synthetic/permissive-only
   with no universal OOD/frame abstention. The v6 2x path had 151.5 fps live
   Spyro evidence; v7 has synthetic/GravityMark and test-vector validation but
-  its sparse Vulkan runtime is still slower than the PyTorch reference
-  (8.14/3.55/3.55 ms GPU p50) and needs kernel optimization before live-game
-  performance claims.
+  no live-game pass yet. Its sparse Vulkan runtime is now 2.74/1.23/1.29 ms
+  GPU p50 after FP16/register-tiled convolution (FP32 fallback
+  4.40/1.89/1.92 ms), still above the PyTorch 6%-patch proxy, so live-game
+  performance claims remain pending.
 - The v0 full-neural evidence is a two-game h264 proxy at 7.0 ms p50 GPU for
   720p -> 1440p; the hybrid path avoids full-frame neural cost. The x3/x4
   two-stage prototype was replaced by dedicated v7 packages; the `[scaler]`
@@ -1525,11 +1533,13 @@ the claim would be most useful. This section separates the two.
 13. **Click-through focus and an exit path.** Validate keyboard focus in a real
     game and add an OSD/tray control so a non-focusable overlay can be stopped
     without the terminal.
-14. **Faster neural kernels.** The zero-copy Vulkan backend is 7.0 ms p50 at
-    720p, still 3x the PyTorch/MIOpen proxy (2.29 ms). FP16 storage/packed
-    math and register-tiled output blocks are the next candidates; 1080p ->
-    4K is below 60 fps today. Then run the model against real-capture v1
-    pairs.
+14. **Further neural kernels.** The tiled v7 hybrid now runs 2.74/1.23/1.29 ms
+    GPU p50 at x2/x3/x4 after FP16 packed weights, 2x1 pixel pairs and
+    register tiling (FP32 fallback 4.40/1.89/1.92 ms), versus the
+    PyTorch/MIOpen 6%-patch proxy (0.75–0.82 ms). Progressive halo narrowing,
+    Winograd and cooperative-matrix kernels are the next options; the older
+    full-image neural backend is still 7.0 ms p50 at 720p. Then run the model
+    against real-capture v1 pairs.
 15. **FSR3.1 frame generation as a layer backend.** The FidelityFX SDK 2.4.0
     ships MIT FSR3.1.6 frame generation with a Vulkan swapchain; it expects
     game motion vectors and depth and is a candidate for a future layer

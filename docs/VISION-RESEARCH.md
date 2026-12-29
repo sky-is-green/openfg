@@ -133,3 +133,61 @@ Suggested next experiments, in order:
    consistency is needed; do not put its multi-GB weights in the runtime.
 5. Do not incorporate DLSS 5 reverse-engineered weights or binaries; borrow
    only clean-room ideas (temporal gating, explicit UI conditioning).
+
+## Own neural rendering: feasibility review
+
+After reviewing AMDNR/OptiScaler and the MIT `lmxxf` / `MochiNR` runtimes, a
+DLSS-5-NR-style renderer is not a viable next model for OpenFG under the
+current MIT/public-weights, capture-only scope:
+
+- **No render inputs.** OpenFG captures finished SDR RGBA frames. It has no
+  albedo, normal, depth, exposure, engine motion vectors or material IDs; its
+  own and FFX flow, block-motion gate, and static-UI mask are the only temporal
+  signals. A DLSS-5-NR-class model expects G-buffer/render-feature inputs and
+  engine history; with color-only input, "NR" would either be a refinement or
+  denoise filter, or would have to hallucinate lighting and materials.
+- **Weights are not redistributable.** The MIT `lmxxf` and `MochiNR` projects
+  reimplement the network runtime, but their model weights are NVIDIA's
+  `nvngx_dlssnr.dll` payloads extracted from a user's own DLL, not public
+  weights (and the main Mochi path needs RDNA4 FP8; AMDNR is Windows-only).
+  They are useful kernel/architecture references only, consistent with the
+  earlier DLSS 5 notes above.
+- **Latency budget is tight.** The v7 sparse spatial hybrid is now
+  2.74/1.23/1.29 ms GPU p50 at x2/x3/x4 on local GravityMark sequences after
+  the FP16 tiled-convolution work, alongside frame generation and capture.
+  A dense output-resolution neural pass at 1440p/4K would be several
+  milliseconds unless foveated/sparse or very small; the training corpus
+  (`synthetic-v5`) is also single-frame, with no temporal sequences or flow
+  ground truth yet.
+
+Realistic options, in increasing ambition:
+
+1. **Do nothing model-side yet.** The current hybrid already provides learned
+   spatial reconstruction. Finish live-game validation of v7 before adding
+   another model family or runtime pass.
+2. **Flow-guided temporal residual stabilization/denoise.** A small network
+   that takes the current low-res frame, flow-warped history (FFX or own flow),
+   the spatial hybrid residual/baseline, and the UI/HUD mask, and predicts a
+   conservative temporal blend or denoise residual. This is the most credible
+   "own NR-lite" experiment: it can reuse the tiled/sparse runtime, has a
+   clear synthetic training path (add moving procedural sequences + flow
+   ground truth to the generator), and can borrow clean-room ideas from the
+   DLSS 5 literature (history gate, explicit UI conditioning). It would still
+   need temporal-consistency/flicker losses, rigorous occlusion guards and
+   several milliseconds of budget at 1440p; prototype it in the training lane
+   first, not in the runtime.
+3. **Output-resolution detail synthesis or relighting.** A single-frame
+   post-upscale CNN at 1440p/4K is expensive for the same reason and its gains
+   are mostly perceptual; without render features it risks text/HUD
+   hallucination and temporal shimmer. Low priority.
+4. **Learned frame synthesis.** The RIFE measurements above show that a
+   full-quality learned interpolator costs 13 ms at 720p / 37 ms at 1440p on
+   RX 7900 XT, so this is not a real-time companion-scaler feature until a
+   much smaller model or a video-only mode is specified.
+
+Recommendation: do not start a DLSS-5-style neural renderer. If temporal work
+is pursued after v7 live-game validation, start with option 2 as an offline
+training-lane prototype on synthetic sequences and measure it against the
+existing flow + spatial hybrid before touching the runtime. AMDNR/MochiNR
+remain clean-room kernel references (e.g. packed/FP16 matrix kernels), not
+model or weight sources.

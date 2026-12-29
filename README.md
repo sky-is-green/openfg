@@ -616,8 +616,9 @@ command buffer as presentation; no frame data leaves the GPU. On the RX 7900
 XT it measured **7.0 ms p50 / 8.8 ms p95** of GPU compute at
 720p -> 1440p (about 109 fps headless), and 15.3 ms p50 at 1080p -> 4K. The
 output matched the training model to 1 LSB on the deterministic test pattern.
-The training lane's PyTorch/MIOpen proxy is 2.29 ms, so direct-convolution
-tuning (FP16, register tiling) is still future work.
+The training lane's PyTorch/MIOpen proxy is 2.29 ms; the tiled hybrid
+convolution path now uses FP16 weight storage, 2x1 pixel pairs and register
+tiling, bringing GravityMark x2/x3/x4 to 2.74/1.23/1.29 ms GPU p50 (see below).
 
 The optional ncnn backend remains available for validation with a `.param`
 model, but it reads the frame back through CPU memory and measured about
@@ -658,13 +659,19 @@ region in every panel; the model receives only the low-resolution input):
 [4x](docs/assets/neural-v7/x4.jpg).
 
 Sparse runtime on the local 40-frame GravityMark validation sequence (balanced
-preset, RX 7900 XT): x2 GPU p50 8.14 ms, prepare 0.53 ms; x3 3.55 ms / 0.25 ms;
-x4 3.55 ms / 0.36 ms. This is slower than the v6 path because the model is
-~8.6x larger per pixel; the sparse runtime is correct and test-vector parity
-is within 1 LSB, but further kernel work (FP16/register tiling or Winograd) is
-needed to match the PyTorch 0.75-0.82 ms 6%-patch reference. Full-model
-GravityMark and synthetic metrics plus provenance are in each package model
-card.
+preset, RX 7900 XT, 0000:07:00.0): x2 GPU p50 **2.74 ms** / prepare 0.51 ms;
+x3 **1.23 ms** / 0.26 ms; x4 **1.29 ms** / 0.39 ms (same-session pre-change
+baseline 6.50/2.89/2.91 ms). The tiled convolution kernel now packs weights
+for vec4 loads, computes 2x1 pixel pairs across six z slices (8 output
+channels per thread), and uses FP16 weight storage and packed FP16
+accumulation where `shaderFloat16` and `storageBuffer16BitAccess` are
+available, falling back to an FP32 variant otherwise (4.40/1.89/1.92 ms).
+Output differs from the FP32 path by at most 1 LSB on the package test
+vectors (max 2 LSB on GravityMark frame 39; PSNR unchanged). It remains
+above the PyTorch 0.75-0.82 ms 6%-patch reference; further options include
+progressive halo narrowing, Winograd, or cooperative-matrix kernels.
+Full-model GravityMark and synthetic metrics plus provenance are in each
+package model card.
 
 `--filter hybrid` keeps EASU+RCAS as the full-screen baseline and runs the
 residual model only on a fine **16-pixel low-resolution tile grid** (3,600
@@ -1021,8 +1028,10 @@ Companion scaler:
   scheduling, optional flicker deadzone, `--detail-gain`/`--neural-sharpen`
   tuning and EASU bit-exact fallbacks); validated on live Spyro and
   GravityMark sequences.
-- [ ] Faster direct-convolution kernels (FP16/register tiling) toward the
-  2.29 ms PyTorch proxy, and a model plugin API.
+- [x] FP16 packed-weight, 2x1-pixel register-tiled direct-convolution kernel
+  for the tiled hybrid (GravityMark x2/x3/x4 GPU p50 2.74/1.23/1.29 ms;
+  FP32 fallback 4.40/1.89/1.92 ms), with further kernels (progressive halo,
+  Winograd/cooperative matrix) and a model plugin API remaining.
 - [ ] Real-capture v1 model and broader game evaluation.
 - [ ] Measure capture-to-present latency against native and Lossless Scaling.
 - [ ] Capture/display path for non-Vulkan video players such as VLC 3, or a

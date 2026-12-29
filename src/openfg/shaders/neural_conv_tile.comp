@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: MIT
 //
 // One 3x3 convolution layer for the selective-neural hybrid. Each workgroup
-// consumes one entry of the sparse active-block list produced by the caller,
-// so only blocks intersecting the selected fine tiles (plus the one-block
-// receptive-field halo for non-tail layers) are dispatched at all.
+// consumes one active 8x8 block from the sparse dispatch list. A thread
+// computes a horizontal pair of low-resolution pixels for 8 output channels;
+// six z slices cover the 48-channel fast path. The generic path handles other
+// channel counts (v6 and model tails) with fp32 accumulation.
+//
+// Weights are repacked at load to [inChannel][tap][outChannel] (out padded to
+// a multiple of 4) and stored as f16vec4 so the pair reuses each weight load.
+// Used when shaderFloat16 and storageBuffer16BitAccess are available; the
+// neural_conv_tile_f32 shader is the fallback.
 
 #version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 4) in;
+layout(local_size_x = 4, local_size_y = 8, local_size_z = 6) in;
 
 layout(set = 0, binding = 0) readonly buffer LayerWeights {
-    float weights[];
+    f16vec4 weights[];
 } layer;
 layout(set = 0, binding = 1) readonly buffer InputPlanes {
     float values[];
@@ -45,7 +53,7 @@ const uint kResidual = 2u;
 const uint kTile = 10u;
 const uint kMaxChannels = 64u;
 
-shared float tile[kMaxChannels * kTile * kTile];
+shared float16_t tile[kMaxChannels * kTile * kTile];
 
 void main()
 {
@@ -56,101 +64,150 @@ void main()
         int(blockIndex % pc.blocksX), int(blockIndex / pc.blocksX)) * 8;
     const ivec2 base = blockOrigin - ivec2(1);
     const uint local = gl_LocalInvocationIndex;
+    const uint totalLocal = 192u;
 
-    for (uint channel = 0u; channel < pc.inChannels; ++channel) {
-        for (uint i = local; i < kTile * kTile; i += 256u) {
-            const ivec2 q = base + ivec2(i % kTile, i / kTile);
-            float value = 0.0;
-            if (q.x >= 0 && q.y >= 0 &&
-                q.x < int(pc.width) && q.y < int(pc.height)) {
-                value = inputPlanes.values[
-                    (channel * pc.height + uint(q.y)) * pc.width +
-                    uint(q.x)];
-            }
-            tile[channel * kTile * kTile + i] = value;
+    for (uint flatIndex = local; flatIndex < pc.inChannels * kTile * kTile;
+         flatIndex += totalLocal) {
+        const uint channel = flatIndex / (kTile * kTile);
+        const uint i = flatIndex - channel * kTile * kTile;
+        const ivec2 q = base + ivec2(i % kTile, i / kTile);
+        float value = 0.0;
+        if (q.x >= 0 && q.y >= 0 &&
+            q.x < int(pc.width) && q.y < int(pc.height)) {
+            value = inputPlanes.values[
+                (channel * pc.height + uint(q.y)) * pc.width +
+                uint(q.x)];
         }
+        tile[channel * kTile * kTile + i] = float16_t(value);
     }
     barrier();
 
-    const ivec2 pixel = blockOrigin + ivec2(gl_LocalInvocationID.xy);
-    if (pixel.x >= int(pc.width) || pixel.y >= int(pc.height))
-        return;
-
     const uint spatial = pc.width * pc.height;
-    const uint index = uint(pixel.y) * pc.width + uint(pixel.x);
     const ivec2 origin = ivec2(gl_LocalInvocationID.xy);
+    const uint outVec = (pc.outChannels + 3u) >> 2u;
+    const uint z = gl_LocalInvocationID.z;
+    const ivec2 pixel0 = blockOrigin + ivec2(int(origin.x) * 2, int(origin.y));
+    if (pixel0.x >= int(pc.width) || pixel0.y >= int(pc.height))
+        return;
+    const ivec2 pixel1 = pixel0 + ivec2(1, 0);
+    const bool valid1 = pixel1.x < int(pc.width);
+    const uint index0 = uint(pixel0.y) * pc.width + uint(pixel0.x);
+    const uint index1 = valid1 ? index0 + 1u : index0;
+    const uint tileX = uint(origin.x) * 2u;
+    const uint tileY = uint(origin.y);
 
     if (pc.outChannels == 48u) {
-        const uint channelBase = gl_LocalInvocationID.z * 12u;
-        float accum[12];
-        for (uint j = 0u; j < 12u; ++j)
-            accum[j] = layer.weights[pc.biasOffset + channelBase + j];
+        const uint channelBase = z * 8u;
+        const uint vecBase = z * 2u;
+        f16vec4 a00 = layer.weights[pc.biasOffset + vecBase];
+        f16vec4 a01 = layer.weights[pc.biasOffset + vecBase + 1u];
+        f16vec4 a10 = a00;
+        f16vec4 a11 = a01;
         for (uint inChannel = 0u;
              inChannel < pc.inChannels; ++inChannel) {
             const uint tileBase = inChannel * kTile * kTile +
-                uint(origin.y) * kTile + uint(origin.x);
-            float taps[9];
-            for (uint k = 0u; k < 9u; ++k)
-                taps[k] = tile[tileBase + (k / 3u) * kTile + (k % 3u)];
-            for (uint j = 0u; j < 12u; ++j) {
-                const uint weightBase = pc.weightOffset +
-                    ((channelBase + j) * pc.inChannels + inChannel) * 9u;
-                for (uint k = 0u; k < 9u; ++k)
-                    accum[j] += taps[k] * layer.weights[weightBase + k];
+                tileY * kTile + tileX;
+            const uint wBase = pc.weightOffset +
+                inChannel * 9u * outVec + vecBase;
+            for (uint ky = 0u; ky < 3u; ++ky) {
+                const uint row = tileBase + ky * kTile;
+                const float16_t t0 = tile[row];
+                const float16_t t1 = tile[row + 1u];
+                const float16_t t2 = tile[row + 2u];
+                const float16_t t3 = tile[row + 3u];
+                const uint wRow = wBase + ky * 3u * outVec;
+                for (uint kx = 0u; kx < 3u; ++kx) {
+                    const uint wi = wRow + kx * outVec;
+                    const f16vec4 w0 = layer.weights[wi];
+                    const f16vec4 w1 = layer.weights[wi + 1u];
+                    const float16_t p0 = kx == 0u ? t0 :
+                        (kx == 1u ? t1 : t2);
+                    const float16_t p1 = kx == 0u ? t1 :
+                        (kx == 1u ? t2 : t3);
+                    a00 += p0 * w0;
+                    a01 += p0 * w1;
+                    a10 += p1 * w0;
+                    a11 += p1 * w1;
+                }
             }
         }
-        for (uint j = 0u; j < 12u; ++j) {
-            const uint outChannel = channelBase + j;
-            float sum = accum[j];
-            if ((pc.flags & kReLU) != 0u)
-                sum = max(sum, 0.0);
-            if ((pc.flags & kResidual) != 0u)
-                sum += residualPlanes.values[outChannel * spatial + index];
-            outputPlanes.values[outChannel * spatial + index] = sum;
+        if ((pc.flags & kReLU) != 0u) {
+            a00 = max(a00, f16vec4(0.0));
+            a01 = max(a01, f16vec4(0.0));
+            a10 = max(a10, f16vec4(0.0));
+            a11 = max(a11, f16vec4(0.0));
+        }
+        for (uint c = 0u; c < 4u; ++c) {
+            const uint o0 = channelBase + c;
+            float v00 = float(a00[c]);
+            float v10 = float(a10[c]);
+            if ((pc.flags & kResidual) != 0u) {
+                v00 += residualPlanes.values[o0 * spatial + index0];
+                if (valid1)
+                    v10 += residualPlanes.values[o0 * spatial + index1];
+            }
+            outputPlanes.values[o0 * spatial + index0] = v00;
+            if (valid1)
+                outputPlanes.values[o0 * spatial + index1] = v10;
+            const uint o1 = channelBase + 4u + c;
+            float v01 = float(a01[c]);
+            float v11 = float(a11[c]);
+            if ((pc.flags & kResidual) != 0u) {
+                v01 += residualPlanes.values[o1 * spatial + index0];
+                if (valid1)
+                    v11 += residualPlanes.values[o1 * spatial + index1];
+            }
+            outputPlanes.values[o1 * spatial + index0] = v01;
+            if (valid1)
+                outputPlanes.values[o1 * spatial + index1] = v11;
         }
         return;
     }
-    const uint kOutPerThread = 12u;
-    for (uint channelBase = gl_LocalInvocationID.z * kOutPerThread;
-         channelBase < pc.outChannels;
-         channelBase += 4u * kOutPerThread) {
-        float accum[kOutPerThread];
-        for (uint j = 0u; j < kOutPerThread; ++j) {
-            const uint outChannel = channelBase + j;
-            accum[j] = outChannel < pc.outChannels
-                ? layer.weights[pc.biasOffset + outChannel]
-                : 0.0;
-        }
 
+    for (uint outChannel = z; outChannel < pc.outChannels;
+         outChannel += 6u) {
+        const float bias = float(
+            layer.weights[pc.biasOffset + (outChannel >> 2u)]
+                [outChannel & 3u]);
+        float acc0 = bias;
+        float acc1 = bias;
         for (uint inChannel = 0u;
              inChannel < pc.inChannels; ++inChannel) {
             const uint tileBase = inChannel * kTile * kTile +
-                uint(origin.y) * kTile + uint(origin.x);
-            float taps[9];
-            for (uint k = 0u; k < 9u; ++k)
-                taps[k] = tile[tileBase + (k / 3u) * kTile + (k % 3u)];
-
-            for (uint j = 0u; j < kOutPerThread; ++j) {
-                const uint outChannel = channelBase + j;
-                if (outChannel >= pc.outChannels)
-                    continue;
-                const uint weightBase = pc.weightOffset +
-                    (outChannel * pc.inChannels + inChannel) * 9u;
-                for (uint k = 0u; k < 9u; ++k)
-                    accum[j] += taps[k] * layer.weights[weightBase + k];
+                tileY * kTile + tileX;
+            const uint wBase = pc.weightOffset +
+                inChannel * 9u * outVec + (outChannel >> 2u);
+            for (uint ky = 0u; ky < 3u; ++ky) {
+                const uint row = tileBase + ky * kTile;
+                const float t0 = float(tile[row]);
+                const float t1 = float(tile[row + 1u]);
+                const float t2 = float(tile[row + 2u]);
+                const float t3 = float(tile[row + 3u]);
+                const uint wRow = wBase + ky * 3u * outVec;
+                for (uint kx = 0u; kx < 3u; ++kx) {
+                    const f16vec4 w = layer.weights[wRow + kx * outVec];
+                    const float wc = float(w[outChannel & 3u]);
+                    const float p0 = kx == 0u ? t0 :
+                        (kx == 1u ? t1 : t2);
+                    const float p1 = kx == 0u ? t1 :
+                        (kx == 1u ? t2 : t3);
+                    acc0 += p0 * wc;
+                    acc1 += p1 * wc;
+                }
             }
         }
-
-        for (uint j = 0u; j < kOutPerThread; ++j) {
-            const uint outChannel = channelBase + j;
-            if (outChannel >= pc.outChannels)
-                continue;
-            float sum = accum[j];
-            if ((pc.flags & kReLU) != 0u)
-                sum = max(sum, 0.0);
-            if ((pc.flags & kResidual) != 0u)
-                sum += residualPlanes.values[outChannel * spatial + index];
-            outputPlanes.values[outChannel * spatial + index] = sum;
+        if ((pc.flags & kReLU) != 0u) {
+            acc0 = max(acc0, 0.0);
+            acc1 = max(acc1, 0.0);
         }
+        if ((pc.flags & kResidual) != 0u) {
+            acc0 += residualPlanes.values[outChannel * spatial + index0];
+            if (valid1)
+                acc1 += residualPlanes.values[
+                    outChannel * spatial + index1];
+        }
+        outputPlanes.values[outChannel * spatial + index0] = acc0;
+        if (valid1)
+            outputPlanes.values[outChannel * spatial + index1] = acc1;
     }
 }

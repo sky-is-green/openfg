@@ -22,6 +22,8 @@ struct Runtime {
     vk::UniqueCommandPool commandPool;
     std::string deviceName;
     float timestampPeriod{1.0F};
+    bool shaderFloat16{};
+    bool storage16{};
 };
 
 /// Create the instance and device. `surfaceFactory` is called after the

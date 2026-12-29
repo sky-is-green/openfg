@@ -23,6 +23,50 @@ constexpr uint32_t kRelu = 1U;
 constexpr uint32_t kResidual = 2U;
 constexpr uint32_t kMaxChannels = 64;
 
+uint16_t floatToHalf(float value)
+{
+    uint32_t bits{};
+    std::memcpy(&bits, &value, sizeof(bits));
+    const uint32_t sign = (bits >> 16U) & 0x8000U;
+    const uint32_t exponent = (bits >> 23U) & 0xFFU;
+    uint32_t mantissa = bits & 0x7FFFFFU;
+    if (exponent == 0xFFU) {
+        if (mantissa != 0U)
+            return static_cast<uint16_t>(sign | 0x7E00U);
+        return static_cast<uint16_t>(sign | 0x7C00U);
+    }
+    const int32_t unbiased = static_cast<int32_t>(exponent) - 127;
+    if (unbiased > 15) {
+        if (unbiased == 16 && mantissa == 0U)
+            return static_cast<uint16_t>(sign | 0x7C00U);
+        return static_cast<uint16_t>(sign | 0x7BFFU);
+    }
+    if (unbiased >= -14) {
+        const uint32_t halfExp = static_cast<uint32_t>(unbiased + 15);
+        uint32_t rounded = mantissa + 0x1000U;
+        uint32_t halfMant = rounded >> 13U;
+        if (halfMant == 0x400U) {
+            halfMant = 0U;
+            if (halfExp + 1U >= 31U)
+                return static_cast<uint16_t>(sign | 0x7C00U);
+            return static_cast<uint16_t>(sign | ((halfExp + 1U) << 10U));
+        }
+        if ((mantissa & 0x1FFFU) == 0x1000U && (halfMant & 1U) == 0U)
+            halfMant &= ~1U;
+        return static_cast<uint16_t>(sign | (halfExp << 10U) | halfMant);
+    }
+    if (unbiased < -25)
+        return static_cast<uint16_t>(sign);
+    // Subnormal half: shift the implicit 1 into the mantissa.
+    mantissa |= 0x800000U;
+    const int32_t shift = -14 - unbiased + 13;
+    if (shift >= 32)
+        return static_cast<uint16_t>(sign);
+    uint32_t rounded = mantissa + (1U << (shift - 1));
+    uint32_t halfMant = rounded >> shift;
+    return static_cast<uint16_t>(sign | halfMant);
+}
+
 struct OfgHeader {
     char magic[8];
     uint32_t version;
@@ -144,7 +188,9 @@ struct NeuralTileRenderer::Impl {
     uint32_t blocks{};
     uint32_t scale{2};
     uint32_t outputChannels{12};
-    std::vector<float> weights;
+    std::vector<uint16_t> weights;
+    std::vector<float> floatWeights;
+    bool halfWeights{};
     std::vector<Layer> layers;
 
     vk::UniqueDescriptorSetLayout prepareLayout;
@@ -208,6 +254,7 @@ struct NeuralTileRenderer::Impl {
     Impl(Runtime& runtime_, const std::string& modelPath)
         : runtime{runtime_}
     {
+        halfWeights = runtime.shaderFloat16 && runtime.storage16;
         loadModel(modelPath);
         sampler = vkutil::createSampler(
             runtime.dld, *runtime.device,
@@ -260,8 +307,8 @@ struct NeuralTileRenderer::Impl {
                 header.channels);
         expected += static_cast<size_t>(header.channels) *
             outputChannels * 9 + outputChannels;
-        weights.resize(expected);
-        input.read(reinterpret_cast<char*>(weights.data()),
+        std::vector<float> raw(expected);
+        input.read(reinterpret_cast<char*>(raw.data()),
             static_cast<std::streamsize>(expected * sizeof(float)));
         if (input.gcount() !=
             static_cast<std::streamsize>(expected * sizeof(float)))
@@ -270,25 +317,87 @@ struct NeuralTileRenderer::Impl {
             throw std::runtime_error(
                 "unexpected data after neural weights " + path);
 
-        uint32_t offset = 0;
+        weights.clear();
+        floatWeights.clear();
+        if (halfWeights) {
+            weights.reserve(expected + blocks * 2 * 16);
+        } else {
+            floatWeights.reserve(expected + blocks * 2 * 16);
+        }
+        uint32_t rawOffset = 0;
         auto addLayer = [&](uint32_t in, uint32_t out, uint32_t flags) {
             Layer layer;
             layer.inChannels = in;
             layer.outChannels = out;
-            layer.weightOffset = offset;
-            offset += out * in * 9;
-            layer.biasOffset = offset;
-            offset += out;
+            const uint32_t rawWeight = rawOffset;
+            rawOffset += out * in * 9;
+            const uint32_t rawBias = rawOffset;
+            rawOffset += out;
+            // Pack weights as [inChannel][tap][outPadded] and biases as
+            // vec4-aligned blocks so the shader can issue vector loads.
+            const uint32_t outPadded = (out + 3U) & ~3U;
+            const uint32_t outVec = outPadded / 4U;
+            const size_t count = static_cast<size_t>(in) * 9U * outPadded;
+            if (halfWeights) {
+                layer.weightOffset =
+                    static_cast<uint32_t>(weights.size() / 4U);
+                weights.resize(weights.size() + count,
+                    static_cast<uint16_t>(0));
+                for (uint32_t o = 0; o < out; ++o) {
+                    for (uint32_t i = 0; i < in; ++i) {
+                        for (uint32_t k = 0; k < 9; ++k) {
+                            const float value =
+                                raw[rawWeight + (o * in + i) * 9U + k];
+                            const size_t dest =
+                                (static_cast<size_t>(layer.weightOffset) +
+                                    static_cast<size_t>(i * 9U + k) * outVec +
+                                    (o >> 2U)) * 4U + (o & 3U);
+                            weights[dest] = floatToHalf(value);
+                        }
+                    }
+                }
+                layer.biasOffset =
+                    static_cast<uint32_t>(weights.size() / 4U);
+                weights.resize(weights.size() + outPadded,
+                    static_cast<uint16_t>(0));
+                for (uint32_t o = 0; o < out; ++o)
+                    weights[static_cast<size_t>(layer.biasOffset) * 4U + o] =
+                        floatToHalf(raw[rawBias + o]);
+            } else {
+                layer.weightOffset =
+                    static_cast<uint32_t>(floatWeights.size() / 4U);
+                floatWeights.resize(floatWeights.size() + count, 0.0F);
+                for (uint32_t o = 0; o < out; ++o) {
+                    for (uint32_t i = 0; i < in; ++i) {
+                        for (uint32_t k = 0; k < 9; ++k) {
+                            const float value =
+                                raw[rawWeight + (o * in + i) * 9U + k];
+                            const size_t dest =
+                                (static_cast<size_t>(layer.weightOffset) +
+                                    static_cast<size_t>(i * 9U + k) * outVec +
+                                    (o >> 2U)) * 4U + (o & 3U);
+                            floatWeights[dest] = value;
+                        }
+                    }
+                }
+                layer.biasOffset =
+                    static_cast<uint32_t>(floatWeights.size() / 4U);
+                floatWeights.resize(floatWeights.size() + outPadded, 0.0F);
+                for (uint32_t o = 0; o < out; ++o)
+                    floatWeights[
+                        static_cast<size_t>(layer.biasOffset) * 4U + o] =
+                        raw[rawBias + o];
+            }
             layer.flags = flags;
             layers.push_back(layer);
         };
-        addLayer(inputChannels, channels, 0);
+        addLayer(inputChannels, channels, 0U);
         for (uint32_t block = 0; block < blocks; block++) {
             addLayer(channels, channels, kRelu);
             addLayer(channels, channels, kResidual);
         }
-        addLayer(channels, outputChannels, 0);
-        if (offset != expected)
+        addLayer(channels, outputChannels, 0U);
+        if (rawOffset != expected)
             throw std::runtime_error("invalid .ofg layer layout");
     }
 
@@ -423,8 +532,8 @@ struct NeuralTileRenderer::Impl {
     {
         preparePipeline = makePipeline(
             runtime, *preparePipelineLayout, "neural_prepare_tiled");
-        convPipeline = makePipeline(
-            runtime, *convPipelineLayout, "neural_conv_tile");
+        convPipeline = makePipeline(runtime, *convPipelineLayout,
+            halfWeights ? "neural_conv_tile" : "neural_conv_tile_f32");
         shufflePipeline = makePipeline(
             runtime, *shufflePipelineLayout, "neural_shuffle_tiled");
     }
@@ -502,11 +611,19 @@ struct NeuralTileRenderer::Impl {
             throw std::runtime_error(
                 "cannot map neural expanded dispatch buffer");
 
-        weightBufferSize =
-            static_cast<vk::DeviceSize>(weights.size() * sizeof(float));
+        const void* weightData{};
+        if (halfWeights) {
+            weightBufferSize =
+                static_cast<vk::DeviceSize>(weights.size() * sizeof(uint16_t));
+            weightData = weights.data();
+        } else {
+            weightBufferSize = static_cast<vk::DeviceSize>(
+                floatWeights.size() * sizeof(float));
+            weightData = floatWeights.data();
+        }
         auto weightsBuffer = vkutil::createBuffer(runtime.dld, *runtime.device,
             runtime.physical, vk::BufferUsageFlagBits::eStorageBuffer,
-            weights.data(), static_cast<size_t>(weightBufferSize));
+            weightData, static_cast<size_t>(weightBufferSize));
         weightBuffer = std::move(weightsBuffer.first);
         weightMemory = std::move(weightsBuffer.second);
     }
