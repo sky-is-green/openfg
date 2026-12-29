@@ -78,11 +78,15 @@ def perceptual_loss(model, prediction, target):
     return model(pred, ref).mean()
 
 
-def predict(model, low, easu_low, easu_high, arch):
-    """Deployed residual composite used for training and evaluation."""
+def predict_with_residual(model, low, easu_low, easu_high, arch):
     residual = model(low) if arch == "residual" else model(low, easu_low)
     residual = torch.clamp(residual, min=RESIDUAL_MIN)
-    return torch.clamp(easu_high + residual, 0.0, 1.0)
+    return torch.clamp(easu_high + residual, 0.0, 1.0), residual
+
+
+def predict(model, low, easu_low, easu_high, arch):
+    """Deployed residual composite used for training and evaluation."""
+    return predict_with_residual(model, low, easu_low, easu_high, arch)[0]
 
 
 class ResidualPairs(Dataset):
@@ -95,7 +99,8 @@ class ResidualPairs(Dataset):
 
     def __init__(self, manifest, easu_root, split, patch=128, augment=True,
                  repeat=1, return_mask=True, scale=None, cache_size=32,
-                 per_scene_limit=0, raw_cache=None):
+                 per_scene_limit=0, raw_cache=None, include_regex="",
+                 exclude_regex=""):
         self.manifest_path = Path(manifest)
         self.base = self.manifest_path.parent
         self.manifest = json.loads(self.manifest_path.read_text())
@@ -130,6 +135,24 @@ class ResidualPairs(Dataset):
             raise ValueError(f"no items for split {split!r}")
         if self.scale not in SUPPORTED_SCALES:
             raise ValueError(f"unsupported scale {self.scale}")
+        if include_regex or exclude_regex:
+            import re
+            manifest_by_name = {it["name"]: it
+                                for it in self.manifest["items"]}
+            keep = []
+            for pos, item in enumerate(self.items):
+                src = manifest_by_name.get(item["name"], {})
+                tag = f"{src.get('low_method', '')}|{src.get('degrade', '')}"
+                if include_regex and not re.search(include_regex, tag):
+                    continue
+                if exclude_regex and re.search(exclude_regex, tag):
+                    continue
+                keep.append(pos)
+            if not keep:
+                raise ValueError("include/exclude filter removed all items")
+            self.items = [self.items[i] for i in keep]
+            if self.raw_cache is not None:
+                self.raw_indices = [self.raw_indices[i] for i in keep]
         if per_scene_limit > 0:
             grouped = OrderedDict()
             for pos, item in enumerate(self.items):
@@ -378,7 +401,8 @@ class ResidualPairs(Dataset):
 
 
 def evaluate(model, loader, device, amp, lpips_model, lpips_weight,
-             hud_weight, grad_weight, ffl_weight, arch):
+             hud_weight, grad_weight, ffl_weight, arch,
+             residual_l1_weight=0.0, residual_l2_weight=0.0):
     model.eval()
     total_loss = 0.0
     total_psnr = 0.0
@@ -390,9 +414,15 @@ def evaluate(model, loader, device, amp, lpips_model, lpips_weight,
             easu_high, high = easu_high.to(device), high.to(device)
             mask = mask.to(device)
             with torch.amp.autocast("cuda", enabled=amp):
-                prediction = predict(model, low, easu_low, easu_high, arch)
+                prediction, residual = predict_with_residual(
+                    model, low, easu_low, easu_high, arch)
                 base = weighted_charbonnier(prediction, high, mask, hud_weight)
             loss = base.float()
+            if residual_l1_weight > 0:
+                loss = loss + residual_l1_weight * residual.float().abs().mean()
+            if residual_l2_weight > 0:
+                loss = loss + residual_l2_weight * (
+                    residual.float() ** 2).mean()
             lp = perceptual_loss(lpips_model, prediction, high) \
                 if lpips_weight > 0 else torch.zeros((), device=device)
             loss = loss + lpips_weight * lp
@@ -458,6 +488,12 @@ def main():
     parser.add_argument("--raw-cache", type=Path,
                         help="Optional raw memmap cache built by "
                              "build_raw_cache.py")
+    parser.add_argument("--include-regex", default="",
+                        help="Only train on items whose 'method|degrade' "
+                             "tag matches this regex")
+    parser.add_argument("--exclude-regex", default="",
+                        help="Skip items whose 'method|degrade' tag matches "
+                             "this regex")
     parser.add_argument("--hud-weight", type=float, default=16.0)
     parser.add_argument("--arch", choices=("residual", "easu_residual"),
                         default="residual")
@@ -465,6 +501,12 @@ def main():
     parser.add_argument("--grad-weight", type=float, default=0.5)
     parser.add_argument("--ffl-weight", type=float, default=0.0)
     parser.add_argument("--ema-decay", type=float, default=0.999)
+    parser.add_argument("--residual-l1-weight", type=float, default=0.0,
+                        help="L1 penalty on the deployed clamped residual")
+    parser.add_argument("--residual-l2-weight", type=float, default=0.0,
+                        help="L2 penalty on the deployed clamped residual")
+    parser.add_argument("--init", type=Path,
+                        help="Initialize model weights from a checkpoint")
     parser.add_argument("--seed", type=int, default=1234)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--max-seconds", type=float, default=0.0,
@@ -493,7 +535,9 @@ def main():
     train_set = ResidualPairs(
         args.manifest, easu_root, "train", args.patch, True,
         args.samples_per_image, scale=scale,
-        cache_size=args.cache_items, raw_cache=args.raw_cache)
+        cache_size=args.cache_items, raw_cache=args.raw_cache,
+        include_regex=args.include_regex,
+        exclude_regex=args.exclude_regex)
     val_set = ResidualPairs(
         args.manifest, easu_root, "val", args.patch, False, 1,
         scale=scale, cache_size=args.cache_items,
@@ -521,6 +565,15 @@ def main():
     model_config = {"kind": args.arch, "scale": scale,
                     "channels": args.channels, "blocks": args.blocks}
     model = build_configured_model(model_config).to(device)
+    if args.init:
+        init_payload = torch.load(
+            args.init, map_location="cpu", weights_only=False)
+        init_config = init_payload.get("config", {}).get("model")
+        if init_config != model_config:
+            raise SystemExit(
+                f"--init model config {init_config} != {model_config}")
+        model.load_state_dict(init_payload["model"])
+        print(f"initialized from {args.init}", flush=True)
     lpips_model = None
     if args.lpips_weight > 0:
         import lpips
@@ -536,6 +589,8 @@ def main():
     config = {
         "manifest": str(args.manifest), "easu_root": str(easu_root),
         "raw_cache": str(args.raw_cache) if args.raw_cache else None,
+        "include_regex": args.include_regex,
+        "exclude_regex": args.exclude_regex,
         "scale": scale, "patch": args.patch,
         "batch_size": args.batch_size, "epochs": args.epochs,
         "lr": args.lr, "channels": args.channels, "blocks": args.blocks,
@@ -543,6 +598,9 @@ def main():
         "val_per_scene": args.val_per_scene, "hud_weight": args.hud_weight,
         "lpips_weight": args.lpips_weight, "grad_weight": args.grad_weight,
         "ffl_weight": args.ffl_weight, "ema_decay": args.ema_decay,
+        "residual_l1_weight": args.residual_l1_weight,
+        "residual_l2_weight": args.residual_l2_weight,
+        "init": str(args.init) if args.init else None,
         "seed": args.seed, "amp": amp, "model": model.config(),
         "torch": torch.__version__,
         "hip": getattr(torch.version, "hip", None),
@@ -577,11 +635,17 @@ def main():
             mask = mask.to(device)
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast("cuda", enabled=amp):
-                prediction = predict(model, low, easu_low, easu_high,
-                                     args.arch)
+                prediction, residual = predict_with_residual(
+                    model, low, easu_low, easu_high, args.arch)
                 base = weighted_charbonnier(prediction, high, mask,
                                             args.hud_weight)
             loss = base.float()
+            if args.residual_l1_weight > 0:
+                loss = loss + args.residual_l1_weight * \
+                    residual.float().abs().mean()
+            if args.residual_l2_weight > 0:
+                loss = loss + args.residual_l2_weight * \
+                    (residual.float() ** 2).mean()
             if args.lpips_weight > 0:
                 loss = loss + args.lpips_weight * perceptual_loss(
                     lpips_model, prediction, high)
@@ -602,7 +666,8 @@ def main():
         train_loss = total / max(1, count)
         val_loss, val_psnr, val_lpips = evaluate(
             model, val_loader, device, amp, lpips_model, args.lpips_weight,
-            args.hud_weight, args.grad_weight, args.ffl_weight, args.arch)
+            args.hud_weight, args.grad_weight, args.ffl_weight, args.arch,
+            args.residual_l1_weight, args.residual_l2_weight)
         ema_metrics = (math.nan, math.nan, math.nan)
         if ema is not None:
             ema_model = build_configured_model(model_config).to(device)
@@ -610,7 +675,8 @@ def main():
             ema_metrics = evaluate(
                 ema_model, val_loader, device, amp, lpips_model,
                 args.lpips_weight, args.hud_weight, args.grad_weight,
-                args.ffl_weight, args.arch)
+                args.ffl_weight, args.arch,
+                args.residual_l1_weight, args.residual_l2_weight)
             del ema_model
         elapsed = time.perf_counter() - started
         finished_epochs = epoch + 1
