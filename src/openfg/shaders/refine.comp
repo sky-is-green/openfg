@@ -65,6 +65,13 @@ void main() {
 
     for (int iter = 0; iter < pc.pad0; iter++) {
         vec2 q = vec2(p) + f;
+        // At frame borders the next frame may not contain the correspondence
+        // at all (a zoom expands past the previous frame). Sampling clamped
+        // border texels would pull in a false gradient, so keep the coarse
+        // prior there; the guided smooth pass spreads interior motion outward.
+        if (q.x < 1.0 || q.y < 1.0 ||
+            q.x > float(bs.x - 2) || q.y > float(bs.y - 2))
+            continue;
 
         float a11 = 0.0, a12 = 0.0, a22 = 0.0, b1 = 0.0, b2 = 0.0;
         const int radius = pc.radius;
@@ -94,12 +101,15 @@ void main() {
             }
         }
 
-        // Regularisation keeps the 2x2 solve stable in flat regions.
+        // Regularisation keeps the 2x2 solve stable in flat regions. Luma
+        // gradients and the determinant are in normalized 0..1 units, so the
+        // old 1e-6 determinant floor swamped every real solve (trace is often
+        // around 1e-4 on coarse levels); scale both to the normalised data.
         float trace = a11 + a22;
-        a11 += 0.01 + 0.05 * trace;
-        a22 += 0.01 + 0.05 * trace;
+        a11 += 1e-5 + 0.02 * trace;
+        a22 += 1e-5 + 0.02 * trace;
         float det = a11 * a22 - a12 * a12;
-        vec2 d = vec2(a22 * b1 - a12 * b2, a11 * b2 - a12 * b1) / max(det, 1e-6);
+        vec2 d = vec2(a22 * b1 - a12 * b2, a11 * b2 - a12 * b1) / max(det, 1e-12);
         f += clamp(d, vec2(-1.0), vec2(1.0));
     }
 

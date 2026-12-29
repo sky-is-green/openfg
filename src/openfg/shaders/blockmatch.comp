@@ -2,7 +2,11 @@
 //
 // Uses a 5x5 zero-mean SAD: subtracting the patch means removes brightness
 // differences and, more importantly, stops flat blurred regions from winning
-// on noise alone. A small quadratic prior favours slow motion.
+// on noise alone. The quadratic prior keeps weak coarse matches near the
+// previous estimate; the pyramid's Lucas-Kanade refinement recovers the actual
+// motion (including fast foreground objects). Costs are in normalized luma
+// units (imageLoad returns 0..1), so the prior is larger than a 0..255-scale
+// cost would suggest.
 #version 460
 #include "common.glsl"
 
@@ -33,14 +37,6 @@ float matchCost(ivec2 p, ivec2 d, ivec2 as, ivec2 bs) {
     return cost;
 }
 
-float edgeCost(ivec2 p, ivec2 d, ivec2 as, ivec2 bs) {
-    // Border pixels are penalised so the search does not slide off the frame.
-    ivec2 q = p + d;
-    if (q.x < 1 || q.y < 1 || q.x >= bs.x - 1 || q.y >= bs.y - 1)
-        return 1e6;
-    return 0.0;
-}
-
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 size = ivec2(pc.width, pc.height);
@@ -67,9 +63,12 @@ void main() {
 
     for (int dy = -r; dy <= r; dy++) {
         for (int dx = -r; dx <= r; dx++) {
-            float cost = matchCost(p, ivec2(dx, dy), as, bs)
-                + edgeCost(p, ivec2(dx, dy), as, bs);
-            cost += 0.004 * float(dx * dx + dy * dy);
+            // Do not penalise border samples: for expanding motion (e.g. a
+            // zoom) the true correspondence of an edge pixel lies outside the
+            // next frame. The Lucas-Kanade pass keeps the coarse prior when
+            // the warped sample falls out of bounds.
+            float cost = matchCost(p, ivec2(dx, dy), as, bs);
+            cost += 0.024 * float(dx * dx + dy * dy);
             if (cost < best) {
                 best = cost;
                 bestDelta = ivec2(dx, dy);

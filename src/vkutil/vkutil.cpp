@@ -62,7 +62,7 @@ vk::PhysicalDevice findPhysicalDevice(
         };
         physdev.getProperties2(&props, dld);
 
-        if (id.empty())
+        if (id.empty() || id == "auto")
             return physdev;
 
         std::string deviceName{props.properties.deviceName.data()};

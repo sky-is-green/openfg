@@ -178,6 +178,11 @@ private:
         uint32_t layerA,
         uint32_t layerB
     );
+    void analyzeUiMask(
+        const vk::CommandBuffer& cmdbuf,
+        uint32_t layerA,
+        uint32_t layerB
+    );
     void generateFfx(
         const vk::CommandBuffer& cmdbuf,
         uint32_t layerA,
@@ -196,6 +201,7 @@ private:
     bool m_occlusionFlow{true};
     bool m_tileMaskEnabled{true};
     bool m_uiMaskEnabled{true};
+    bool m_flowUiMask{false};
     bool m_performanceMode{false};
     bool m_videoSafe{false};
     int m_blockRadius{8};

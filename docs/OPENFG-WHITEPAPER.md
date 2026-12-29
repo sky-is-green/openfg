@@ -49,9 +49,12 @@ Optical Flow is AMD MIT-licensed code; the notices are in the repository.
 OpenFG is an implicit Vulkan layer that inserts 2×, 3× or 4× interpolated
 frames into any Vulkan application's swapchain without modifying it. The
 default FidelityFX optical-flow backend reaches 33.17 dB on the 1440p pan
-scene at 0.98 ms per synthetic frame pair (32.83 dB at 1.56 ms for the
-original flow backend); the static-UI mask removes 95.6% of the halo ghost
-energy caused by doubled HUD text; and a four-minute Monster Hunter Wilds
+scene at 0.90 ms per synthetic frame pair and leads zoom/static; the repaired
+OpenFG dense flow reaches 33.87 dB at 1.71 ms, leading pan, occlusion and
+ghost excess and measuring 22.39 dB vs 21.95 dB on 1440p GravityMark reference
+pairs (both with the static-UI mask); the static-UI mask, now on both
+backends, removes 95.6% of the halo ghost energy on FFX and 96.4% on flow for
+doubled HUD text; and a four-minute Monster Hunter Wilds
 session rendered at 75–98 app fps while presenting 123–145 fps at 1.2–1.5 ms
 of layer overhead. A companion `openfg-scaler` path captures a window through
 PipeWire, imports a DMA-BUF into Vulkan, upscales with FSR1 EASU/RCAS and
@@ -78,8 +81,8 @@ evidence.
 
 | the claim | the measurement |
 |---|---|
-| FidelityFX is the better default | 0.98 ms / 33.17 dB on the 1440p pan scene, against 1.56 ms / 32.83 dB for the original flow backend |
-| HUD text can be protected | 95.6% less halo ghost energy and +2.61 dB full-frame PSNR on a 48-pixel pan with static text |
+| FidelityFX is the default for speed | 0.90 ms / 33.17 dB pan and +0.8 dB zoom over flow; flow reaches 33.87 dB pan, 31.14 dB zoom and 22.39 vs 21.95 dB on GravityMark reference pairs |
+| HUD text can be protected | 95.6% less halo ghost energy and +2.61 dB full-frame PSNR on a 48-pixel pan with static text (flow: 96.4%, +3.44 dB) |
 | Real games benefit | Monster Hunter Wilds at 1440p: 75–98 app fps → 123–145 presented fps at 1.2–1.5 ms layer overhead |
 | Video works at 4× | 24 fps H.264 → about 96 presented fps; the cut guard moves a hard cut from 12.21 dB to 99 dB |
 | Cross-GPU is same-vendor only | 119 fps cross-GPU vs 134 fps same-GPU in Helldivers 2 |
@@ -463,9 +466,12 @@ $$
 \right|.
 $$
 
-Border centres are penalised with $10^6$, and a small quadratic prior
-$0.004\,|d|^2$ biases toward slow motion. A parabola through the best sample
-and its four neighbours produces a subpixel offset in $[-0.5,0.5]$.
+Costs are in normalized luma units because `imageLoad` returns 0–1, and a
+quadratic prior $0.024\,|d|^2$ keeps weak coarse matches near the previous
+estimate. Border candidates are not penalised; an expanding zoom can map an
+edge pixel outside the next frame, and the refinement below handles that
+case. A parabola through the best sample and its four neighbours produces a
+subpixel offset in $[-0.5,0.5]$.
 
 #### Lucas–Kanade refinement
 
@@ -491,9 +497,15 @@ $$
 \end{bmatrix}.
 $$
 
-The system is regularised with $0.01 + 0.05\,\mathrm{tr}(H)$ on the diagonal,
-the step is clamped to ±1 pixel, and the accumulated flow to ±128
-full-resolution pixels. The normal window is 5×5; performance mode uses 3×3.
+The system is regularised with $10^{-5} + 0.02\,\mathrm{tr}(H)$ on the
+diagonal and solved with a $10^{-12}$ determinant floor; luma gradients are
+normalized 0–1, so the earlier $10^{-6}$ floor and $0.01$ diagonal floor
+swamped coarse-level solves and left fast objects under-converged. The step is
+clamped to ±1 pixel and the accumulated flow to ±128 full-resolution pixels;
+when the warped sample falls within one pixel of the frame border (where a
+zoom has no correspondence in B) the iteration keeps the coarse prior instead
+of sampling clamped border texels. The normal window is 5×5; performance mode
+uses 3×3.
 
 #### Median, smoothing, full-resolution refinement
 
@@ -528,6 +540,7 @@ blockmatch L4 -> median L4 -> smooth L4
 for L = 3,2,1: refine -> median -> smooth
 refine_full (quality only)
 cutdetect (video-safe only)
+ui_mask -> ui_mask_dilate (flow default; skipped in reverse-flow modes)
 [optional reverse-flow chain]
 interpolate
 ```
@@ -695,10 +708,14 @@ Sampling $u_a$ and $u_b$ is what covers fast pans: the ghost copy lives at the
 position the warp read from, which can be farther away than any fixed dilation
 halo.
 
-The mask is wired into the FFX backend only. The flow backend retains the
-per-pixel static-detail guard and can still ghost static HUD text. The mask
-also does not detect moving or fading UI. `OPENFG_NO_UI_MASK=1` disables it
-for A/B testing.
+The mask is wired into both the FFX backend and the default OpenFG flow
+pipeline (reverse-flow experimentation modes keep the legacy per-pixel
+static-detail guard). On the 48-pixel static-text pan, flow measures 96.4%
+opaque and 91.0% alpha ghost reduction, with +3.44 dB full-frame PSNR for the
+opaque case. The mask does not detect moving or fading UI, and it can mark
+static high-contrast background around moving objects, which costs synthetic
+static-scene PSNR. `OPENFG_NO_UI_MASK=1` disables it for either backend during
+A/B testing.
 
 #### What did not work
 
@@ -1258,30 +1275,34 @@ artifacts, and the run commands are in §14.
 
 | Backend | Pan ms | Pan dB | Zoom dB | Occlude dB | Ghost dB | Ghost excess |
 |---|---:|---:|---:|---:|---:|---:|
-| `flow` | 1.56 | 32.83 | 28.49 | 21.30 | 26.49 | 1.925 |
-| `flow` performance | 0.85 | 32.50 | 28.34 | 21.24 | 26.45 | 1.951 |
-| `ffx` | 0.98 | 33.17 | 31.94 | 21.18 | 26.59 | **1.922** |
-| `ffx` performance | 0.49 | 33.00 | 31.80 | 21.17 | 26.55 | 1.951 |
+| `flow` | 1.71 | 33.87 | 31.14 | 21.33 | 26.56 | **1.904** |
+| `flow` performance | 0.99 | 33.84 | 31.23 | 21.32 | 26.57 | **1.901** |
+| `ffx` | 0.90 | 33.17 | 31.94 | 21.18 | 26.59 | 1.922 |
+| `ffx` performance | 0.48 | 33.00 | 31.80 | 21.17 | 26.55 | 1.951 |
 
-FFX is about 1.6–1.7× faster and matches the flow ghost gate within noise.
-Its only synthetic regression is the thin-occluder scene (~0.1 dB), where an
-8×8 block contains both the occluder and its background — the known weak
-point of a block field. The HUD gate below is the comparison that matters:
-the FFX path has the static-UI mask, the flow path does not.
-The FFX timings include the static-UI mask (about 0.06 ms at 1440p in
-performance mode and 0.08 ms in quality mode).
+Both backends now include the static-UI mask (about 0.06 ms at 1440p in
+performance mode and 0.08 ms in quality mode) and timings in the table include
+it. FFX is about 1.9–2.1× faster and leads zoom (+0.8 dB) and static (+0.3 dB).
+The repaired dense flow leads pan (+0.7 dB), occlusion (+0.15 dB) and ghost
+excess in both modes; its earlier 28.49 dB zoom weakness was the normalized-luma
+LK regularisation/determinant bug fixed in §5.1. On ten 1440p GravityMark
+reference pairs the dense flow reaches 22.39 dB vs 21.95 dB for FFX with the
+mask on (23.85 vs 23.12 dB with it off).
 
 ![Quality versus cost](assets/whitepaper/quality-cost.png)
 
 *Figure 4 — Quality versus GPU time on the 1440p pan scene, and the ghost-excess
 gate. Up and to the left is better in the scatter; lower is better in the bar
-chart. FFX timings include the static-UI mask.*
+chart. Both backends include the static-UI mask; the plotted legacy flow
+points predate the dense-flow fix, see the §11.2 table for current values.*
 
 The HUD regression tests use a 48-pixel pan with static text and compare the
-halo ghost energy with the mask on and off. The opaque-text result is **95.6%
-reduction and +2.61 dB** full-frame PSNR, from 28.912 to 1.279 halo ghost
-excess. The alpha-blended oracle (75% text opacity) is **94.7%** at 720p and
-**91.3%** at 1440p; the 4×4 grid removed 94.6% and 89.1% respectively.
+halo ghost energy with the mask on and off. For FFX the opaque-text result is
+**95.6% reduction and +2.61 dB** full-frame PSNR, from 28.912 to 1.279 halo
+ghost excess; for the flow path it is **96.4% and +3.44 dB** (36.856 to 1.331
+at 720p performance mode). The FFX alpha-blended oracle (75% text opacity) is
+**94.7%** at 720p and **91.3%** at 1440p (flow at 720p: 91.0%); the 4×4 grid
+removed 94.6% and 89.1% respectively.
 
 ![HUD mask](assets/whitepaper/hud-mask.png)
 
@@ -1333,8 +1354,10 @@ the claim would be most useful. This section separates the two.
   clamp would improve 4× cadence but would need a new quality gate.
 - **HDR is code-value interpolation.** HDR10 PQ is not linearised; the
   thresholds are in code values, not nits.
-- **The UI mask is static and FFX-only.** Moving or fading UI, and all UI on
-  the `flow` fallback, can still ghost.
+- **The UI mask is static and limited.** Moving or fading UI can still ghost,
+  and the mask can mark static high-contrast background around moving objects
+  (synthetic static PSNR drops from 46.39 to 45.43 dB for flow). Reverse-flow
+  experiment modes keep the legacy per-pixel guard instead of the mask.
 - **Flow is bounded.** OpenFG's block matching and refinement clamp motion to
   roughly ±128 full-resolution pixels, and the interpolation pass treats
   vectors over 192 pixels as zero.
@@ -1373,7 +1396,7 @@ the claim would be most useful. This section separates the two.
   same rate; only the presented rate rises.
 - **Not that 4× is as accurate as 2×.** The blend clamp compresses the
   temporal weighting at `t=0.25` and `t=0.75`.
-- **Not that the UI mask handles moving text** or the `flow` backend.
+- **Not that the UI mask handles moving text** or masked reverse-flow modes.
 - **Not that the layer runs on every GPU or driver.** The probe and the
   fallback decide; mixed-vendor cross-GPU is unsupported.
 - **Not PTS-aware video cadence or linear-light HDR.** Those are open
@@ -1397,9 +1420,10 @@ the claim would be most useful. This section separates the two.
    `t=0.5`; a clamp that tracks `(1-t)/t` should improve 3×/4× without
    reopening the ghost gate. It needs a new ground-truth set at
    `t=0.25/0.75`.
-2. **A UI mask for the flow backend and moving text.** The block detector and
-   source-position sampling are backend-independent; the descriptor plumbing
-   is not.
+2. **Moving/fading UI and fewer mask false positives.** The static mask now
+   runs on both backends; motion or fades between the pair still need a
+   temporal mask, and static high-contrast background around moving objects
+   currently trades a little synthetic PSNR for HUD protection.
 3. **PTS-aware video.** A player plugin or an mpv/libplacebo integration can
    request exact `t` values and fix 24 → 60/120/165 Hz cadence.
 4. **Linear-light HDR.** Decode PQ/HLG, interpolate in linear light, and

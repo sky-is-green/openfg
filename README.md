@@ -669,7 +669,7 @@ starts. The control panel has the same examples behind **Launch options**.
 | Generator | What it is | Notes |
 |---|---|---|
 | `ffx` | AMD FidelityFX Optical Flow, 8×8 block field | Default. Fastest, includes the static-UI mask. Falls back to `flow` when unsupported. |
-| `flow` | OpenFG's original dense optical flow | Compatibility path. No static-UI mask yet. |
+| `flow` | OpenFG's dense optical flow (hierarchical LK) | Compatibility path. Same static-UI mask as FFX; reverse-flow modes do not use it. |
 | `blend` | Linear A/B blend | Comparison baseline. |
 | `hold` | Repeat the current frame | Comparison baseline. |
 | `off` | Layer loaded, no generation | Latency baseline. |
@@ -687,15 +687,17 @@ Synthetic 1440p scenes, 100 `fg-lab` iterations, RX 7900 XT:
 
 | Backend | Pan ms | Pan dB | Zoom dB | Occlude dB | Ghost dB | Ghost excess |
 |---|---:|---:|---:|---:|---:|---:|
-| `flow` | 1.56 | 32.83 | 28.49 | 21.30 | 26.49 | 1.925 |
-| `flow` performance | 0.85 | 32.50 | 28.34 | 21.24 | 26.45 | 1.951 |
-| `ffx` | 0.98 | 33.17 | 31.94 | 21.18 | 26.59 | **1.922** |
-| `ffx` performance | 0.49 | 33.00 | 31.80 | 21.17 | 26.55 | 1.951 |
+| `flow` | 1.71 | 33.87 | 31.14 | 21.33 | 26.56 | **1.904** |
+| `flow` performance | 0.99 | 33.84 | 31.23 | 21.32 | 26.57 | **1.901** |
+| `ffx` | 0.90 | 33.17 | 31.94 | 21.18 | 26.59 | 1.922 |
+| `ffx` performance | 0.48 | 33.00 | 31.80 | 21.17 | 26.55 | 1.951 |
 
-FFX is about 1.6–1.7× faster and matches the flow ghost gate within noise.
-Its only synthetic regression is the thin-occluder scene (~0.1 dB), where an
-8×8 block contains both the occluder and its background. FFX timings include
-the static-UI mask (about 0.06 ms at 1440p performance mode).
+Both timings include the static-UI mask. FFX is about 1.9–2.1× faster and
+still leads on zoom (+0.8 dB) and static (+0.3 dB) scenes; the repaired dense
+flow now leads on pan (+0.7 dB), occlusion (+0.15 dB) and ghost excess. The
+flow path uses normalized-luma LK regularisation/determinant scaling and
+out-of-bounds border handling; see [docs/FFX.md](docs/FFX.md) for the exact
+change and the GravityMark reference-pair results.
 
 Real-world reference points:
 
@@ -832,10 +834,12 @@ grid is what catches alpha-blended HUD text: with a moving background, only
 part of an anti-aliased glyph edge is unchanged between frames, and a sparse
 grid can miss every unchanged pixel in a thin glyph.
 
-The mask is FFX-only and covers static text. Moving or animated UI, and all UI
-on the `flow` fallback, can still ghost. Disable it for A/B testing with
-`OPENFG_NO_UI_MASK=1`. Regression tests: `tools/hud_bench.py` (opaque text) and
-`tools/hud_alpha_bench.py` (75% text opacity).
+The mask covers static text on both the `ffx` and `flow` backends. Moving or
+animated UI can still ghost; the experimental reverse-flow modes
+(`OPENFG_BIDIRECTIONAL`, `OPENFG_OCCLUSION`) keep the legacy per-pixel guard.
+Disable the mask for A/B testing with `OPENFG_NO_UI_MASK=1`. Regression tests:
+`tools/hud_bench.py` (opaque text) and `tools/hud_alpha_bench.py` (75% text
+opacity); both accept `--generator flow|ffx`.
 
 ## GPU support
 
@@ -991,8 +995,8 @@ Flatpak packages are not published yet.
 
 ## Limitations
 
-- The static-UI mask is FFX-only and only covers screen-locked text. Moving or
-  animated UI, and all UI on the `flow` fallback path, can still ghost.
+- The static-UI mask covers only screen-locked text (on both `ffx` and
+  default `flow`); moving or animated UI can still ghost.
 - Mixed-vendor cross-GPU is unsupported; the timeline-semaphore handoff uses
   driver-private `OPAQUE_FD` handles.
 - Video is limited to Vulkan-presenting players. PTS-aware cadence, linear-light
@@ -1056,6 +1060,7 @@ Flatpak packages are not published yet.
 |---|---|
 | [docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md) | Full design and implementation paper |
 | [docs/FFX.md](docs/FFX.md) | FidelityFX backend, static-UI mask, measurements, licensing |
+| [docs/VISION-RESEARCH.md](docs/VISION-RESEARCH.md) | Own-flow/FX review, DLSS5/JEPA/RIFE options and licensing |
 | [docs/GPU-SUPPORT.md](docs/GPU-SUPPORT.md) | Vulkan requirements, vendor matrix, cross-GPU limitation |
 | [docs/LATENCY.md](docs/LATENCY.md) | Pacing modes, measured latency, generator cost |
 | [docs/TESTING.md](docs/TESTING.md) | Install checks, test matrix, reporting checklist |

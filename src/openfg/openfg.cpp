@@ -140,6 +140,8 @@ Interpolator::Interpolator(
     this->m_occlusionFlow = std::getenv("OPENFG_OCCLUSION") != nullptr;
     this->m_tileMaskEnabled = std::getenv("OPENFG_NO_TILE_MASK") == nullptr;
     this->m_uiMaskEnabled = std::getenv("OPENFG_NO_UI_MASK") == nullptr;
+    this->m_flowUiMask = this->m_uiMaskEnabled &&
+        !this->m_bidirectional && !this->m_occlusionFlow;
     this->m_blockRadius = 8;
     this->m_refineIterations = 4;
     // The performance mode also narrows the refinement window. That removes
@@ -979,13 +981,16 @@ void Interpolator::createDescriptors() {
         this->m_setUiMaskDilate = this->makeSet(dilateSampled, dilateStorage);
     }
 
-    // interpolation
+    // interpolation. The default flow path has no reverse-flow field, so
+    // uTex0 carries the static-UI mask exactly like the FFX set does.
     std::array<vk::ImageView, 5> interpSampled{{
-        this->m_bidirectional
-            ? *this->m_flowBASmooth.at(1).view
-            : (this->m_occlusionFlow
-                ? *this->m_flowBASmooth.at(2).view
-                : *this->m_dummyRg16f.view),
+        this->m_flowUiMask
+            ? *this->m_uiMask.view
+            : (this->m_bidirectional
+                ? *this->m_flowBASmooth.at(1).view
+                : (this->m_occlusionFlow
+                    ? *this->m_flowBASmooth.at(2).view
+                    : *this->m_dummyRg16f.view)),
         *this->m_cutScore.view,
         this->m_performanceMode
             ? *this->m_flowSmooth.at(1).view
@@ -1139,6 +1144,23 @@ void Interpolator::dispatchFfx(
     cmdbuf.bindDescriptorSets(
         vk::PipelineBindPoint::eCompute, layout, 0, { set }, offsets, this->m_dld);
     cmdbuf.dispatch(groups.width, groups.height, groups.depth, this->m_dld);
+}
+
+void Interpolator::analyzeUiMask(
+    const vk::CommandBuffer& cmdbuf,
+    uint32_t layerA,
+    uint32_t layerB
+) {
+    PushConstants ui{};
+    ui.width = this->m_extent.width;
+    ui.height = this->m_extent.height;
+    ui.layerA = layerA;
+    ui.layerB = layerB;
+    this->dispatch(cmdbuf, "ui_mask", this->m_setUiMask, this->m_uiMask.extent, ui);
+    this->barrier(cmdbuf);
+    this->dispatch(cmdbuf, "ui_mask_dilate", this->m_setUiMaskDilate,
+        this->m_uiMask.extent, ui);
+    this->barrier(cmdbuf);
 }
 
 void Interpolator::analyzeFfx(
@@ -1332,18 +1354,8 @@ void Interpolator::analyzeFfx(
         cmdbuf, "ffx_flow_dense", this->m_setFfxDense, this->m_extent, pc);
     this->barrier(cmdbuf);
 
-    if (this->m_uiMaskEnabled) {
-        PushConstants ui{};
-        ui.width = this->m_extent.width;
-        ui.height = this->m_extent.height;
-        ui.layerA = layerA;
-        ui.layerB = layerB;
-        this->dispatch(cmdbuf, "ui_mask", this->m_setUiMask, this->m_uiMask.extent, ui);
-        this->barrier(cmdbuf);
-        this->dispatch(cmdbuf, "ui_mask_dilate", this->m_setUiMaskDilate,
-            this->m_uiMask.extent, ui);
-        this->barrier(cmdbuf);
-    }
+    if (this->m_uiMaskEnabled)
+        this->analyzeUiMask(cmdbuf, layerA, layerB);
 }
 
 void Interpolator::analyze(const vk::CommandBuffer& cmdbuf, uint32_t layerA, uint32_t layerB) {
@@ -1438,6 +1450,9 @@ void Interpolator::analyze(const vk::CommandBuffer& cmdbuf, uint32_t layerA, uin
         this->dispatch(cmdbuf, "cutdetect", this->m_setCut, { 1, 1 }, pc);
         this->barrier(cmdbuf);
     }
+
+    if (this->m_flowUiMask)
+        this->analyzeUiMask(cmdbuf, layerA, layerB);
 
     if (!this->m_bidirectional && !this->m_occlusionFlow)
         return;
@@ -1541,6 +1556,8 @@ void Interpolator::generate(
         pc.flags |= 256;
     if (this->m_videoSafe)
         pc.flags |= 4096;
+    if (this->m_flowUiMask)
+        pc.flags |= 262144;
     if (this->m_generator == Generator::Blend)
         pc.flags |= 32768;
     else if (this->m_generator == Generator::Hold)

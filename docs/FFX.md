@@ -27,22 +27,28 @@ full-resolution refinement pass.
 
 | backend | pan ms | pan dB | zoom dB | occlude dB | ghost dB | ghost excess |
 |---|---:|---:|---:|---:|---:|---:|
-| `flow` | 1.56 | 32.83 | 28.49 | 21.30 | 26.49 | 1.925 |
-| `flow` performance | 0.85 | 32.50 | 28.34 | 21.24 | 26.45 | 1.951 |
-| `ffx` | 0.98 | 33.17 | 31.94 | 21.18 | 26.59 | **1.922** |
-| `ffx` performance | 0.49 | 33.00 | 31.80 | 21.17 | 26.55 | 1.951 |
+| `flow` | 1.71 | 33.87 | 31.14 | 21.33 | 26.56 | **1.904** |
+| `flow` performance | 0.99 | 33.84 | 31.23 | 21.32 | 26.57 | **1.901** |
+| `ffx` | 0.90 | 33.17 | 31.94 | 21.18 | 26.59 | 1.922 |
+| `ffx` performance | 0.48 | 33.00 | 31.80 | 21.17 | 26.55 | 1.951 |
 
-FidelityFX is about 1.6–1.7× faster at the same setting and matches the
-flow ghost-excess gate within noise. The meaningful comparison is the HUD
-gate below, where the FFX path has the static-UI mask and the flow path does
-not. The only synthetic regression is the thin occluder scene (about 0.1 dB),
-where an 8×8 block contains both the occluder and its background. Thin
-geometry is the known weak point of a block field.
+FidelityFX is about 1.9–2.1× faster at the same setting. It leads on the
+zoom scene (+0.8 dB) and static scene (+0.3 dB); the repaired OpenFG dense
+flow now leads pan (+0.7 dB), occlusion (+0.15 dB) and ghost excess in both
+modes. On ten 1440p GravityMark reference pairs (frames 2k-1 -> 2k+1 with
+frame 2k as ground truth), the OpenFG flow path measures 22.39 dB with the
+static-UI mask on (23.85 dB with `OPENFG_NO_UI_MASK=1`) against 21.95 dB for
+FFX with the mask (23.12 dB masked off). The dense path was changed to
+normalized-luma LK regularisation and determinant scaling, border-safe LK
+updates, and a stronger coarse block-match prior; those fixes also raised
+the synthetic zoom scene from 28.49 to 31.14 dB at the same iteration count.
 
-The FFX timings include the static-UI mask described below; the two-pass
+Both backends now include the static-UI mask described below. The two-pass
 detector costs about 0.08 ms at 1440p in quality mode and 0.06 ms in
-performance mode. Without it the pan scene is 0.10 dB higher; the mask
-deliberately trades that for removing doubled HUD text.
+performance mode. On the synthetic scenes it costs the flow path about
+0.11 dB on pan and 0.96 dB on static (FFX: 0.10 dB pan, 1.45 dB static); the
+mask deliberately trades that for removing doubled HUD text. The mask can be
+disabled on either backend with `OPENFG_NO_UI_MASK=1`.
 
 ## How it is wired
 
@@ -102,8 +108,8 @@ The two-pass detector costs about 0.06 ms at 1440p in performance mode and
 freeze moving background — and the synthetic scenes stay within noise of the
 numbers above. Set `OPENFG_NO_UI_MASK=1` to disable it for A/B testing.
 
-The mask is wired into the FFX backend only; the openfg flow path keeps the
-existing static-detail test. Known limits:
+The mask is wired into both backends (FFX, and the default OpenFG flow path
+when reverse flow is off). Known limits:
 
 - UI that moves or fades between the two source frames is not detected and
   still goes through the flow blend.
@@ -168,9 +174,10 @@ vendored here. The relevant pieces and why they are not a drop-in replacement:
   capture path.
 - **FSR 1 EASU/RCAS** and **FidelityFX Optical Flow 1.1.2** remain the
   applicable MIT pieces. The scaler uses FSR1; the layer uses optical flow.
-- Updating the vendored optical flow to the 3.1.6 generation is a separate
-  quality/pacing evaluation; it is not a shader rename and would need a new
-  ground-truth and real-game gate.
+- The optical-flow shader sources in SDK 2.4.0 are unchanged from v1.1.4 apart
+  from the copyright year; there is no newer upstream optical-flow algorithm
+  to port. Any further flow gains have to come from our own dense expansion,
+  refinement or frame synthesis.
 
 The useful reference material is the FSR3 frame-generation swapchain's pacing
 and UI-composition design, not its model or binary distribution.

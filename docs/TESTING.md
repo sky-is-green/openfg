@@ -89,7 +89,7 @@ between them:
    while the game stays at the cap.
 5. **`performance_mode`** — compare quality and frame time; it uses
    half-resolution flow (narrower refine for `flow`, half-size pyramid for
-   `ffx`). At 1440p: 1.56 → 0.85 ms with flow, 0.98 → 0.49 ms with FFX.
+   `ffx`). At 1440p: 1.71 → 0.99 ms with flow, 0.90 → 0.48 ms with FFX.
 6. **Cross-GPU** — only with two GPUs from the same vendor/driver. Set
    `cross_gpu = true` and `gpu` to the second card's PCI address.
 7. **Video** — the `[video]` profile with mpv (`--vo=gpu-next --gpu-api=vulkan`),
@@ -219,14 +219,16 @@ python3 tools/tile_bench.py --width 2560 --height 1440
 
 ```text
 scene        off ms    on ms  speedup   off dB    on dB
-pan           1.800    1.719    1.05x    32.83    32.83
-zoom          1.795    1.746    1.03x    28.49    28.49
-occlude       1.746    1.700    1.03x    21.30    21.30
-static        1.742    0.477    3.65x    43.72    43.72
+pan           ~1.6     ~1.7     ~1.0x    33.87    33.87
+zoom          ~1.5     ~1.7     ~0.9x    31.14    31.14
+occlude       ~1.5     ~1.5     ~1.0x    21.33    21.33
+static        ~1.5      0.48    ~3.1x    45.43    45.43
 ```
 
-Moving scenes are within GPU-clock noise; the static scene skips whole 16×16
-tiles and is the real early-out win.
+Moving scenes are within GPU-clock noise (single-digit milliseconds on a
+shared desktop GPU); the static scene skips whole 16×16 tiles and is the real
+early-out win. The PSNR values include the static-UI mask added to the flow
+path in December 2026.
 
 ## Generator and latency matrix
 
@@ -288,9 +290,9 @@ and:
 
 ## Known limitations
 
-- Static HUD text is covered by the FFX backend's static-UI mask. Moving or
-  animated UI, and all UI on the fallback `flow` backend, can still ghost.
-  Ghosting is the acceptance gate; report it with the scene.
+- Static HUD text is covered by the static-UI mask on both backends. Moving
+  or animated UI can still ghost; the experimental reverse-flow modes do not
+  use the mask. Ghosting is the acceptance gate; report it with the scene.
 - RDNA2, RDNA1/Vega, NVIDIA and Intel are expected to meet the Vulkan
   requirements but have not been validated on real hardware here.
 - Mixed-vendor cross-GPU (AMD + NVIDIA, Intel + AMD) is unsupported: the

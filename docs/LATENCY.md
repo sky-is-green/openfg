@@ -147,20 +147,18 @@ background load.
 
 | generator | pan ms | pan dB | ghost dB | what it is |
 |---|---:|---:|---:|---|
-| flow | 1.56 | 32.83 | 26.49 | 5×5 refinement |
-| flow performance | 0.85 | 32.50 | 26.45 | half-res flow + 3×3 refine |
-| ffx | 0.98 | 33.17 | 26.59 | FidelityFX 8×8 block flow |
-| ffx performance | 0.49 | 33.00 | 26.55 | FidelityFX half-size flow |
+| flow | 1.71 | 33.87 | 26.56 | 5×5 refinement |
+| flow performance | 0.99 | 33.84 | 26.57 | half-res flow + 3×3 refine |
+| ffx | 0.90 | 33.17 | 26.59 | FidelityFX 8×8 block flow |
+| ffx performance | 0.48 | 33.00 | 26.55 | FidelityFX half-size flow |
 | blend | 0.02 | 20.81 | 22.53 | linear A/B blend |
 | hold | 0.02 | 18.86 | 20.57 | repeat the current frame |
 
-The FidelityFX path is about 1.6–1.7× faster than openfg flow at the same
-setting and slightly better on pan and ghost. Its only synthetic regression is
-the occlusion scene (21.19 vs 21.30 dB), which is within the range where block
-motion cannot separate a thin occluder from its background. The ghost gate is
-at or slightly better in both modes (excess 1.922 vs 1.925 quality, 1.951 vs
-1.951 performance). FFX timings include the static-UI mask. Blend and hold are
-comparison baselines, not shipping modes.
+The FidelityFX path is about 1.9–2.1× faster than openfg flow at the same
+setting and leads zoom/static; the repaired dense flow leads pan (33.87 vs
+33.17 dB), occlusion (21.33 vs 21.18 dB) and ghost excess (1.904 vs 1.922
+quality, 1.901 vs 1.951 performance). Both timings include the static-UI
+mask. Blend and hold are comparison baselines, not shipping modes.
 
 ## Reproducing
 

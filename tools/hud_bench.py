@@ -2,8 +2,8 @@
 """Regression test for the static-UI mask.
 
 Builds a synthetic pair with a fast camera pan and static HUD text, then runs
-the FFX interpolation twice: once with the UI mask (default) and once with
-OPENFG_NO_UI_MASK=1. The measured value is the extra edge energy the ghost
+the selected generator (default FFX, or --generator flow) twice: once with the
+UI mask (default) and once with OPENFG_NO_UI_MASK=1. The measured value is the extra edge energy the ghost
 copies add in a band around the text, away from the glyphs themselves. Plain
 unwarped blending blurs the background but does not invent edges, so this
 isolates the doubled text from the background trade.
@@ -107,7 +107,7 @@ def write_rgba(path, rgb):
     rgba.tofile(path)
 
 
-def run_lab(repo, frames, out, gpu, mask_on):
+def run_lab(repo, frames, out, gpu, mask_on, generator):
     cmd = [
         str(repo / "build" / "fg-lab"),
         "--a", str(frames / "a.rgba"),
@@ -116,7 +116,7 @@ def run_lab(repo, frames, out, gpu, mask_on):
         "--out", str(out),
         "--width", "1280", "--height", "720",
         "--t", "0.5", "--iterations", "10", "--gpu", gpu,
-        "--generator", "ffx", "--performance",
+        "--generator", generator, "--performance",
     ]
     env = dict(os.environ)
     env.pop("OPENFG_NO_UI_MASK", None)
@@ -136,6 +136,7 @@ def run_lab(repo, frames, out, gpu, mask_on):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpu", default="auto")
+    ap.add_argument("--generator", choices=("flow", "ffx"), default="ffx")
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
 
@@ -162,7 +163,7 @@ def main():
     results = {}
     for name, mask_on in (("mask off", False), ("mask on", True)):
         out, psnr = run_lab(repo, frames, frames / f"{name.replace(' ', '_')}.rgba",
-                            args.gpu, mask_on)
+                            args.gpu, mask_on, args.generator)
         excess = float(np.maximum(0.0, grad_mag(out) - ref_grad)[ghost].mean())
         results[name] = (psnr, excess)
         print(f"{name:9s} PSNR {psnr:7.2f} dB   halo ghost excess {excess:.3f}")

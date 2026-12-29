@@ -111,7 +111,7 @@ def write_rgba(path, rgb):
     rgba.tofile(path)
 
 
-def run_lab(repo, frames, out, gpu, mask_on, width, height):
+def run_lab(repo, frames, out, gpu, mask_on, width, height, generator):
     cmd = [
         str(repo / "build" / "fg-lab"),
         "--a", str(frames / "a.rgba"),
@@ -121,7 +121,7 @@ def run_lab(repo, frames, out, gpu, mask_on, width, height):
         "--width", str(width),
         "--height", str(height),
         "--t", "0.5", "--iterations", "5", "--gpu", gpu,
-        "--generator", "ffx", "--performance",
+        "--generator", generator, "--performance",
     ]
     env = dict(os.environ)
     env.pop("OPENFG_NO_UI_MASK", None)
@@ -148,6 +148,7 @@ def main():
     ap.add_argument("--text-x", type=int, default=560)
     ap.add_argument("--text-y", type=int, default=70)
     ap.add_argument("--gpu", default="auto")
+    ap.add_argument("--generator", choices=("flow", "ffx"), default="ffx")
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
 
@@ -183,7 +184,8 @@ def main():
     for name, mask_on in (("mask off", False), ("mask on", True)):
         out = frames / f"{name.replace(' ', '_')}.rgba"
         data, psnr = run_lab(
-            repo, frames, out, args.gpu, mask_on, args.width, args.height)
+            repo, frames, out, args.gpu, mask_on, args.width, args.height,
+            args.generator)
         excess = float(np.maximum(0.0, grad_mag(data) - ref_grad)[ghost].mean())
         results[name] = (psnr, excess)
         print(f"{name:9s} PSNR {psnr:7.2f} dB   alpha ghost excess {excess:.3f}")
