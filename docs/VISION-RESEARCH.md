@@ -68,6 +68,24 @@ weights, derived proprietary payloads, and no temporal/real-time path. Any
 future temporal neural frame generator should be trained on permissive data
 and packaged like the spatial models, with code and weights in separate repos.
 
+## RIFE offline comparison (MIT)
+
+`TensorForger/RIFE-safetensors` (12.2 MB weights, MIT, PyTorch CPU, fp32) was
+tested locally on GravityMark reference-frame triples from the same local raw
+captures (never committed). On five 720p triples RIFE measures **26.73 dB**
+against 23.11 dB for masked flow and 22.34 dB for masked FFX; on three 1440p
+triples it measures **25.43 dB** against 21.96 dB for flow and 21.30 dB for
+FFX on the same pairs. That is a large quality ceiling (+3.5 dB PSNR over
+flow), confirming that a learned bidirectional flow-plus-mask model is worth
+evaluating further.
+
+The CPU timings are not a runtime estimate: 1.75 s per 720p frame and 8.25 s
+per 1440p frame in unoptimised PyTorch on CPU. RIFE 4.25 Lite and the MIT
+`nihui/rife-ncnn-vulkan` port exist, so the next step is a GPU/ncnn latency
+benchmark (including fp16 and 720p/1440p) to see whether it fits a 2x/3x/4x
+frame-generation budget or is only an offline teacher/video-quality mode.
+It is not integrated into the layer or repository.
+
 ## Permissive Hugging Face candidates
 
 | model | licence | size / cost | fit here |
@@ -79,9 +97,10 @@ and packaged like the spatial models, with code and weights in separate repos.
 
 Suggested next experiments, in order:
 
-1. Run RIFE 4.25 (MIT) offline in `/tmp` on the GravityMark reference pairs
-   and synthetic scenes to measure its quality/latency ceiling against flow
-   and FFX; use it as a teacher only if it clearly wins.
+1. Run the MIT `rife-ncnn-vulkan` / RIFE Lite path on the GPU against the
+   GravityMark reference pairs and synthetic scenes; the CPU probe already
+   shows a +3.5 dB quality ceiling, so latency is the deciding factor. Use it
+   as a teacher or offline quality mode if it cannot fit the real-time budget.
 2. If a learned flow/frame generator is trained, keep the current shader flow
    as the fallback and package weights separately with provenance, exactly
    like the spatial `.ofg` models.
