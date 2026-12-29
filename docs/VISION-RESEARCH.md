@@ -68,23 +68,44 @@ weights, derived proprietary payloads, and no temporal/real-time path. Any
 future temporal neural frame generator should be trained on permissive data
 and packaged like the spatial models, with code and weights in separate repos.
 
-## RIFE offline comparison (MIT)
+## RIFE GPU benchmark (ncnn Vulkan, MIT)
 
-`TensorForger/RIFE-safetensors` (12.2 MB weights, MIT, PyTorch CPU, fp32) was
-tested locally on GravityMark reference-frame triples from the same local raw
-captures (never committed). On five 720p triples RIFE measures **26.73 dB**
-against 23.11 dB for masked flow and 22.34 dB for masked FFX; on three 1440p
-triples it measures **25.43 dB** against 21.96 dB for flow and 21.30 dB for
-FFX on the same pairs. That is a large quality ceiling (+3.5 dB PSNR over
-flow), confirming that a learned bidirectional flow-plus-mask model is worth
-evaluating further.
+Built the MIT `nihui/rife-ncnn-vulkan` tree (with its ncnn/glslang submodules)
+locally in `/tmp` and instrumented only the local copy to time
+`RIFE::process` around the Vulkan inference. No binaries or weights are
+committed. The bundled `rife-v4.6` model was run on one Radeon RX 7900 XT
+(`-g 1`, `-j 1:1:1`, fp16 ncnn path).
 
-The CPU timings are not a runtime estimate: 1.75 s per 720p frame and 8.25 s
-per 1440p frame in unoptimised PyTorch on CPU. RIFE 4.25 Lite and the MIT
-`nihui/rife-ncnn-vulkan` port exist, so the next step is a GPU/ncnn latency
-benchmark (including fp16 and 720p/1440p) to see whether it fits a 2x/3x/4x
-frame-generation budget or is only an offline teacher/video-quality mode.
-It is not integrated into the layer or repository.
+Same five local GravityMark reference-frame triples for every row (masked
+backends use their default settings):
+
+| method | 720p mean PSNR | 1440p mean PSNR | GPU process time |
+|---|---:|---:|---:|
+| OpenFG `flow` (UI mask on) | 23.11 dB | 22.35 dB | 1.71 ms at 1440p quality (0.99 ms performance) |
+| OpenFG `flow`, `OPENFG_NO_UI_MASK=1` | 24.85 dB | 24.03 dB | same |
+| FFX (UI mask on) | 22.34 dB | 21.81 dB | 0.90 ms at 1440p quality (0.48 ms performance) |
+| RIFE v4.6 ncnn Vulkan | **25.64 dB** | **25.38 dB** | **12.7–13.3 ms (720p), 37.0–37.2 ms (1440p)** |
+| RIFE 4.25 PyTorch CPU (earlier check) | 26.73 dB (5 pairs) | 25.43 dB (3 pairs) | 1.75 s (720p) / 8.25 s (1440p) |
+
+On five 1440p synthetic scenes the same ncnn v4.6 model is mixed:
+pan 33.60 dB, zoom 32.57 dB, occlude 20.25 dB, static 49.90 dB, ghost
+26.34 dB — better than masked flow on zoom (+1.43 dB) and static (+4.47 dB),
+but worse on pan (-0.27 dB), occlusion (-1.08 dB) and ghost (-0.22 dB). The
+bundled `rife-v4` model was lower quality in the same test (24.22 dB at 720p,
+24.55 dB at 1440p); `rife-v4.6` is the better comparison.
+
+The quality ceiling on real GravityMark pairs is real, but even over unmasked
+flow RIFE's margin is about +0.8 dB at 720p and +1.35 dB at 1440p, and its
+13 ms / 37 ms Vulkan latency is ~10–25× the shader flow path. At 1440p a 60 fps
+source needs 60 generated frames/s, which alone would consume ~2.2 GPU-seconds
+per second at 37 ms/frame; it cannot fit an adaptive game frame-generation
+mode on this GPU. At 720p/low-fps video it might fit a video-only quality mode
+(24 generated frames/s × 13 ms ≈ 0.31 GPU load), but that would need an
+optional ncnn backend, the UI mask/cut guard integrated around it, and a
+separate latency/product decision. For now the useful role is an **offline
+teacher/reference** for GravityMark/synthetic pairs and for diagnosing where
+hand-written flow plus interpolation still loses to learned bidirectional flow
+and mask blending.
 
 ## Permissive Hugging Face candidates
 
@@ -97,14 +118,18 @@ It is not integrated into the layer or repository.
 
 Suggested next experiments, in order:
 
-1. Run the MIT `rife-ncnn-vulkan` / RIFE Lite path on the GPU against the
-   GravityMark reference pairs and synthetic scenes; the CPU probe already
-   shows a +3.5 dB quality ceiling, so latency is the deciding factor. Use it
-   as a teacher or offline quality mode if it cannot fit the real-time budget.
-2. If a learned flow/frame generator is trained, keep the current shader flow
+1. Keep RIFE v4.6 ncnn as an offline teacher/reference; do not add it to the
+   runtime on current latency (37 ms at 1440p vs 1.7 ms for flow). If a
+   video-only 720p quality mode is ever wanted, scope it as an optional ncnn
+   feature with UI-mask/cut-guard integration and its own latency gate.
+2. Use RIFE outputs or dumped flows on GravityMark pairs to study the remaining
+   masked-flow gap (temporal/bidirectional blending and occlusion handling),
+   and feed any synthetic-teacher data into a clean learned flow/frame model
+   only if it improves both real and synthetic metrics.
+3. If a learned flow/frame generator is trained, keep the current shader flow
    as the fallback and package weights separately with provenance, exactly
    like the spatial `.ofg` models.
-3. Use V-JEPA2 only as an optional offline evaluator if semantic temporal
+4. Use V-JEPA2 only as an optional offline evaluator if semantic temporal
    consistency is needed; do not put its multi-GB weights in the runtime.
-4. Do not incorporate DLSS 5 reverse-engineered weights or binaries; borrow
+5. Do not incorporate DLSS 5 reverse-engineered weights or binaries; borrow
    only clean-room ideas (temporal gating, explicit UI conditioning).
