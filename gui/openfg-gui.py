@@ -1363,16 +1363,6 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                         "border:1px solid #3a2b2d; border-radius:6px; "
                         "padding:7px 9px;")
                 return
-            if backend == "gamescope" and filter_value in ("neural",):
-                self.mode_label.setText(
-                    "Backend: Gamescope compositor · Mode: full-frame neural "
-                    "is not supported by the Gamescope backend; use the "
-                    "standalone overlay or choose hybrid.")
-                self.mode_label.setStyleSheet(
-                    "color:#e06c75; background:#1a1f26; "
-                    "border:1px solid #3a2b2d; border-radius:6px; "
-                    "padding:7px 9px;")
-                return
             details = scaler_model_details(
                 str(settings.get("scaler_model", "")),
                 str(settings.get("scaler_gate", "")))
@@ -1467,20 +1457,11 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
             filter_value = str(
                 settings.get("scaler_filter", "hybrid") or "hybrid")
             if filter_value.startswith("plugin:"):
-                if backend == "gamescope":
-                    raise ValueError(
-                        "The Gamescope backend does not support plugin "
-                        "filters; choose the standalone overlay backend.")
                 if find_plugin("upscaler", filter_value[7:]) is None:
                     raise ValueError(
                         "The selected upscaler plugin is not installed. "
                         "Import it in Control or disable the opt-in.")
                 return input_size, output_size, crop
-            if backend == "gamescope" and filter_value == "neural":
-                raise ValueError(
-                    "The Gamescope backend supports EASU/RCAS and the hybrid "
-                    "filter, not full-frame neural; use the standalone "
-                    "overlay or choose hybrid.")
             details = scaler_model_details(
                 str(settings.get("scaler_model", "")),
                 str(settings.get("scaler_gate", "")))

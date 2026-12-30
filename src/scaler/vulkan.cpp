@@ -226,7 +226,9 @@ bool readbackRgba8(
     vk::Extent2D extent,
     vk::ImageLayout currentLayout,
     std::string& data,
-    std::string& error
+    std::string& error,
+    vk::Semaphore waitSemaphore,
+    uint64_t waitValue
 ) {
     const vk::DeviceSize size =
         static_cast<vk::DeviceSize>(extent.width) * extent.height * 4;
@@ -238,9 +240,13 @@ bool readbackRgba8(
     auto command = vkutil::createCommandBuffer(
         runtime.dld, *runtime.device, *pool);
     auto fence = vkutil::createFence(runtime.dld, *runtime.device);
+    const bool generalLayout = currentLayout == vk::ImageLayout::eGeneral;
 
     const vk::ImageMemoryBarrier toTransfer{
-        .srcAccessMask = vk::AccessFlagBits::eShaderRead,
+        .srcAccessMask = generalLayout
+            ? vk::AccessFlagBits::eMemoryRead |
+                vk::AccessFlagBits::eMemoryWrite
+            : vk::AccessFlags{vk::AccessFlagBits::eShaderRead},
         .dstAccessMask = vk::AccessFlagBits::eTransferRead,
         .oldLayout = currentLayout,
         .newLayout = vk::ImageLayout::eTransferSrcOptimal,
@@ -266,7 +272,9 @@ bool readbackRgba8(
     command->begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit },
         runtime.dld);
     command->pipelineBarrier(
-        vk::PipelineStageFlagBits::eFragmentShader,
+        generalLayout
+            ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eAllCommands}
+            : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader},
         vk::PipelineStageFlagBits::eTransfer, {}, {}, {},
         { toTransfer }, runtime.dld);
     command->copyImageToBuffer(image,
@@ -276,7 +284,7 @@ bool readbackRgba8(
         .srcAccessMask = vk::AccessFlagBits::eTransferRead,
         .dstAccessMask = vk::AccessFlagBits::eShaderRead,
         .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
-        .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+        .newLayout = currentLayout,
         .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
         .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
         .image = image,
@@ -288,14 +296,30 @@ bool readbackRgba8(
     };
     command->pipelineBarrier(
         vk::PipelineStageFlagBits::eTransfer,
-        vk::PipelineStageFlagBits::eFragmentShader, {}, {}, {},
-        { toSample }, runtime.dld);
+        generalLayout
+            ? vk::PipelineStageFlagBits::eComputeShader |
+                vk::PipelineStageFlagBits::eFragmentShader
+            : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader},
+        {}, {}, {}, { toSample }, runtime.dld);
     command->end(runtime.dld);
 
-    runtime.queue.submit({{
+    vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+    vk::SubmitInfo submitInfo{
         .commandBufferCount = 1,
         .pCommandBuffers = &*command
-    }}, *fence, runtime.dld);
+    };
+    if (waitSemaphore) {
+        const vk::PipelineStageFlags waitStage =
+            vk::PipelineStageFlagBits::eAllCommands;
+        uint64_t waitValueMutable = waitValue;
+        timelineInfo.waitSemaphoreValueCount = 1;
+        timelineInfo.pWaitSemaphoreValues = &waitValueMutable;
+        submitInfo.pNext = &timelineInfo;
+        submitInfo.waitSemaphoreCount = 1;
+        submitInfo.pWaitSemaphores = &waitSemaphore;
+        submitInfo.pWaitDstStageMask = &waitStage;
+    }
+    runtime.queue.submit(submitInfo, *fence, runtime.dld);
     const auto result =
         runtime.device->waitForFences(*fence, true, UINT64_MAX, runtime.dld);
     if (result != vk::Result::eSuccess) {

@@ -171,6 +171,22 @@ a warning) unless `neural_enabled = true`, matching the opt-in rule for the
 built-in hybrid. An explicit CLI `--filter plugin:<id>` is itself an opt-in
 for that run. `--model` and `--gate` are optional plugin options.
 
+Patched Gamescope supports the same installed plugins through the wrapper:
+
+```sh
+OPENFG_PLUGINS_DIR=/tmp/openfg-plugin \
+openfg-scaler-gamescope --render 1280x720 --output 2560x1440 \
+  --filter plugin:example.upscaler -- %command%
+```
+
+The wrapper maps this to Gamescope's `--filter openfg --openfg-plugin
+example.upscaler`. Gamescope uses the same portable v1 CPU RGBA8 bridge:
+input readback, `process()` on the host and output upload run synchronously
+on the OpenFG queue/secondary queue and the compositor waits for completion.
+It is a compatibility path, not a zero-copy high-refresh path; HDR/10-bit
+inputs remain on Gamescope's built-in EASU/RCAS, and missing or broken plugins
+log an error and fall back safely.
+
 ### Example upscaler plugin
 
 [`examples/example.upscaler/upscaler.c`](../examples/example.upscaler/upscaler.c)

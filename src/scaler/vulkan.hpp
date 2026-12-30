@@ -119,14 +119,18 @@ std::unique_ptr<Runtime> createRuntime(
     bool presentTiming = false
 );
 
-/// Read an RGBA8 image back into a tightly packed buffer.
+/// Read an RGBA8 image back into a tightly packed buffer. The image is
+/// restored to currentLayout. waitSemaphore/waitValue optionally wait on a
+/// timeline semaphore (for example a compositor acquire point) before the copy.
 bool readbackRgba8(
     Runtime& runtime,
     vk::Image image,
     vk::Extent2D extent,
     vk::ImageLayout currentLayout,
     std::string& data,
-    std::string& error
+    std::string& error,
+    vk::Semaphore waitSemaphore = {},
+    uint64_t waitValue = 0
 );
 
 } // namespace openfg::scaler

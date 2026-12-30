@@ -69,6 +69,9 @@ public:
         vk::Extent2D inputExtent
     ) = 0;
     virtual vk::ImageView view() const = 0;
+    /// Backing image for view(); empty for pass-through shims that do not own
+    /// a Vulkan image.
+    virtual vk::Image image() const { return {}; }
     virtual vk::Extent2D outputExtent() const = 0;
 };
 

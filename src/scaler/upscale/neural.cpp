@@ -82,9 +82,19 @@ vk::ImageView NeuralUpscaler::view() const
     return impl_->backend->view();
 }
 
+vk::Image NeuralUpscaler::image() const
+{
+    return impl_->backend->image();
+}
+
 vk::Extent2D NeuralUpscaler::outputExtent() const
 {
     return impl_->backend->outputExtent();
+}
+
+uint32_t NeuralUpscaler::scale() const
+{
+    return impl_->backend->scale();
 }
 
 bool NeuralUpscaler::gpuTimed() const

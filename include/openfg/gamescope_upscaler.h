@@ -12,7 +12,17 @@ extern "C" {
 /* C ABI used by the patched Gamescope compositor. All functions are called
  * from the compositor thread; the caller keeps the VkInstance, physical
  * device, logical device and queue alive for the lifetime of the upscaler. */
+#define OPENFG_GAMESCOPE_ABI_VERSION 2u
+
 typedef struct OpenfgGamescopeUpscaler OpenfgGamescopeUpscaler;
+
+/* Upscaling mode selected by the compositor. */
+enum {
+    OPENFG_GAMESCOPE_MODE_HYBRID = 0,
+    OPENFG_GAMESCOPE_MODE_BASELINE = 1,
+    OPENFG_GAMESCOPE_MODE_NEURAL = 2,
+    OPENFG_GAMESCOPE_MODE_PLUGIN = 3
+};
 
 typedef struct OpenfgGamescopeGpu {
     VkInstance instance;
@@ -48,10 +58,17 @@ typedef struct OpenfgGamescopeOptions {
     const char* debug_motion_csv;
     const char* debug_fine_csv;
     /* EASU/RCAS baseline without a model or gate. sharpening=0 disables
-     * RCAS (EASU-only); nonzero keeps RCAS with options.sharpness. */
+     * RCAS (EASU-only); nonzero keeps RCAS with options.sharpness.
+     * baseline_only is kept as a legacy alias for mode BASELINE. */
     uint32_t baseline_only;
     uint32_t sharpening;
+    /* OPENFG_GAMESCOPE_MODE_*; plugin_id is required for MODE_PLUGIN and is
+     * resolved through the normal OpenFG upscaler plugin registry. */
+    uint32_t mode;
+    const char* plugin_id;
 } OpenfgGamescopeOptions;
+
+uint32_t openfg_gamescope_abi_version(void);
 
 OpenfgGamescopeUpscaler* openfg_gamescope_create(
     const OpenfgGamescopeGpu* gpu,
@@ -61,16 +78,20 @@ OpenfgGamescopeUpscaler* openfg_gamescope_create(
 
 void openfg_gamescope_destroy(OpenfgGamescopeUpscaler* upscaler);
 
-/* Neural model output scale (2, 3 or 4), or 0 in baseline-only mode. */
+/* Neural model output scale (2, 3 or 4), or 0 for baseline/plugin modes. */
 uint32_t openfg_gamescope_scale(OpenfgGamescopeUpscaler* upscaler);
 
-/* Run the gate/selection stage for one input frame. In baseline-only mode
- * this only validates and resizes the output. The input view and image stay
- * in VK_IMAGE_LAYOUT_GENERAL. wait_semaphore/wait_value are optional timeline
- * dependencies (the compositor's acquire point). */
+/* Run the mode-specific prepare stage for one input frame. Hybrid runs the
+ * gate/selection stage, neural validates and resizes, baseline only validates,
+ * and plugins read back/process/upload synchronously on the OpenFG queue. The
+ * input view and image stay in VK_IMAGE_LAYOUT_GENERAL. input_image is needed
+ * by plugin mode and may be VK_NULL_HANDLE for other modes.
+ * wait_semaphore/wait_value are optional timeline dependencies (the
+ * compositor's acquire point). */
 int openfg_gamescope_prepare(
     OpenfgGamescopeUpscaler* upscaler,
     VkImageView input_view,
+    VkImage input_image,
     uint32_t input_width,
     uint32_t input_height,
     uint32_t output_width,
@@ -96,6 +117,7 @@ int openfg_gamescope_record(
 
 VkImage openfg_gamescope_output_image(OpenfgGamescopeUpscaler* upscaler);
 VkImageView openfg_gamescope_output_view(OpenfgGamescopeUpscaler* upscaler);
+VkFormat openfg_gamescope_output_format(OpenfgGamescopeUpscaler* upscaler);
 uint32_t openfg_gamescope_output_width(OpenfgGamescopeUpscaler* upscaler);
 uint32_t openfg_gamescope_output_height(OpenfgGamescopeUpscaler* upscaler);
 int openfg_gamescope_hybrid_active(OpenfgGamescopeUpscaler* upscaler);

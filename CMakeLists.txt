@@ -280,14 +280,15 @@ set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
   "-Wno-unused-function;-Wno-ignored-qualifiers")
 
 add_library(openfg-gamescope-upscaler SHARED
-  "src/scaler/gamescope/gamescope_upscaler.cpp")
+  "src/scaler/gamescope/gamescope_upscaler.cpp"
+  "src/scaler/upscale/plugin_upscaler.cpp")
 target_include_directories(openfg-gamescope-upscaler PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
 target_link_libraries(openfg-gamescope-upscaler PRIVATE
-  openfg-scaler-core openfg vkutil)
+  openfg-scaler-core openfg-config openfg vkutil ${CMAKE_DL_LIBS})
 set_target_properties(openfg-gamescope-upscaler PROPERTIES
   OUTPUT_NAME "openfg_gamescope_upscaler")
 install(TARGETS openfg-gamescope-upscaler LIBRARY DESTINATION lib)

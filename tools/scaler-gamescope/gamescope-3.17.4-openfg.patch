@@ -35,7 +35,7 @@ index 9191521..a80afe8 100644
              bNeedsFullComposite |= bNeedsCompositeFromFilter;
              bNeedsFullComposite |= g_bColorSliderInUse;
 diff --git a/src/main.cpp b/src/main.cpp
-index 0db40f2..a604afa 100644
+index 0db40f2..3454548 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
 @@ -25,6 +25,7 @@
@@ -46,7 +46,7 @@ index 0db40f2..a604afa 100644
  #include "wlserver.hpp"
  #include "convar.h"
  #include "gpuvis_trace_utils.h"
-@@ -155,6 +156,18 @@ const struct option *gamescope_options = (struct option[]){
+@@ -155,6 +156,20 @@ const struct option *gamescope_options = (struct option[]){
  	{ "reshade-effect", required_argument, nullptr, 0 },
  	{ "reshade-technique-idx", required_argument, nullptr, 0 },
  
@@ -61,11 +61,13 @@ index 0db40f2..a604afa 100644
 +	{ "openfg-tile-size", required_argument, nullptr, 0 },
 +	{ "openfg-baseline", no_argument, nullptr, 0 },
 +	{ "openfg-easu-only", no_argument, nullptr, 0 },
++	{ "openfg-neural", no_argument, nullptr, 0 },
++	{ "openfg-plugin", required_argument, nullptr, 0 },
 +
  	// Steam Deck options
  	{ "mura-map", required_argument, nullptr, 0 },
  
-@@ -176,10 +189,22 @@ const char usage[] =
+@@ -176,10 +191,24 @@ const char usage[] =
  	"  -r, --nested-refresh           game refresh rate (frames per second)\n"
  	"  -m, --max-scale                maximum scale factor\n"
  	"  -S, --scaler                   upscaler type (auto, integer, fit, fill, stretch)\n"
@@ -86,10 +88,12 @@ index 0db40f2..a604afa 100644
 +	"  --openfg-tile-size N           OpenFG fine tile size in pixels (default: 16)\n"
 +	"  --openfg-baseline              OpenFG EASU/RCAS baseline (no model/gate required)\n"
 +	"  --openfg-easu-only             OpenFG EASU baseline without RCAS\n"
++	"  --openfg-neural                OpenFG full-frame neural (.ofg v1 model, exact scale)\n"
++	"  --openfg-plugin ID             OpenFG external upscaler plugin (CPU RGBA8 bridge)\n"
  	"  --sharpness, --fsr-sharpness   upscaler sharpness from 0 (max) to 20 (min)\n"
  	"  --expose-wayland               support wayland clients using xdg-shell\n"
  	"  -s, --mouse-sensitivity        multiply mouse movement by given decimal number\n"
-@@ -1125,6 +1150,7 @@ int main(int argc, char **argv)
+@@ -1125,6 +1154,7 @@ int main(int argc, char **argv)
  
  	gamescope::Process::KillAllChildren( getpid(), SIGTERM );
  	gamescope::Process::WaitForAllChildren();
@@ -98,7 +102,7 @@ index 0db40f2..a604afa 100644
  
  static void steamCompMgrThreadRun(int argc, char **argv)
 diff --git a/src/main.hpp b/src/main.hpp
-index b2a169f..bc6c762 100644
+index b2a169f..e7350e2 100644
 --- a/src/main.hpp
 +++ b/src/main.hpp
 @@ -4,6 +4,7 @@
@@ -154,7 +158,7 @@ index b2a169f..bc6c762 100644
      };
      for ( const auto &[svFilterName, eFilter] : k_Filters )
      {
-@@ -128,6 +141,18 @@ inline std::optional<GamescopeUpscaleFilter> ParseUpscaleFilter( std::string_vie
+@@ -128,6 +141,20 @@ inline std::optional<GamescopeUpscaleFilter> ParseUpscaleFilter( std::string_vie
  }
  
  extern GamescopeUpscaleFilter g_wantedUpscaleFilter;
@@ -170,6 +174,8 @@ index b2a169f..bc6c762 100644
 +extern uint32_t g_openfgTileSize;
 +extern bool g_openfgBaseline;
 +extern bool g_openfgEasuOnly;
++extern bool g_openfgNeural;
++extern std::string g_openfgPluginId;
  extern GamescopeUpscaleScaler g_wantedUpscaleScaler;
  extern int g_upscaleFilterSharpness;
  
@@ -195,10 +201,10 @@ index 00c7453..72e1e19 100644
    'commit.cpp',
 diff --git a/src/openfg_gamescope.cpp b/src/openfg_gamescope.cpp
 new file mode 100644
-index 0000000..35c158b
+index 0000000..d19f818
 --- /dev/null
 +++ b/src/openfg_gamescope.cpp
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,487 @@
 +// OpenFG upscaler integration for Gamescope.
 +//
 +// The heavy lifting lives in libopenfg_gamescope_upscaler.so, loaded lazily so
@@ -218,6 +224,12 @@ index 0000000..35c158b
 +
 +namespace
 +{
++	constexpr uint32_t kOpenfgAbiVersion = 2u;
++	constexpr uint32_t kModeHybrid = 0u;
++	constexpr uint32_t kModeBaseline = 1u;
++	constexpr uint32_t kModeNeural = 2u;
++	constexpr uint32_t kModePlugin = 3u;
++
 +	struct OpenfgGamescopeUpscaler;
 +
 +	struct OpenfgGamescopeGpu
@@ -255,17 +267,21 @@ index 0000000..35c158b
 +		const char *debug_fine_csv;
 +		uint32_t baseline_only;
 +		uint32_t sharpening;
++		uint32_t mode;
++		const char *plugin_id;
 +	};
 +
 +	struct OpenfgGamescopeApi
 +	{
++		uint32_t (*abiVersion)(void);
 +		OpenfgGamescopeUpscaler *(*create)( const OpenfgGamescopeGpu *gpu, const OpenfgGamescopeOptions *options, char *error, size_t errorSize );
 +		void (*destroy)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*scale)( OpenfgGamescopeUpscaler *upscaler );
-+		int (*prepare)( OpenfgGamescopeUpscaler *upscaler, VkImageView inputView, uint32_t inputWidth, uint32_t inputHeight, uint32_t outputWidth, uint32_t outputHeight, VkFormat format, VkSemaphore waitSemaphore, uint64_t waitValue, uint64_t timestampNs, char *error, size_t errorSize );
++		int (*prepare)( OpenfgGamescopeUpscaler *upscaler, VkImageView inputView, VkImage inputImage, uint32_t inputWidth, uint32_t inputHeight, uint32_t outputWidth, uint32_t outputHeight, VkFormat format, VkSemaphore waitSemaphore, uint64_t waitValue, uint64_t timestampNs, char *error, size_t errorSize );
 +		int (*record)( OpenfgGamescopeUpscaler *upscaler, VkCommandBuffer commandBuffer, VkImageView inputView, uint32_t width, uint32_t height, char *error, size_t errorSize );
 +		VkImage (*outputImage)( OpenfgGamescopeUpscaler *upscaler );
 +		VkImageView (*outputView)( OpenfgGamescopeUpscaler *upscaler );
++		VkFormat (*outputFormat)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*outputWidth)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*outputHeight)( OpenfgGamescopeUpscaler *upscaler );
 +		int (*hybridActive)( OpenfgGamescopeUpscaler *upscaler );
@@ -282,9 +298,11 @@ index 0000000..35c158b
 +		void *library = nullptr;
 +		OpenfgGamescopeApi api{};
 +		OpenfgGamescopeUpscaler *upscaler = nullptr;
++		uint32_t mode = kModeHybrid;
 +		uint32_t scale = 0;
 +		VkImage outputImage = VK_NULL_HANDLE;
 +		VkImageView outputView = VK_NULL_HANDLE;
++		VkFormat outputFormat = VK_FORMAT_UNDEFINED;
 +		gamescope::Rc<CVulkanTexture> outputTexture;
 +		std::string lastError;
 +		uint64_t frames = 0;
@@ -294,6 +312,17 @@ index 0000000..35c158b
 +
 +	LogScope openfg_log{ "openfg" };
 +	OpenFgState s_state;
++
++	const char *modeName( uint32_t mode )
++	{
++		switch ( mode )
++		{
++			case kModeBaseline: return "baseline";
++			case kModeNeural: return "neural";
++			case kModePlugin: return "plugin";
++			default: return "hybrid";
++		}
++	}
 +
 +	bool envBool( const char *pszName )
 +	{
@@ -328,19 +357,29 @@ index 0000000..35c158b
 +		}
 +
 +		OpenfgGamescopeApi &api = s_state.api;
-+		return loadSymbol( s_state.library, "openfg_gamescope_create", api.create ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_destroy", api.destroy ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_scale", api.scale ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_prepare", api.prepare ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_record", api.record ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_output_image", api.outputImage ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_output_view", api.outputView ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_output_width", api.outputWidth ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_output_height", api.outputHeight ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_hybrid_active", api.hybridActive ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_selected_tiles", api.selectedTiles ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_moving_tiles", api.movingTiles ) &&
-+			loadSymbol( s_state.library, "openfg_gamescope_fallback_reason", api.fallbackReason );
++		if ( !loadSymbol( s_state.library, "openfg_gamescope_abi_version", api.abiVersion ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_create", api.create ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_destroy", api.destroy ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_scale", api.scale ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_prepare", api.prepare ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_record", api.record ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_output_image", api.outputImage ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_output_view", api.outputView ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_output_format", api.outputFormat ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_output_width", api.outputWidth ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_output_height", api.outputHeight ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_hybrid_active", api.hybridActive ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_selected_tiles", api.selectedTiles ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_moving_tiles", api.movingTiles ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_fallback_reason", api.fallbackReason ) )
++			return false;
++		if ( api.abiVersion() != kOpenfgAbiVersion )
++		{
++			openfg_log.errorf( "OpenFG upscaler library has ABI %u, expected %u; rebuild both",
++				api.abiVersion(), kOpenfgAbiVersion );
++			return false;
++		}
++		return true;
 +	}
 +
 +	bool ensureInitialized()
@@ -352,16 +391,32 @@ index 0000000..35c158b
 +		if ( !loadLibrary() )
 +			return false;
 +
-+		const bool baselineOnly = g_openfgBaseline || g_openfgEasuOnly ||
-+			g_openfgModelPath.empty() || g_openfgGatePath.empty();
-+		if ( baselineOnly && !g_openfgBaseline && !g_openfgEasuOnly &&
-+			g_openfgModelPath.empty() && g_openfgGatePath.empty() )
++		const bool hasModel = !g_openfgModelPath.empty();
++		const bool hasGate = !g_openfgGatePath.empty();
++		uint32_t mode = kModeHybrid;
++		if ( !g_openfgPluginId.empty() )
 +		{
-+			openfg_log.infof( "--filter openfg has no --openfg-model/--openfg-gate; using the EASU/RCAS baseline" );
++			mode = kModePlugin;
 +		}
-+		else if ( baselineOnly && !g_openfgBaseline && !g_openfgEasuOnly )
++		else if ( g_openfgNeural )
 +		{
-+			openfg_log.warnf( "--filter openfg needs both --openfg-model and --openfg-gate; using the EASU/RCAS baseline" );
++			mode = kModeNeural;
++		}
++		else if ( g_openfgBaseline || g_openfgEasuOnly )
++		{
++			mode = kModeBaseline;
++		}
++		else if ( hasModel && hasGate )
++		{
++			mode = kModeHybrid;
++		}
++		else
++		{
++			mode = kModeBaseline;
++			if ( !hasModel && !hasGate )
++				openfg_log.infof( "--filter openfg has no --openfg-model/--openfg-gate; using the EASU/RCAS baseline" );
++			else
++				openfg_log.warnf( "--filter openfg needs both --openfg-model and --openfg-gate; using the EASU/RCAS baseline" );
 +		}
 +
 +		OpenfgGamescopeGpu gpu{};
@@ -369,7 +424,8 @@ index 0000000..35c158b
 +		gpu.physical_device = g_device.physDev();
 +		gpu.device = g_device.device();
 +		// Prefer the second queue in the compositor's queue family for gate
-+		// preparation so it does not serialize behind compositing work.
++		// preparation and plugin readback/upload so they do not serialize
++		// behind compositing work.
 +		gpu.queue = g_device.openfgQueue();
 +		gpu.queue_family = g_device.openfgQueueFamily();
 +		// OpenFG's packed half-weight path needs both features; otherwise
@@ -408,8 +464,10 @@ index 0000000..35c158b
 +		options.debug_csv = getenv( "OPENFG_GAMESCOPE_DEBUG_CSV" );
 +		options.debug_motion_csv = getenv( "OPENFG_GAMESCOPE_DEBUG_MOTION_CSV" );
 +		options.debug_fine_csv = getenv( "OPENFG_GAMESCOPE_DEBUG_FINE_CSV" );
-+		options.baseline_only = baselineOnly ? 1u : 0u;
++		options.baseline_only = mode == kModeBaseline ? 1u : 0u;
 +		options.sharpening = g_openfgEasuOnly ? 0u : 1u;
++		options.mode = mode;
++		options.plugin_id = g_openfgPluginId.c_str();
 +
 +		char szError[512] = {};
 +		s_state.upscaler = s_state.api.create( &gpu, &options, szError, sizeof( szError ) );
@@ -420,7 +478,8 @@ index 0000000..35c158b
 +		}
 +
 +		s_state.scale = s_state.api.scale( s_state.upscaler );
-+		if ( !baselineOnly && ( s_state.scale < 2 || s_state.scale > 4 ) )
++		if ( ( mode == kModeHybrid || mode == kModeNeural ) &&
++			( s_state.scale < 2 || s_state.scale > 4 ) )
 +		{
 +			openfg_log.errorf( "OpenFG model has unsupported scale %u", s_state.scale );
 +			s_state.api.destroy( s_state.upscaler );
@@ -428,13 +487,25 @@ index 0000000..35c158b
 +			return false;
 +		}
 +
++		s_state.mode = mode;
 +		s_state.logFrames = envBool( "OPENFG_GAMESCOPE_LOG" );
 +		s_state.available = true;
-+		if ( baselineOnly )
++		if ( mode == kModeBaseline )
 +		{
 +			openfg_log.infof( "OpenFG %s baseline ready: sharpness=%.1f",
 +				g_openfgEasuOnly ? "EASU-only" : "EASU/RCAS",
 +				options.sharpness );
++		}
++		else if ( mode == kModeNeural )
++		{
++			openfg_log.infof( "OpenFG full-frame neural ready: %ux model=%s",
++				s_state.scale, g_openfgModelPath.c_str() );
++		}
++		else if ( mode == kModePlugin )
++		{
++			openfg_log.infof( "OpenFG plugin ready: id=%s model=%s gate=%s",
++				g_openfgPluginId.c_str(), g_openfgModelPath.c_str(),
++				g_openfgGatePath.c_str() );
 +		}
 +		else
 +		{
@@ -449,16 +520,18 @@ index 0000000..35c158b
 +	{
 +		VkImage image = s_state.api.outputImage( s_state.upscaler );
 +		VkImageView view = s_state.api.outputView( s_state.upscaler );
++		VkFormat format = s_state.api.outputFormat( s_state.upscaler );
 +		const uint32_t width = s_state.api.outputWidth( s_state.upscaler );
 +		const uint32_t height = s_state.api.outputHeight( s_state.upscaler );
-+		if ( !image || !view || !width || !height )
++		if ( !image || !view || !format || !width || !height )
 +			return false;
 +
 +		if ( s_state.outputTexture.get() == nullptr ||
-+			s_state.outputImage != image || s_state.outputView != view )
++			s_state.outputImage != image || s_state.outputView != view ||
++			s_state.outputFormat != format )
 +		{
 +			CVulkanTexture *pTexture = new CVulkanTexture();
-+			if ( !pTexture->BInitFromBorrowedImage( image, view, width, height, VK_FORMAT_R32G32B32A32_SFLOAT, g_device.queueFamily() ) )
++			if ( !pTexture->BInitFromBorrowedImage( image, view, width, height, format, g_device.queueFamily() ) )
 +			{
 +				delete pTexture;
 +				return false;
@@ -466,6 +539,7 @@ index 0000000..35c158b
 +			s_state.outputTexture = gamescope::Rc<CVulkanTexture>( pTexture );
 +			s_state.outputImage = image;
 +			s_state.outputView = view;
++			s_state.outputFormat = format;
 +		}
 +		return true;
 +	}
@@ -523,6 +597,7 @@ index 0000000..35c158b
 +			return nullptr;
 +
 +		const VkImageView inputView = layer.tex->srgbView();
++		const VkImage inputImage = layer.tex->vkImage();
 +		VkSemaphore waitSemaphore = VK_NULL_HANDLE;
 +		uint64_t waitValue = 0;
 +		if ( layer.acquirePoint )
@@ -539,7 +614,7 @@ index 0000000..35c158b
 +		else
 +		{
 +			// Pre-emptive upscaling attaches the commit acquire point to the
-+			// command buffer rather than the layer; wait on it for the gate.
++			// command buffer rather than the layer; wait on it for prepare.
 +			const auto &deps = pCmdBuffer->GetExternalDependencies();
 +			if ( !deps.empty() && deps.front().pTimelineSemaphore )
 +			{
@@ -549,7 +624,7 @@ index 0000000..35c158b
 +		}
 +
 +		char szError[512] = {};
-+		if ( !s_state.api.prepare( s_state.upscaler, inputView, inputWidth, inputHeight, outputWidth, outputHeight, format, waitSemaphore, waitValue, 0, szError, sizeof( szError ) ) )
++		if ( !s_state.api.prepare( s_state.upscaler, inputView, inputImage, inputWidth, inputHeight, outputWidth, outputHeight, format, waitSemaphore, waitValue, 0, szError, sizeof( szError ) ) )
 +		{
 +			logErrorOnce( szError[0] ? szError : "OpenFG prepare failed" );
 +			return nullptr;
@@ -573,16 +648,18 @@ index 0000000..35c158b
 +			s_state.hybridFrames++;
 +		if ( s_state.logFrames )
 +		{
-+			openfg_log.infof( "frame %llu: hybrid=%d selected=%u moving=%u fallback=%s",
-+				static_cast<unsigned long long>( s_state.frames ), hybrid ? 1 : 0,
++			openfg_log.infof( "frame %llu: mode=%s hybrid=%d selected=%u moving=%u fallback=%s",
++				static_cast<unsigned long long>( s_state.frames ),
++				modeName( s_state.mode ), hybrid ? 1 : 0,
 +				s_state.api.selectedTiles( s_state.upscaler ),
 +				s_state.api.movingTiles( s_state.upscaler ),
 +				s_state.api.fallbackReason( s_state.upscaler ) );
 +		}
 +		else if ( s_state.frames % 600 == 0 )
 +		{
-+			openfg_log.infof( "OpenFG frames=%llu hybrid=%llu",
++			openfg_log.infof( "OpenFG frames=%llu mode=%s hybrid=%llu",
 +				static_cast<unsigned long long>( s_state.frames ),
++				modeName( s_state.mode ),
 +				static_cast<unsigned long long>( s_state.hybridFrames ) );
 +		}
 +		s_state.lastError.clear();
@@ -610,6 +687,7 @@ index 0000000..35c158b
 +		s_state.upscaler = nullptr;
 +		s_state.outputImage = VK_NULL_HANDLE;
 +		s_state.outputView = VK_NULL_HANDLE;
++		s_state.outputFormat = VK_FORMAT_UNDEFINED;
 +		s_state.available = false;
 +		s_state.attempted = true;
 +	}
@@ -1132,10 +1210,10 @@ index 77aacdf..b0f18c8 100644
  
  const int EOTF_Gamma22 = 0;
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index d18e559..aecb595 100644
+index d18e559..dd77c0d 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -182,6 +182,33 @@ std::string g_reshade_effect{};
+@@ -182,6 +182,35 @@ std::string g_reshade_effect{};
  extern ReshadeEffectPipeline *g_pLastReshadeEffect;
  uint32_t g_reshade_technique_idx = 0;
  
@@ -1165,11 +1243,13 @@ index d18e559..aecb595 100644
 +uint32_t g_openfgTileSize = 16;
 +bool g_openfgBaseline = openfg_env_or( "OPENFG_GAMESCOPE_BASELINE", "" ) == "1";
 +bool g_openfgEasuOnly = openfg_env_or( "OPENFG_GAMESCOPE_EASU_ONLY", "" ) == "1";
++bool g_openfgNeural = openfg_env_or( "OPENFG_GAMESCOPE_NEURAL", "" ) == "1";
++std::string g_openfgPluginId = openfg_env_or( "OPENFG_GAMESCOPE_PLUGIN", "" );
 +
  bool g_bSteamIsActiveWindow = false;
  bool g_bForceInternal = false;
  
-@@ -1158,7 +1185,7 @@ static gamescope::ConCommand cc_focus_info( "focus_info", "Dump debug info about
+@@ -1158,7 +1187,7 @@ static gamescope::ConCommand cc_focus_info( "focus_info", "Dump debug info about
  static std::atomic<int32_t> g_nPendingUpscaleFilter = { -1 };
  static std::atomic<int32_t> g_nPendingUpscaleSharpness = { -1 };
  
@@ -1178,7 +1258,7 @@ index d18e559..aecb595 100644
  []( std::span<std::string_view> args )
  {
  	if ( args.size() < 2 )
-@@ -3246,6 +3273,18 @@ static void paint_pipewire()
+@@ -3246,6 +3275,18 @@ static void paint_pipewire()
  
  	paint_window( pFocus, pFocus->focusWindow, pFocus->focusWindow, &frameInfo, nullptr, PaintWindowFlag::SurfaceTree, 1.0f, fit );
  
@@ -1197,7 +1277,7 @@ index d18e559..aecb595 100644
  	if ( !pFocus->focusWindow->isSteamStreamingClient )
  		paint_override_underlays( pFocus, pFocus->focusWindow, &frameInfo, nullptr, nReservedLayers );
  
-@@ -3548,6 +3587,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -3548,6 +3589,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  					frameInfo.useFSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::FSR && needsScaling;
  					frameInfo.useNISLayer0 = eLayer0Filter == GamescopeUpscaleFilter::NIS && needsScaling;
  					frameInfo.useSGSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::SGSR && needsScaling;
@@ -1205,7 +1285,7 @@ index d18e559..aecb595 100644
  				}
  				if ( pFocus == GetCurrentMouseFocus() )
  					update_touch_scaling( &frameInfo );
-@@ -3727,10 +3767,13 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -3727,10 +3769,13 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  		frameInfo.useFSRLayer0 = false;
  		frameInfo.useNISLayer0 = false;
  		frameInfo.useSGSRLayer0 = false;
@@ -1220,7 +1300,7 @@ index d18e559..aecb595 100644
  		pFocus->eActiveUpscaler = GamescopeUpscaleFilter::FSR;
  	else if ( frameInfo.useNISLayer0 )
  		pFocus->eActiveUpscaler = GamescopeUpscaleFilter::NIS;
-@@ -8254,7 +8297,7 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -8254,7 +8299,7 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  	{
  		uint32_t uScalingFilter = get_prop( ctx, ctx->root, ctx->atoms.gamescopeNewScalingFilter, 0 );
  
@@ -1229,7 +1309,7 @@ index d18e559..aecb595 100644
  			xwm_log.errorf( "Unknown scaling filter %u, keeping %u", uScalingFilter, uint32_t( g_wantedUpscaleFilter ) );
  		else if ( g_wantedUpscaleFilter != GamescopeUpscaleFilter( uScalingFilter ) )
  		{
-@@ -9534,6 +9577,7 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
+@@ -9534,6 +9579,7 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
  		upscaledFrameInfo.useFSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::FSR;
  		upscaledFrameInfo.useNISLayer0 = eLayer0Filter == GamescopeUpscaleFilter::NIS;
  		upscaledFrameInfo.useSGSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::SGSR;
@@ -1237,7 +1317,7 @@ index d18e559..aecb595 100644
  		globalScaleRatio = flOldGlobalScale;
  		zoomScaleRatio = flOldZoomScale;
  		overscanScaleRatio = flOldOverscanScale;
-@@ -11106,6 +11150,29 @@ steamcompmgr_main(int argc, char **argv)
+@@ -11106,6 +11152,33 @@ steamcompmgr_main(int argc, char **argv)
  					g_reshade_effect = optarg;
  				} else if (strcmp(opt_name, "reshade-technique-idx") == 0) {
  					g_reshade_technique_idx = atoi(optarg);
@@ -1264,6 +1344,10 @@ index d18e559..aecb595 100644
 +					g_openfgBaseline = true;
 +				} else if (strcmp(opt_name, "openfg-easu-only") == 0) {
 +					g_openfgEasuOnly = true;
++				} else if (strcmp(opt_name, "openfg-neural") == 0) {
++					g_openfgNeural = true;
++				} else if (strcmp(opt_name, "openfg-plugin") == 0) {
++					g_openfgPluginId = optarg;
  				} else if (strcmp(opt_name, "mura-map") == 0) {
  					set_mura_overlay(optarg);
  				}

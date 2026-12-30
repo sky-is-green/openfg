@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 
@@ -112,7 +113,23 @@ def effective_scaler_filter(settings: dict) -> str:
     return value if value in ("easu", "easu+rcas", "passthrough") else "easu+rcas"
 
 
-GAMESCOPE_FILTERS = ("hybrid", "easu+rcas", "easu", "passthrough")
+GAMESCOPE_FILTERS = ("hybrid", "neural", "easu+rcas", "easu", "passthrough")
+
+
+def gamescope_filter_supported(filter_value: str) -> bool:
+    if filter_value in GAMESCOPE_FILTERS:
+        return True
+    return (filter_value.startswith("plugin:") and
+            bool(re.fullmatch(r"[A-Za-z0-9._-]+", filter_value[7:])))
+
+
+def scaler_plugin_exists(plugin_id: str) -> bool:
+    try:
+        from openfg_shared import discover_plugins
+        return any(plugin["id"] == plugin_id
+                   for plugin in discover_plugins("upscaler"))
+    except Exception:
+        return False
 
 
 def gamescope_backend_status(settings: dict | None = None) -> tuple[bool, str]:
@@ -133,17 +150,30 @@ def gamescope_backend_status(settings: dict | None = None) -> tuple[bool, str]:
                        "openfg-gamescope-upscaler or set OPENFG_GAMESCOPE_LIB).")
     if settings is not None:
         filter_value = effective_scaler_filter(settings)
-        if filter_value not in GAMESCOPE_FILTERS:
+        if not gamescope_filter_supported(filter_value):
             return False, (
-                f"Gamescope backend does not support filter '{filter_value}'; "
-                "use the standalone overlay backend for neural/plugin filters.")
-        if filter_value == "hybrid":
+                f"Gamescope backend does not support filter '{filter_value}'.")
+        if filter_value in ("hybrid", "neural"):
             details = scaler_model_details(
                 str(settings.get("scaler_model", "")),
                 str(settings.get("scaler_gate", "")))
-            if not details["model_exists"] or not details["gate_exists"]:
-                return False, ("OpenFG hybrid on Gamescope needs existing "
-                               "model and gate files.")
+            if not details["model_exists"]:
+                return False, (
+                    f"OpenFG {filter_value} on Gamescope needs an existing "
+                    "model file.")
+            if filter_value == "hybrid" and not details["gate_exists"]:
+                return False, ("OpenFG hybrid on Gamescope needs an existing "
+                               "model and gate file.")
+            if filter_value == "neural" and details.get("residual"):
+                return False, (
+                    "Full-frame neural on Gamescope needs a v1 spatial .ofg "
+                    "model; this is a v2 residual model, so use hybrid.")
+        elif filter_value.startswith("plugin:"):
+            plugin_id = filter_value[7:]
+            if not scaler_plugin_exists(plugin_id):
+                return False, (
+                    f"Upscaler plugin '{plugin_id}' is not installed; import "
+                    "it in Control or use the standalone overlay.")
     return True, f"Gamescope backend ready ({Path(wrapper).name})."
 
 
@@ -180,7 +210,7 @@ def build_gamescope_args(
 ) -> list[str]:
     """Build wrapper args (without the wrapper executable) for Gamescope."""
     filter_value = effective_scaler_filter(settings)
-    if filter_value not in GAMESCOPE_FILTERS:
+    if not gamescope_filter_supported(filter_value):
         raise ValueError(
             f"Gamescope backend does not support filter '{filter_value}'")
     args = ["--render", input_size, "--output", output_size]
@@ -211,6 +241,38 @@ def build_gamescope_args(
             "--openfg-flicker-weight", _format_number(
                 settings.get("scaler_flicker_weight", 0.0), 0.0),
         ]
+    elif filter_value == "neural":
+        model = str(settings.get("scaler_model", "")).strip()
+        if not model:
+            raise ValueError(
+                "OpenFG neural on Gamescope needs a model file.")
+        args += [
+            "--filter", "neural",
+            "--openfg-model", model,
+        ]
+    elif filter_value.startswith("plugin:"):
+        args += [
+            "--filter", filter_value,
+            "--openfg-preset", str(
+                settings.get("scaler_preset", "balanced")),
+            "--openfg-sharpness", sharpness,
+            "--openfg-tile-size", str(
+                int(settings.get("scaler_tile_size", 16))),
+            "--openfg-max-neural-area", _format_number(
+                settings.get("scaler_max_neural_area", 0.06), 0.06),
+            "--openfg-detail-gain", _format_number(
+                settings.get("scaler_detail_gain", 1.0), 1.0),
+            "--openfg-neural-sharpen", _format_number(
+                settings.get("scaler_neural_sharpen", 0.0), 0.0),
+            "--openfg-flicker-weight", _format_number(
+                settings.get("scaler_flicker_weight", 0.0), 0.0),
+        ]
+        model = str(settings.get("scaler_model", "")).strip()
+        gate = str(settings.get("scaler_gate", "")).strip()
+        if model:
+            args += ["--openfg-model", model]
+        if gate:
+            args += ["--openfg-gate", gate]
     elif filter_value == "easu":
         args += ["--filter", "openfg", "--openfg-easu-only",
                  "--openfg-sharpness", sharpness]
@@ -251,12 +313,26 @@ def scaler_model_details(model_text: str, gate_text: str) -> dict:
                 2 <= value <= 4:
             scale = value
             break
+    residual = None
+    if model is not None and model.is_file():
+        try:
+            with model.open("rb") as handle:
+                header = handle.read(12)
+            if len(header) >= 12 and header[:8] == b"OFGNEUR1":
+                residual = struct.unpack("<I", header[8:12])[0] == 2
+        except OSError:
+            pass
+    architecture = metadata.get("architecture")
+    kind = (architecture.get("kind")
+            if isinstance(architecture, dict) else "")
     return {
         "model": model,
         "gate": gate,
         "model_exists": bool(model and model.is_file()),
         "gate_exists": bool(gate and gate.is_file()),
         "scale": scale,
+        "residual": residual,
+        "kind": str(kind or ""),
         "name": str(metadata.get("name") or
                     (model.parent.name if model else "")),
         "version": str(metadata.get("version") or ""),
@@ -374,11 +450,15 @@ def run_scaler_check(settings: dict, timeout: int = 40) -> tuple[bool, str]:
             str(settings.get("scaler_model", "")),
             str(settings.get("scaler_gate", "")))
         lines = [text]
-        if effective_scaler_filter(settings) == "hybrid":
+        filter_value = effective_scaler_filter(settings)
+        if filter_value in ("hybrid", "neural"):
             lines.append(
                 f"model: {details['model']} ({details['name'] or 'custom'}, "
                 f"{details['scale'] or '?'}x)")
+        if filter_value == "hybrid":
             lines.append(f"gate: {details['gate']}")
+        elif filter_value.startswith("plugin:"):
+            lines.append(f"plugin: {filter_value[7:]}")
         lines.append("Launch with a game command inside Gamescope; "
                      "check setup validates the backend prerequisites only.")
         return True, "\n".join(lines)

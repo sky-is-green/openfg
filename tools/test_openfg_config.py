@@ -370,9 +370,82 @@ class ScalerHelperTest(unittest.TestCase):
         passthrough = dict(baseline, scaler_filter="passthrough")
         args = openfg_scaler.build_gamescope_args(passthrough)
         self.assertIn("linear", args)
+        neural = dict(hybrid, scaler_filter="neural",
+                      scaler_model="/models/v1/model.ofg")
+        args = openfg_scaler.build_gamescope_args(
+            neural, input_size="1280x720", output_size="2560x1440",
+            game_command="vkcube")
+        for expected in (
+                "--filter", "neural", "--openfg-model",
+                "/models/v1/model.ofg", "--", "vkcube"):
+            self.assertIn(expected, args)
+        self.assertNotIn("--openfg-gate", args)
+        plugin = dict(hybrid, scaler_filter="plugin:demo",
+                      scaler_model="", scaler_gate="")
+        args = openfg_scaler.build_gamescope_args(plugin)
+        for expected in (
+                "--filter", "plugin:demo", "--openfg-preset", "quality",
+                "--openfg-sharpness", "3.5", "--openfg-max-neural-area",
+                "0.08", "--openfg-detail-gain", "1.25",
+                "--openfg-neural-sharpen", "0.5",
+                "--openfg-flicker-weight", "8", "--openfg-tile-size", "16"):
+            self.assertIn(expected, args)
+        self.assertNotIn("--openfg-model", args)
         with self.assertRaises(ValueError):
             openfg_scaler.build_gamescope_args(
-                dict(hybrid, scaler_filter="plugin:demo"))
+                dict(hybrid, scaler_filter="not-a-filter"))
+
+    def test_gamescope_status_checks_neural_model_and_plugin(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            model_v1 = root / "model-v1.ofg"
+            model_v1.write_bytes(b"OFGNEUR1" + (1).to_bytes(4, "little"))
+            model_v2 = root / "model-v2.ofg"
+            model_v2.write_bytes(b"OFGNEUR1" + (2).to_bytes(4, "little"))
+            gate = root / "gate.json"
+            gate.write_text("{}", encoding="utf-8")
+            base = {
+                "scaler_backend": "auto",
+                "scaler_neural_enabled": True,
+                "scaler_filter": "neural",
+                "scaler_model": str(model_v1),
+                "scaler_gate": str(gate),
+            }
+            with mock.patch.object(
+                    openfg_scaler, "gamescope_wrapper_path",
+                    return_value="/tmp/wrapper"), \
+                mock.patch.object(
+                    openfg_scaler, "gamescope_binary",
+                    return_value="/tmp/gamescope"), \
+                mock.patch.object(
+                    openfg_scaler, "gamescope_supports_openfg",
+                    return_value=True), \
+                mock.patch.object(
+                    openfg_scaler, "gamescope_library_path",
+                    return_value="/tmp/lib.so"), \
+                mock.patch.object(
+                    openfg_scaler, "scaler_plugin_exists",
+                    return_value=True):
+                ok, _ = openfg_scaler.gamescope_backend_status(base)
+                self.assertTrue(ok)
+                ok, message = openfg_scaler.gamescope_backend_status(
+                    dict(base, scaler_model=str(model_v2)))
+                self.assertFalse(ok)
+                self.assertIn("residual", message)
+                ok, message = openfg_scaler.gamescope_backend_status(
+                    dict(base, scaler_filter="plugin:demo"))
+                self.assertTrue(ok)
+                with mock.patch.object(
+                        openfg_scaler, "scaler_plugin_exists",
+                        return_value=False):
+                    ok, message = openfg_scaler.gamescope_backend_status(
+                        dict(base, scaler_filter="plugin:demo"))
+                    self.assertFalse(ok)
+                    self.assertIn("not installed", message)
+                ok, message = openfg_scaler.gamescope_backend_status(
+                    dict(base, scaler_filter="bogus"))
+                self.assertFalse(ok)
+                self.assertIn("does not support", message)
 
 
 if __name__ == "__main__":
