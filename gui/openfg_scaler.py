@@ -178,15 +178,17 @@ def gamescope_backend_status(settings: dict | None = None) -> tuple[bool, str]:
 
 
 def resolve_scaler_backend(settings: dict) -> str:
-    """Resolve auto/gamescope/standalone to the backend to launch."""
+    """Resolve auto/gamescope/standalone to the backend to launch.
+
+    The standalone PipeWire overlay is the product path. The patched
+    Gamescope compositor backend is a parked developer-only prototype and is
+    only selected when explicitly requested.
+    """
     requested = str(
         settings.get("scaler_backend", "auto") or "auto").strip().lower()
-    if requested in ("standalone", "pipewire"):
-        return "standalone"
     if requested == "gamescope":
         return "gamescope"
-    ok, _ = gamescope_backend_status(settings)
-    return "gamescope" if ok else "standalone"
+    return "standalone"
 
 
 def gamescope_launch_env() -> dict:

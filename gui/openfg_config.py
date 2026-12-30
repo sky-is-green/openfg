@@ -225,8 +225,8 @@ performance_mode = {'true' if config['video_performance_mode'] else 'false'}
 safe = {'true' if config['video_safe'] else 'false'}
 
 [scaler]
-# Companion openfg-scaler defaults. backend = auto prefers the patched
-# Gamescope backend when available, otherwise the standalone PipeWire overlay.
+# Companion openfg-scaler defaults. backend = auto uses the standalone
+# PipeWire overlay; gamescope selects the parked developer-only prototype.
 # Neural upscaling is experimental and opt-in; it needs a compatible Vulkan
 # GPU and a downloaded model package.
 backend = {quote(str(config.get('scaler_backend', 'auto')))}

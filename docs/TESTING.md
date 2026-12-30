@@ -550,15 +550,19 @@ exercises the selected path on an animated synthetic test; Launch scaler
 passes explicit geometry/settings. The left sidebar switches topics without
 scrolling through one long page; Home contains Games, presets and the
 **Upscale window…** quick action. The Backend selector (`auto`, `gamescope`,
-`standalone`) should default to Gamescope only when the wrapper, a patched
-Gamescope reporting `openfg` in `--help`, and `libopenfg_gamescope_upscaler.so`
-are available and the selected filter is supported; both backends accept the
-EASU/RCAS baselines, `hybrid`, full-frame `neural` (v1 model on Gamescope) and
-installed `plugin:<id>` filters. Otherwise auto uses the standalone overlay.
-The Launch dialog should show a Game command field for Gamescope and launch
-`openfg-scaler-gamescope`. On Gamescope, hybrid selection is deferred one
-frame (gate recorded into the compositor command and read on the next frame;
-debug CSV `wait_ms = 0`) and hybrid/baseline use a 3-slot output ring
+`standalone`) defaults `auto` to the standalone PipeWire overlay; `gamescope`
+explicitly selects the parked developer-only prototype and requires an
+optional developer build (`-DOPENFG_BUILD_GAMESCOPE_PROTOTYPE=ON`), a patched
+Gamescope reporting `openfg` in `--help`, the wrapper and
+`libopenfg_gamescope_upscaler.so`. Both backends accept the EASU/RCAS
+baselines, `hybrid`, full-frame `neural` (v1 model on Gamescope) and installed
+`plugin:<id>` filters when the selected backend supports them. The Launch
+dialog should show a Game command field for Gamescope and launch
+`openfg-scaler-gamescope`; standalone launches `openfg-scaler` with
+`--monitor` for multi-monitor fullscreen selection and click-through enabled
+by default for fullscreen PipeWire. On Gamescope, hybrid selection is deferred
+one frame (gate recorded into the compositor command and read on the next
+frame; debug CSV `wait_ms = 0`) and hybrid/baseline use a 3-slot output ring
 (`OPENFG_GAMESCOPE_RING`, default 3); `OPENFG_GAMESCOPE_DEFERRED_GATE=0` and
 ring 1 exercise the synchronous fallback paths. GUI save/reload should
 round-trip all `[scaler]` keys including `backend`, and

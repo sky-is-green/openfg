@@ -326,8 +326,10 @@ class ScalerHelperTest(unittest.TestCase):
         with mock.patch.object(
                 openfg_scaler, "gamescope_backend_status",
                 return_value=(True, "ready")):
+            # Auto always uses the standalone PipeWire overlay; the patched
+            # Gamescope backend is a parked developer-only prototype.
             self.assertEqual(
-                openfg_scaler.resolve_scaler_backend(hybrid), "gamescope")
+                openfg_scaler.resolve_scaler_backend(hybrid), "standalone")
         with mock.patch.object(
                 openfg_scaler, "gamescope_backend_status",
                 return_value=(False, "missing gamescope")):

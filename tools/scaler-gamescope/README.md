@@ -1,35 +1,39 @@
-# Gamescope scaler backend
+# Gamescope scaler backend (parked developer prototype)
 
-This directory contains two related pieces:
+This backend is a parked, developer-only prototype. It is not installed by
+default and the standalone `openfg-scaler` PipeWire overlay is the product
+path. This directory contains:
 
-1. `openfg-scaler` — a Gamescope wrapper (installed by CMake as
-   `openfg-scaler-gamescope`) that works with stock Gamescope built-in
-   FSR1/NIS/SGSR filters and with the patched Gamescope OpenFG filter.
+1. `openfg-scaler` — a Gamescope wrapper that works with stock Gamescope
+   built-in FSR1/NIS/SGSR filters and with the patched Gamescope OpenFG
+   filter.
 2. `gamescope-3.17.4-openfg.patch` — a Gamescope 3.17.4 patch adding
    `--filter openfg`, which runs the OpenFG EASU/RCAS baseline, selective
    neural hybrid, full-frame `.ofg` v1 neural or an external upscaler plugin
    inside the Gamescope compositor.
 
-The OpenFG library lives in the main repository as the CMake shared target
-`openfg-gamescope-upscaler` (`libopenfg_gamescope_upscaler.so`). Gamescope
+The OpenFG library lives in the main repository as the optional CMake shared
+target `openfg-gamescope-upscaler` (`libopenfg_gamescope_upscaler.so`). Gamescope
 loads it lazily with `dlopen`, so a patched Gamescope still starts and falls
 back to its built-in EASU/RCAS path when the library is unavailable. With the
 library present, `--filter openfg` also works without model/gate files as the
 OpenFG EASU/RCAS (or EASU-only) baseline.
 
-OpenFG Control's Upscaler page now has a **Backend** selector:
-`auto` (default), `gamescope`, or `standalone`. `auto` prefers Gamescope when
-the wrapper, a patched Gamescope binary and `libopenfg_gamescope_upscaler.so`
-are found and the selected filter is supported; otherwise it uses the
-standalone PipeWire overlay. The same choice is `[scaler] backend` in
-`conf.toml` and `scaler_backend` in the CLI editor.
+OpenFG Control's Upscaler page has a **Backend** selector:
+`auto` (default), `gamescope`, or `standalone`. `auto` always selects the
+standalone PipeWire overlay; `gamescope` explicitly selects this developer
+prototype when the wrapper, a patched Gamescope binary and
+`libopenfg_gamescope_upscaler.so` are found and the selected filter is
+supported. The same choice is `[scaler] backend` in `conf.toml` and
+`scaler_backend` in the CLI editor.
 
 ## Build
 
-Build the OpenFG integration library and the standalone scaler:
+Build the standalone scaler normally; build the Gamescope prototype library
+only when developing it:
 
 ```sh
-cmake -S . -B build -G Ninja
+cmake -S . -B build -G Ninja -DOPENFG_BUILD_GAMESCOPE_PROTOTYPE=ON
 cmake --build build --target openfg-gamescope-upscaler openfg-scaler
 ```
 

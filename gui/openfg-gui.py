@@ -1164,17 +1164,17 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
         self.backend = QtWidgets.QComboBox()
         for value, label in (
-            ("auto", "Auto · Gamescope when available"),
-            ("gamescope", "Gamescope compositor"),
+            ("auto", "Auto · Standalone overlay"),
+            ("gamescope", "Gamescope compositor (developer prototype)"),
             ("standalone", "Standalone overlay · PipeWire"),
         ):
             self.backend.addItem(label, value)
         _set_combo_data(self.backend,
                         str(self.settings.get("scaler_backend", "auto")))
         self.backend.setToolTip(
-            "Backend for this launch. Auto uses the patched Gamescope "
-            "backend when available and supports the selected filter, "
-            "otherwise the standalone overlay.")
+            "Backend for this launch. Auto uses the standalone PipeWire "
+            "overlay; Gamescope is a parked developer-only prototype that "
+            "needs a patched Gamescope build.")
         form.addRow("Backend:", self.backend)
 
         self.game_command = QtWidgets.QLineEdit("")
@@ -2192,20 +2192,19 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QFormLayout.ExpandingFieldsGrow)
         self.scaler_backend = QtWidgets.QComboBox()
         for value, label in (
-            ("auto", "Auto · Gamescope when available"),
-            ("gamescope", "Gamescope compositor"),
+            ("auto", "Auto · Standalone overlay"),
+            ("gamescope", "Gamescope compositor (developer prototype)"),
             ("standalone", "Standalone overlay · PipeWire"),
         ):
             self.scaler_backend.addItem(label, value)
         _set_combo_data(self.scaler_backend,
                         str(self.config.get("scaler_backend", "auto")))
         self.scaler_backend.setToolTip(
-            "Where the upscaler runs. Auto prefers the patched Gamescope "
-            "backend when its wrapper, Gamescope build and OpenFG library "
-            "are available, and otherwise uses the standalone PipeWire "
-            "overlay. Gamescope handles input, present, VRR and fullscreen "
-            "itself and launches the game inside its own session; the "
-            "standalone overlay captures the game window through PipeWire.")
+            "Where the upscaler runs. Auto uses the standalone PipeWire "
+            "overlay, which captures the game window and presents a "
+            "fullscreen click-through overlay. Gamescope is a parked "
+            "developer-only prototype that requires a patched Gamescope "
+            "build and launches the game inside its own session.")
         baseline_form.addRow("Backend:", self.scaler_backend)
         self.scaler_baseline_filter = QtWidgets.QComboBox()
         for value, label in (

@@ -39,7 +39,7 @@ design.
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import, read-only Steam/Proton library discovery and local redacted support bundles |
 | **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
-| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional, opt-in v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump; optional patched-Gamescope compositor backend (`--filter openfg`, preemptive upscaling, non-blocking 3-slot output ring, deferred cross-frame hybrid gate selection, screenshot/PipeWire stream integration, EASU/RCAS baselines, full-frame `.ofg` v1 neural, external `plugin:<id>` bridge) with Backend=`auto` defaulting to Gamescope when available |
+| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF with pipelined copies and explicit sync, EASU/RCAS, optional, opt-in v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter with X11/Wayland click-through and `--monitor` selection, headless dump; parked developer-only patched-Gamescope prototype (`--filter openfg`, 3-slot output ring, deferred hybrid gate, screenshot/PipeWire stream integration, neural/plugin modes; not installed by default) |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 | **Plugins** | Manifest-validated external framework plugins: upscaler ABI (portable CPU RGBA8 bridge, selectable as `plugin:<id>`) and in-process frame-generator ABI (external-memory/timeline backend, `generator = "plugin:<id>"`), with Control/CLI import, validation and docs |
 
@@ -778,10 +778,10 @@ directory under `~/.local/share/openfg/models/` (override with
 
 `openfg Control` exposes two separate groups:
 
-- **Companion scaler baseline · EASU + RCAS**: backend (`auto` prefers
-  Gamescope when available, or force `gamescope`/`standalone`), baseline
-  filter (`easu+rcas`, `easu` or `passthrough`) and RCAS sharpness; always
-  available without a model. **Check setup** validates the selected backend
+- **Companion scaler baseline · EASU + RCAS**: backend (`auto` uses the
+  standalone PipeWire overlay; `gamescope` explicitly selects the parked
+  developer prototype), baseline filter (`easu+rcas`, `easu` or `passthrough`)
+  and RCAS sharpness; always available without a model. **Check setup** validates the selected backend
   (standalone headless synthetic test, or Gamescope prerequisites/log) and
   **Launch scaler…** opens a capture-geometry dialog. The standalone backend
   captures a PipeWire game window or monitor; the Gamescope backend takes a
@@ -901,7 +901,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `benchmark` | `false` | Record per-frame CSV samples and a JSON summary while the layer is active. Live via OSD/GUI/control. |
 | `benchmark_path` | `""` | Benchmark path/prefix; empty = timestamped files under `$XDG_STATE_HOME/openfg/benchmark/`. |
 | `debug` | `false` | Per-frame logging to stderr. |
-| `[scaler] backend` | `"auto"` | `auto` prefers the patched Gamescope compositor backend when the wrapper, patched Gamescope and OpenFG library are available; `gamescope` or `standalone` force a backend. Gamescope supports hybrid, EASU/RCAS baselines, full-frame `neural` (`.ofg` v1 exact scale) and `plugin:<id>` (portable CPU RGBA8 bridge); the standalone overlay also supports the same filters. |
+| `[scaler] backend` | `"auto"` | `auto` uses the standalone PipeWire overlay. `gamescope` explicitly selects the parked developer-only patched-Gamescope prototype (requires an optional developer build); `standalone` is the same as `auto`. Gamescope supports hybrid, EASU/RCAS baselines, full-frame `neural` (`.ofg` v1 exact scale) and `plugin:<id>`; the standalone overlay also supports the same filters. |
 | `[scaler] neural_enabled` | `false` | Explicit opt-in for neural/hybrid scaler modes; off keeps EASU + RCAS baseline. |
 | `[scaler] filter` | `"easu+rcas"` | Companion scaler filter: `easu+rcas`, `easu`, `passthrough`, opt-in `hybrid`/`neural`, or `plugin:<id>` (external upscaler). |
 | `[scaler] preset` | `"balanced"` | Neural tile budget: `low-cost` (25%), `balanced` (40%) or `quality` (50%). |
@@ -1113,23 +1113,28 @@ Companion scaler:
       shared-memory fallback, restore-token persistence.
 - [x] FSR1 EASU/RCAS and SDL3 windowed/fullscreen presentation.
 - [x] Headless capture/present, RGBA dump and GPU pass timestamps.
-- [x] Click-through, non-focusable Wayland overlay (mouse verified).
+- [x] Click-through, non-focusable Wayland and X11 overlay, plus fullscreen
+      `--monitor` selection (X11 and Wayland).
 - [x] Native `--filter passthrough` reference.
 - [ ] Real-game window validation, focus/keyboard check and capture overhead
-      comparison.
-- [x] Gamescope-style nested-compositor backend prototype: Gamescope 3.17.4
-      patch (`tools/scaler-gamescope/gamescope-3.17.4-openfg.patch`) and
+      comparison (user-driven).
+- [x] Gamescope-style nested-compositor backend prototype (parked,
+      developer-only, not installed by default): Gamescope 3.17.4 patch
+      (`tools/scaler-gamescope/gamescope-3.17.4-openfg.patch`) and
       `libopenfg_gamescope_upscaler.so` adding `--filter openfg` with the
       OpenFG hybrid upscaler, EASU/RCAS baselines (any output ratio),
       full-frame `.ofg` v1 neural upscaling, external `plugin:<id>` support
       over the CPU RGBA8 bridge, tuning options, dedicated queue, preemptive
       upscaling, deferred cross-frame hybrid gate selection, an output-image
-      ring, screenshot/PipeWire stream integration and Control/CLI Backend
-      selection (`auto` defaults to Gamescope when available); asynchronous
-      plugin scheduling and an upstreamable generic Gamescope hook remain
-      follow-up work.
-- [ ] Integer scaling, configurable aspect policy and explicit
-      `SPA_DATA_SyncObj` synchronization.
+      ring, screenshot/PipeWire stream integration and explicit Control/CLI
+      Backend selection (`auto` uses the standalone overlay). The
+      stock-Gamescope Vulkan-layer spatial upscaler was assessed in
+      `docs/SCALER.md` and is not a drop-in solution today; asynchronous plugin
+      scheduling and an upstreamable generic Gamescope hook remain follow-up
+      work.
+- [x] Pipelined DMA-BUF capture with explicit `SPA_DATA_SyncObj` timeline
+      acquire/release synchronization (with fallback).
+- [ ] Configurable aspect policy and further integer-scale polish.
 - [ ] HDR and VRR in the capture/present path.
 - [x] ~~Neural spatial v0 runtime: zero-copy Vulkan backend, optional ncnn
   validation path.~~
@@ -1396,10 +1401,11 @@ Flatpak packages are not published yet.
 - The companion scaler has no real-game window validation yet. PipeWire
   window capture adds compositor overhead; 1080p is a performance mode, not a
   quality mode, and 720p is visibly soft on high-detail content.
-- Click-through mouse input is Wayland-only. The overlay is non-focusable on
-  both, but X11 does not get an empty input region.
-- The scaler does not wait on explicit `SPA_DATA_SyncObj` synchronization and
-  does not support HDR/VRR yet.
+- Click-through and non-focusable overlay behavior are implemented on both
+  Wayland and X11; a real-game focus/keyboard check remains user-driven.
+- The scaler supports pipelined DMA-BUF capture with explicit
+  `SPA_DATA_SyncObj` timeline acquire/release sync (with fallback) and
+  `--monitor` fullscreen selection, but does not support HDR/VRR yet.
 - The native neural v0 runtime is ~7 ms p50 at 720p -> 1440p, still about 3x
   the PyTorch/MIOpen proxy, and 1080p -> 4K is ~15 ms (below 60 fps). The
   EASU + selective-neural hybrid measured ~4.7 ms p50 total at a 40% tile
