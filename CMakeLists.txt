@@ -254,6 +254,8 @@ if(PkgConfig_FOUND)
   pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
   pkg_check_modules(DBUS QUIET IMPORTED_TARGET dbus-1)
   pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client)
+  pkg_check_modules(X11 QUIET IMPORTED_TARGET x11 xext)
+  pkg_check_modules(LIBDRM QUIET IMPORTED_TARGET libdrm)
   pkg_check_modules(NCNN QUIET IMPORTED_TARGET ncnn)
 endif()
 
@@ -315,6 +317,11 @@ if(SDL3_FOUND)
   target_link_libraries(openfg-scaler PRIVATE PkgConfig::SDL3)
   target_compile_definitions(openfg-scaler PRIVATE
     OPENFG_SCALER_HAVE_SDL3=1)
+  if(X11_FOUND)
+    target_link_libraries(openfg-scaler PRIVATE PkgConfig::X11)
+    target_compile_definitions(openfg-scaler PRIVATE
+      OPENFG_SCALER_HAVE_X11=1)
+  endif()
 endif()
 if(WAYLAND_FOUND)
   target_link_libraries(openfg-scaler PRIVATE PkgConfig::WAYLAND)
@@ -336,6 +343,11 @@ if(PIPEWIRE_FOUND AND DBUS_FOUND)
     PkgConfig::PIPEWIRE PkgConfig::DBUS)
   target_compile_definitions(openfg-scaler PRIVATE
     OPENFG_SCALER_HAVE_PIPEWIRE=1)
+  if(LIBDRM_FOUND)
+    target_link_libraries(openfg-scaler PRIVATE PkgConfig::LIBDRM)
+    target_compile_definitions(openfg-scaler PRIVATE
+      OPENFG_SCALER_HAVE_DRM_SYNCOBJ=1)
+  endif()
 endif()
 install(TARGETS openfg-scaler RUNTIME DESTINATION bin)
 install(PROGRAMS "tools/scaler-gamescope/openfg-scaler"

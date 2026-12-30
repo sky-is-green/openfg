@@ -23,7 +23,12 @@ public:
         vk::ImageView source,
         vk::Extent2D sourceExtent
     ) override;
-    bool submit(vk::CommandBuffer command, std::string& error) override;
+    bool submit(
+        vk::CommandBuffer command,
+        vk::Semaphore readySemaphore,
+        uint64_t readyValue,
+        std::string& error
+    ) override;
     void pollEvents() override {}
     bool shouldClose() const override { return false; }
     bool saveFrame(const std::string& path, std::string& error) override;

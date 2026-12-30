@@ -29,7 +29,12 @@ public:
         vk::ImageView source,
         vk::Extent2D sourceExtent
     ) override;
-    bool submit(vk::CommandBuffer command, std::string& error) override;
+    bool submit(
+        vk::CommandBuffer command,
+        vk::Semaphore readySemaphore,
+        uint64_t readyValue,
+        std::string& error
+    ) override;
     bool supportsDeferredWait() const override { return true; }
     bool waitSubmitted(std::string& error) override;
     void pollEvents() override;
@@ -60,6 +65,11 @@ private:
     uint32_t imageIndex_{0};
     bool pipelineReady_{false};
     bool presentTiming_{false};
+    bool hasMonitorBounds_{false};
+    int monitorX_{0};
+    int monitorY_{0};
+    int monitorWidth_{0};
+    int monitorHeight_{0};
 #ifdef OPENFG_SCALER_HAVE_WAYLAND
     wl_compositor* waylandCompositor_{};
 #endif

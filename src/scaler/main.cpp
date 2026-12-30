@@ -85,6 +85,7 @@ struct Options {
     bool forgetToken{false};
     bool clickThrough{false};
     bool noClickThrough{false};
+    int monitor{-1};
     bool animate{true};
     std::string gpu{"auto"};
     std::string dump;
@@ -150,6 +151,7 @@ void usage(const char* argv0)
         << "  --forget-token           forget the saved portal capture permission\n"
         << "  --click-through          non-focusable overlay with no mouse input\n"
         << "  --no-click-through       keep the scaler window focusable\n"
+        << "  --monitor N              present on SDL display index N (default: current)\n"
         << "  --frames N               stop after N frames (0 = until quit)\n"
         << "  --headless               render offscreen, no window\n"
         << "  --dump PATH              write the last headless frame as RGBA8\n"
@@ -367,6 +369,12 @@ Options parseOptions(int argc, char** argv, Options options)
             options.clickThrough = true;
         } else if (argument == "--no-click-through") {
             options.noClickThrough = true;
+        } else if (argument == "--monitor") {
+            const int monitor = std::stoi(std::string(
+                nextArg(argc, argv, index, "--monitor")));
+            if (monitor < 0)
+                throw std::runtime_error("--monitor must be >= 0");
+            options.monitor = monitor;
         } else if (argument == "--static") {
             options.animate = false;
         } else if (argument == "--gpu") {
@@ -621,6 +629,7 @@ int main(int argc, char** argv)
             .clickThrough = !options.noClickThrough &&
                 (options.clickThrough ||
                     (options.source == "pipewire" && options.fullscreen)),
+            .monitor = options.monitor,
             .title = "OpenFG Scaler"
         };
         std::unique_ptr<Runtime> runtime;
@@ -933,7 +942,8 @@ int main(int argc, char** argv)
                 command->writeTimestamp(
                     vk::PipelineStageFlagBits::eBottomOfPipe,
                     *queryPool, 3, runtime->dld);
-            if (!presenter->submit(*command, error))
+            if (!presenter->submit(
+                    *command, frame.readySemaphore, frame.readyValue, error))
                 throw std::runtime_error(error);
             const auto afterSubmit = std::chrono::steady_clock::now();
             submitTimes.push_back(

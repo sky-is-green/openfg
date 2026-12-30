@@ -10,6 +10,11 @@
 #ifdef OPENFG_SCALER_HAVE_WAYLAND
 #include <wayland-client.h>
 #endif
+#ifdef OPENFG_SCALER_HAVE_X11
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <X11/extensions/shape.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -99,21 +104,60 @@ SdlPresenter::SdlPresenter(PresentOptions options)
         throw std::runtime_error(
             std::string("SDL init failed: ") + SDL_GetError());
 
-    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+    if (options_.monitor >= 0) {
+        int displayCount = 0;
+        SDL_DisplayID* displays = SDL_GetDisplays(&displayCount);
+        if (displays && displayCount > 0) {
+            const int index = std::clamp(
+                options_.monitor, 0, displayCount - 1);
+            SDL_Rect bounds{};
+            if (SDL_GetDisplayBounds(displays[index], &bounds)) {
+                hasMonitorBounds_ = true;
+                monitorX_ = bounds.x;
+                monitorY_ = bounds.y;
+                monitorWidth_ = bounds.w;
+                monitorHeight_ = bounds.h;
+            }
+        }
+        SDL_free(displays);
+    }
+
+    SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props)
+        throw std::runtime_error(
+            std::string("SDL property creation failed: ") + SDL_GetError());
+    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+        options_.title.c_str());
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER,
+        static_cast<Sint64>(options_.size.width));
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER,
+        static_cast<Sint64>(options_.size.height));
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
     if (options_.fullscreen)
-        flags |= SDL_WINDOW_FULLSCREEN;
+        SDL_SetBooleanProperty(props,
+            SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, true);
     if (options_.hidden)
-        flags |= SDL_WINDOW_HIDDEN;
-    if (options_.clickThrough)
-        flags |= SDL_WINDOW_NOT_FOCUSABLE;
-    window_ = SDL_CreateWindow(
-        options_.title.c_str(),
-        static_cast<int>(options_.size.width),
-        static_cast<int>(options_.size.height),
-        flags);
+        SDL_SetBooleanProperty(props,
+            SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, true);
+    if (options_.clickThrough) {
+        SDL_SetBooleanProperty(props,
+            SDL_PROP_WINDOW_CREATE_FOCUSABLE_BOOLEAN, false);
+        SDL_SetBooleanProperty(props,
+            SDL_PROP_WINDOW_CREATE_ALWAYS_ON_TOP_BOOLEAN, true);
+    }
+    if (hasMonitorBounds_) {
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER,
+            static_cast<Sint64>(monitorX_));
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER,
+            static_cast<Sint64>(monitorY_));
+    }
+    window_ = SDL_CreateWindowWithProperties(props);
+    SDL_DestroyProperties(props);
     if (!window_)
         throw std::runtime_error(
             std::string("SDL window creation failed: ") + SDL_GetError());
+
     if (options_.clickThrough) {
         SDL_SetWindowFocusable(window_, false);
         SDL_SetWindowAlwaysOnTop(window_, true);
@@ -344,22 +388,40 @@ void SdlPresenter::record(
         extent_, source, sourceExtent);
 }
 
-bool SdlPresenter::submit(vk::CommandBuffer command, std::string& error)
+bool SdlPresenter::submit(
+    vk::CommandBuffer command,
+    vk::Semaphore readySemaphore,
+    uint64_t readyValue,
+    std::string& error
+)
 {
     command.end(runtime_->dld);
     runtime_->device->resetFences(*fence_, runtime_->dld);
 
-    const vk::PipelineStageFlags waitStage =
-        vk::PipelineStageFlagBits::eColorAttachmentOutput;
-    const vk::SubmitInfo submitInfo{
+    const vk::PipelineStageFlags waitStages[2]{
+        vk::PipelineStageFlagBits::eColorAttachmentOutput,
+        vk::PipelineStageFlagBits::eAllCommands
+    };
+    const vk::Semaphore waitSemaphores[2]{
+        *available_, readySemaphore
+    };
+    uint64_t waitValues[2]{ 0, readyValue };
+    vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+    vk::SubmitInfo submitInfo{
         .waitSemaphoreCount = 1,
-        .pWaitSemaphores = &*available_,
-        .pWaitDstStageMask = &waitStage,
+        .pWaitSemaphores = waitSemaphores,
+        .pWaitDstStageMask = waitStages,
         .commandBufferCount = 1,
         .pCommandBuffers = &command,
         .signalSemaphoreCount = 1,
         .pSignalSemaphores = &*renderFinished_
     };
+    if (readySemaphore) {
+        timelineInfo.waitSemaphoreValueCount = 2;
+        timelineInfo.pWaitSemaphoreValues = waitValues;
+        submitInfo.pNext = &timelineInfo;
+        submitInfo.waitSemaphoreCount = 2;
+    }
     runtime_->queue.submit(submitInfo, *fence_, runtime_->dld);
 
     uint64_t presentId = ++presentId_;
@@ -414,50 +476,85 @@ bool SdlPresenter::waitSubmitted(std::string& error)
 
 void SdlPresenter::setupClickThrough()
 {
-#ifdef OPENFG_SCALER_HAVE_WAYLAND
     if (!window_ || !options_.clickThrough)
         return;
     const char* driver = SDL_GetCurrentVideoDriver();
-    if (!driver || std::strcmp(driver, "wayland") != 0)
+    if (!driver)
         return;
-    auto* display = static_cast<wl_display*>(SDL_GetPointerProperty(
-        SDL_GetWindowProperties(window_),
-        SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr));
-    auto* surface = static_cast<wl_surface*>(SDL_GetPointerProperty(
-        SDL_GetWindowProperties(window_),
-        SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr));
-    if (!display || !surface)
-        return;
+#ifdef OPENFG_SCALER_HAVE_WAYLAND
+    if (std::strcmp(driver, "wayland") == 0) {
+        auto* display = static_cast<wl_display*>(SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window_),
+            SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr));
+        auto* surface = static_cast<wl_surface*>(SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window_),
+            SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr));
+        if (!display || !surface)
+            return;
 
-    WaylandRegistryState state;
-    static const wl_registry_listener listener{
-        .global = &registryGlobal,
-        .global_remove = &registryGlobalRemove
-    };
-    wl_registry* registry = wl_display_get_registry(display);
-    wl_registry_add_listener(registry, &listener, &state);
-    wl_display_roundtrip(display);
-    wl_registry_destroy(registry);
-    waylandCompositor_ = state.compositor;
-    if (!waylandCompositor_)
-        return;
+        WaylandRegistryState state;
+        static const wl_registry_listener listener{
+            .global = &registryGlobal,
+            .global_remove = &registryGlobalRemove
+        };
+        wl_registry* registry = wl_display_get_registry(display);
+        wl_registry_add_listener(registry, &listener, &state);
+        wl_display_roundtrip(display);
+        wl_registry_destroy(registry);
+        waylandCompositor_ = state.compositor;
+        if (!waylandCompositor_)
+            return;
 
-    wl_region* empty = wl_compositor_create_region(waylandCompositor_);
-    wl_surface_set_input_region(surface, empty);
-    wl_surface_commit(surface);
-    wl_region_destroy(empty);
-    std::cout << "click-through: empty Wayland input region\n";
-#else
-    (void)0;
+        wl_region* empty = wl_compositor_create_region(waylandCompositor_);
+        wl_surface_set_input_region(surface, empty);
+        wl_surface_commit(surface);
+        wl_region_destroy(empty);
+        std::cout << "click-through: empty Wayland input region\n";
+        return;
+    }
+#endif
+#ifdef OPENFG_SCALER_HAVE_X11
+    if (std::strcmp(driver, "x11") == 0) {
+        auto* display = static_cast<Display*>(SDL_GetPointerProperty(
+            SDL_GetWindowProperties(window_),
+            SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+        const Window xwindow = static_cast<Window>(SDL_GetNumberProperty(
+            SDL_GetWindowProperties(window_),
+            SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+        if (!display || !xwindow)
+            return;
+        XWMHints* hints = XGetWMHints(display, xwindow);
+        if (hints) {
+            hints->flags |= InputHint;
+            hints->input = False;
+            XSetWMHints(display, xwindow, hints);
+            XFree(hints);
+        }
+        XShapeCombineRectangles(display, xwindow, ShapeInput,
+            0, 0, nullptr, 0, ShapeSet, Unsorted);
+        XFlush(display);
+        std::cout << "click-through: empty X11 input shape\n";
+        return;
+    }
 #endif
 }
 
 void SdlPresenter::show()
 {
-    if (window_) {
-        SDL_ShowWindow(window_);
-        setupClickThrough();
+    if (!window_)
+        return;
+    if (options_.monitor >= 0 && hasMonitorBounds_ &&
+        !options_.fullscreen) {
+        SDL_SetWindowPosition(window_, monitorX_, monitorY_);
     }
+    SDL_ShowWindow(window_);
+    if (options_.fullscreen && options_.monitor >= 0 &&
+        hasMonitorBounds_) {
+        SDL_SetWindowPosition(window_, monitorX_, monitorY_);
+        SDL_SetWindowFullscreen(window_, true);
+        SDL_SyncWindow(window_);
+    }
+    setupClickThrough();
 }
 
 void SdlPresenter::pollEvents()

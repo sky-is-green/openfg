@@ -21,6 +21,11 @@ struct Frame {
     uint64_t timestampNs{};
     vk::Semaphore gateSemaphore{};
     uint64_t gateValue{};
+    /// Optional GPU readiness dependency for the capture image. Async
+    /// PipeWire DMA-BUF copies signal this timeline when the ring image is
+    /// ready for the upscaler and presenter.
+    vk::Semaphore readySemaphore{};
+    uint64_t readyValue{};
     /// Deferred/cross-frame gate scheduling hints for compositor backends.
     /// gateComplete: the previous frame's recorded gate command has finished.
     /// recordGate: allow recording this frame's gate pass in record().

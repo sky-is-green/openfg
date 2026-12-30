@@ -10,10 +10,17 @@
 #include <pipewire/thread-loop.h>
 #include <spa/param/video/raw-utils.h>
 #include <spa/pod/builder.h>
+#include <spa/buffer/meta.h>
 #include <spa/pod/vararg.h>
 #include <spa/utils/hook.h>
 
 #include <dbus/dbus.h>
+
+#include <fcntl.h>
+#ifdef OPENFG_SCALER_HAVE_DRM_SYNCOBJ
+#include <drm.h>
+#include <xf86drm.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -551,6 +558,10 @@ struct PipeWireSource::Impl {
         uint64_t timestamp{};
     };
 
+    struct PendingBuffer {
+        pw_buffer* buffer{};
+    };
+
     Runtime& runtime;
     vk::Extent2D wanted;
     vk::Rect2D crop;
@@ -607,7 +618,12 @@ struct PipeWireSource::Impl {
     std::ofstream recordInput;
     std::ofstream recordClock;
     uint64_t recordedFrames{0};
-    vk::UniqueSemaphore gateTimeline;
+    vk::UniqueSemaphore copyTimeline;
+    std::array<vk::UniqueFence, 3> copyFences;
+    std::array<bool, 3> copyPending{};
+    std::array<PendingBuffer, 3> pendingBuffers;
+    int drmFd{-1};
+    bool drmSyncSupported{false};
 
     vk::UniqueCommandPool commandPool;
     vk::UniqueCommandBuffer command;
@@ -678,6 +694,156 @@ struct PipeWireSource::Impl {
             case SPA_VIDEO_FORMAT_RGBA: return "RGBA";
             default: return "unknown";
         }
+    }
+
+    void openDrmSyncDevice()
+    {
+#ifdef OPENFG_SCALER_HAVE_DRM_SYNCOBJ
+        for (int index = 128; index < 136; ++index) {
+            const std::string path = "/dev/dri/renderD" +
+                std::to_string(index);
+            const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+            if (fd < 0)
+                continue;
+            uint64_t syncobj = 0;
+            uint64_t timeline = 0;
+            if (drmGetCap(fd, DRM_CAP_SYNCOBJ, &syncobj) == 0 &&
+                drmGetCap(fd, DRM_CAP_SYNCOBJ_TIMELINE, &timeline) == 0 &&
+                syncobj && timeline) {
+                drmFd = fd;
+                drmSyncSupported = true;
+                return;
+            }
+            ::close(fd);
+        }
+#endif
+        drmFd = -1;
+        drmSyncSupported = false;
+    }
+
+    static spa_meta_sync_timeline* findSyncTimeline(spa_buffer* buffer)
+    {
+        if (!buffer)
+            return nullptr;
+        return static_cast<spa_meta_sync_timeline*>(
+            spa_buffer_find_meta_data(buffer, SPA_META_SyncTimeline,
+                sizeof(spa_meta_sync_timeline)));
+    }
+
+    bool waitExplicitAcquire(
+        const spa_buffer* buffer,
+        std::string& error
+    ) {
+        auto* timeline = findSyncTimeline(const_cast<spa_buffer*>(buffer));
+        if (!timeline || timeline->acquire_point == 0)
+            return true;
+        if (!buffer || buffer->n_datas < 3) {
+            error = "PipeWire explicit sync buffer is missing syncobj data";
+            return false;
+        }
+#ifdef OPENFG_SCALER_HAVE_DRM_SYNCOBJ
+        if (!drmSyncSupported || drmFd < 0) {
+            error = "PipeWire provided explicit sync metadata but no DRM "
+                "syncobj device is available";
+            return false;
+        }
+        const spa_data& acquire = buffer->datas[buffer->n_datas - 2];
+        if (acquire.type != SPA_DATA_SyncObj || acquire.fd < 0) {
+            error = "PipeWire explicit acquire syncobj is missing";
+            return false;
+        }
+        uint32_t handle = 0;
+        if (drmSyncobjFDToHandle(drmFd, acquire.fd, &handle) != 0 ||
+            handle == 0) {
+            error = "cannot import the PipeWire acquire syncobj";
+            return false;
+        }
+        uint64_t point = timeline->acquire_point;
+        const int result = drmSyncobjTimelineWait(
+            drmFd, &handle, &point, 1, 5'000'000'000LL,
+            DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, nullptr);
+        drmSyncobjDestroy(drmFd, handle);
+        if (result != 0) {
+            error = "PipeWire acquire timeline wait failed";
+            return false;
+        }
+        return true;
+#else
+        error = "explicit PipeWire sync is not supported in this build";
+        return false;
+#endif
+    }
+
+    bool signalExplicitRelease(spa_buffer* buffer, std::string& error)
+    {
+        auto* timeline = findSyncTimeline(buffer);
+        if (!timeline || timeline->release_point == 0)
+            return true;
+        const bool hasReleaseFeature = spa_buffer_has_meta_features(
+            buffer, SPA_META_SyncTimeline,
+            SPA_META_FEATURE_SYNC_TIMELINE_RELEASE);
+        const bool unscheduled = SPA_FLAG_IS_SET(
+            timeline->flags, SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE);
+        if (hasReleaseFeature) {
+            // Promise the producer that we will signal the release point.
+            SPA_FLAG_CLEAR(timeline->flags,
+                SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE);
+        } else if (unscheduled) {
+            // The producer did not negotiate release support and will reuse
+            // the buffer as soon as it is queued back.
+            return true;
+        }
+        if (buffer->n_datas < 3) {
+            error = "PipeWire explicit sync buffer is missing release syncobj";
+            return false;
+        }
+#ifdef OPENFG_SCALER_HAVE_DRM_SYNCOBJ
+        if (!drmSyncSupported || drmFd < 0) {
+            error = "PipeWire explicit release sync has no DRM syncobj device";
+            return false;
+        }
+        const spa_data& release = buffer->datas[buffer->n_datas - 1];
+        if (release.type != SPA_DATA_SyncObj || release.fd < 0) {
+            error = "PipeWire explicit release syncobj is missing";
+            return false;
+        }
+        uint32_t handle = 0;
+        if (drmSyncobjFDToHandle(drmFd, release.fd, &handle) != 0 ||
+            handle == 0) {
+            error = "cannot import the PipeWire release syncobj";
+            return false;
+        }
+        uint64_t point = timeline->release_point;
+        const int result = drmSyncobjTimelineSignal(
+            drmFd, &handle, &point, 1);
+        drmSyncobjDestroy(drmFd, handle);
+        if (result != 0) {
+            error = "PipeWire release timeline signal failed";
+            return false;
+        }
+        return true;
+#else
+        error = "explicit PipeWire sync is not supported in this build";
+        return false;
+#endif
+    }
+
+    bool returnBuffer(pw_buffer* buffer, std::string& error)
+    {
+        if (!buffer)
+            return true;
+        const bool released = signalExplicitRelease(buffer->buffer, error);
+        pw_stream_queue_buffer(stream, buffer);
+        return released;
+    }
+
+    void returnBufferNoWait(pw_buffer* buffer)
+    {
+        if (!buffer)
+            return;
+        std::string releaseError;
+        if (!returnBuffer(buffer, releaseError) && !releaseError.empty())
+            std::cerr << "openfg-scaler: " << releaseError << "\n";
     }
 
     static void onStateChanged(
@@ -764,27 +930,62 @@ struct PipeWireSource::Impl {
         if (!self->buffersAnnounced) {
             const bool dmaBuf = info.flags & SPA_VIDEO_FLAG_MODIFIER;
             const int stride = static_cast<int>(info.size.width * 4);
-            uint8_t buffer[512];
+            const int dataSize = stride * static_cast<int>(info.size.height);
+            uint8_t buffer[2048];
             spa_pod_builder builder =
                 SPA_POD_BUILDER_INIT(buffer, sizeof(buffer));
             const int dataTypes = dmaBuf
                 ? (1 << SPA_DATA_DmaBuf)
                 : ((1 << SPA_DATA_MemFd) | (1 << SPA_DATA_MemPtr));
-            const spa_pod* params[] = {
-                static_cast<const spa_pod*>(spa_pod_builder_add_object(
+            std::vector<const spa_pod*> params;
+            if (dmaBuf && self->drmSyncSupported) {
+                spa_pod_frame frame;
+                spa_pod_builder_push_object(&builder, &frame,
+                    SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers);
+                spa_pod_builder_add(&builder,
+                    SPA_PARAM_BUFFERS_buffers,
+                        SPA_POD_CHOICE_RANGE_Int(8, 2, 8),
+                    SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(3),
+                    SPA_PARAM_BUFFERS_size, SPA_POD_Int(dataSize),
+                    SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride),
+                    SPA_PARAM_BUFFERS_dataType,
+                        SPA_POD_CHOICE_FLAGS_Int(dataTypes),
+                    0);
+                spa_pod_builder_prop(&builder,
+                    SPA_PARAM_BUFFERS_metaType, SPA_POD_PROP_FLAG_MANDATORY);
+                spa_pod_builder_int(&builder,
+                    1 << SPA_META_SyncTimeline);
+                params.push_back(static_cast<const spa_pod*>(
+                    spa_pod_builder_pop(&builder, &frame)));
+
+                spa_pod_builder_push_object(&builder, &frame,
+                    SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta);
+                spa_pod_builder_add(&builder,
+                    SPA_PARAM_META_type, SPA_POD_Id(SPA_META_SyncTimeline),
+                    SPA_PARAM_META_size,
+                        SPA_POD_Int(sizeof(spa_meta_sync_timeline)),
+                    0);
+                spa_pod_builder_prop(&builder, SPA_PARAM_META_features,
+                    SPA_POD_PROP_FLAG_DROP);
+                spa_pod_builder_int(&builder,
+                    SPA_META_FEATURE_SYNC_TIMELINE_RELEASE);
+                params.push_back(static_cast<const spa_pod*>(
+                    spa_pod_builder_pop(&builder, &frame)));
+            }
+            // Fallback layout for producers without SyncTimeline support.
+            params.push_back(static_cast<const spa_pod*>(
+                spa_pod_builder_add_object(
                     &builder,
                     SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
                     SPA_PARAM_BUFFERS_buffers,
                         SPA_POD_CHOICE_RANGE_Int(8, 2, 8),
                     SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
-                    SPA_PARAM_BUFFERS_size,
-                        SPA_POD_Int(stride *
-                            static_cast<int>(info.size.height)),
+                    SPA_PARAM_BUFFERS_size, SPA_POD_Int(dataSize),
                     SPA_PARAM_BUFFERS_stride, SPA_POD_Int(stride),
                     SPA_PARAM_BUFFERS_dataType,
-                        SPA_POD_CHOICE_FLAGS_Int(dataTypes)))
-            };
-            pw_stream_update_params(self->stream, params, 1);
+                        SPA_POD_CHOICE_FLAGS_Int(dataTypes))));
+            pw_stream_update_params(self->stream, params.data(),
+                static_cast<uint32_t>(params.size()));
             self->buffersAnnounced = true;
         }
         if (self->formatReady) {
@@ -848,13 +1049,13 @@ struct PipeWireSource::Impl {
         {
             std::lock_guard lock{self->mutex};
             if (self->failed || self->stopping) {
-                pw_stream_queue_buffer(self->stream, buffer);
+                self->returnBufferNoWait(buffer);
                 return;
             }
             if (self->queue.size() >= 2) {
                 const Queued old = self->queue.front();
                 self->queue.pop_front();
-                pw_stream_queue_buffer(self->stream, old.buffer);
+                self->returnBufferNoWait(old.buffer);
             }
             // pw_buffer::time uses the stream clock; use the monotonic clock
             // so the presenter can compare it with its own timestamps.
@@ -959,15 +1160,21 @@ struct PipeWireSource::Impl {
         initialized = {};
         nextSlot = 0;
 
-        gateTimeline = {};
-        if (asyncGate) {
+        copyTimeline = {};
+        if (runtime.timelineSemaphore) {
             const vk::SemaphoreTypeCreateInfo typeInfo{
                 .semaphoreType = vk::SemaphoreType::eTimeline,
                 .initialValue = 0
             };
-            gateTimeline = runtime.device->createSemaphoreUnique({
+            copyTimeline = runtime.device->createSemaphoreUnique({
                 .pNext = &typeInfo
             }, nullptr, runtime.dld);
+        }
+        for (int slot = 0; slot < 3; ++slot) {
+            copyFences[slot] =
+                vkutil::createFence(runtime.dld, *runtime.device);
+            copyPending[slot] = false;
+            pendingBuffers[slot] = {};
         }
         const std::array<uint32_t, 2> sharingFamilies{
             runtime.queueFamily, runtime.computeQueueFamily
@@ -1305,8 +1512,9 @@ struct PipeWireSource::Impl {
     }
 
     bool copyFrame(Queued& queued, int index, uint64_t timelineValue,
-                   std::string& error)
+                   bool& retained, std::string& error)
     {
+        retained = false;
         spa_buffer* buffer = queued.buffer->buffer;
         if (!buffer || buffer->n_datas == 0) {
             error = "PipeWire provided an empty buffer";
@@ -1361,6 +1569,8 @@ struct PipeWireSource::Impl {
         } else if (!copySharedMemory(data, offset, stride, error)) {
             return false;
         }
+        if (isDmaBuf && !waitExplicitAcquire(buffer, error))
+            return false;
         if (!reportedMode) {
             std::cout << "capture: " << (isDmaBuf ? "DMA-BUF" : "shared memory")
                       << " " << extent.width << "x" << extent.height
@@ -1473,20 +1683,35 @@ struct PipeWireSource::Impl {
             vk::PipelineStageFlagBits::eComputeShader);
         command->end(runtime.dld);
 
-        runtime.device->resetFences(*fence, runtime.dld);
-        vk::TimelineSemaphoreSubmitInfo timelineInfo{};
-        uint64_t signalValue = timelineValue;
-        const bool signalTimeline = asyncGate && gateTimeline;
-        if (signalTimeline) {
+        if (isDmaBuf && copyTimeline) {
+            // Pipeline the DMA-BUF copy. The PipeWire buffer stays checked
+            // out until the copy fence completes, then gets returned to the
+            // producer; the upscaler/presenter waits on copyTimeline instead
+            // of the main thread blocking on the copy fence.
+            runtime.device->resetFences(*copyFences[index], runtime.dld);
+            vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+            uint64_t signalValue = timelineValue;
             timelineInfo.signalSemaphoreValueCount = 1;
             timelineInfo.pSignalSemaphoreValues = &signalValue;
+            const vk::SubmitInfo submitInfo{
+                .pNext = &timelineInfo,
+                .commandBufferCount = 1,
+                .pCommandBuffers = &*command,
+                .signalSemaphoreCount = 1,
+                .pSignalSemaphores = &*copyTimeline
+            };
+            runtime.queue.submit(submitInfo, *copyFences[index], runtime.dld);
+            copyPending[index] = true;
+            pendingBuffers[index].buffer = queued.buffer;
+            retained = true;
+            initialized[index] = true;
+            return true;
         }
+
+        runtime.device->resetFences(*fence, runtime.dld);
         const vk::SubmitInfo submitInfo{
-            .pNext = signalTimeline ? &timelineInfo : nullptr,
             .commandBufferCount = 1,
-            .pCommandBuffers = &*command,
-            .signalSemaphoreCount = signalTimeline ? 1U : 0U,
-            .pSignalSemaphores = signalTimeline ? &*gateTimeline : nullptr
+            .pCommandBuffers = &*command
         };
         runtime.queue.submit(submitInfo, *fence, runtime.dld);
         const auto result = runtime.device->waitForFences(
@@ -1497,6 +1722,47 @@ struct PipeWireSource::Impl {
         }
         initialized[index] = true;
         return true;
+    }
+
+    bool reapSlot(int index, bool wait, std::string& error)
+    {
+        if (!copyPending[index])
+            return true;
+        if (!wait) {
+            const auto status = runtime.device->getFenceStatus(
+                *copyFences[index], runtime.dld);
+            if (status == vk::Result::eNotReady)
+                return true;
+            if (status != vk::Result::eSuccess) {
+                error = "PipeWire copy fence status failed";
+                return false;
+            }
+        } else {
+            if (runtime.device->waitForFences(
+                    *copyFences[index], true, UINT64_MAX,
+                    runtime.dld) != vk::Result::eSuccess) {
+                error = "PipeWire copy fence wait failed";
+                return false;
+            }
+        }
+        copyPending[index] = false;
+        if (pendingBuffers[index].buffer) {
+            pw_buffer* buffer = pendingBuffers[index].buffer;
+            pendingBuffers[index].buffer = nullptr;
+            if (!returnBuffer(buffer, error))
+                return false;
+        }
+        return true;
+    }
+
+    void reapCompletedBuffers()
+    {
+        for (int index = 0; index < 3; ++index) {
+            if (!copyPending[index])
+                continue;
+            std::string ignored;
+            (void)reapSlot(index, false, ignored);
+        }
     }
 
     bool start(std::string& error)
@@ -1523,6 +1789,8 @@ struct PipeWireSource::Impl {
         if (!portal.openRemote(remote, error))
             return false;
 
+        if (useDmaBuf)
+            openDrmSyncDevice();
         pw_init(nullptr, nullptr);
         pipewireInitialized = true;
         loop = pw_thread_loop_new("openfg-capture", nullptr);
@@ -1620,6 +1888,16 @@ struct PipeWireSource::Impl {
         }
         if (loop)
             pw_thread_loop_stop(loop);
+        // Finish any pipelined DMA-BUF copies and signal their release points
+        // before the stream and its buffers are destroyed.
+        for (int slot = 0; slot < 3; ++slot) {
+            if (!copyPending[slot])
+                continue;
+            std::string releaseError;
+            if (!reapSlot(slot, true, releaseError) &&
+                !releaseError.empty())
+                std::cerr << "openfg-scaler: " << releaseError << "\n";
+        }
         if (stream) {
             pw_stream_disconnect(stream);
             pw_stream_destroy(stream);
@@ -1661,7 +1939,17 @@ struct PipeWireSource::Impl {
         fence = {};
         command = {};
         commandPool = {};
-        gateTimeline = {};
+        copyTimeline = {};
+        for (int slot = 0; slot < 3; ++slot) {
+            copyFences[slot] = {};
+            copyPending[slot] = false;
+            pendingBuffers[slot] = {};
+        }
+        if (drmFd >= 0) {
+            ::close(drmFd);
+            drmFd = -1;
+        }
+        drmSyncSupported = false;
         for (auto& image : ring)
             image = {};
         ringReady = false;
@@ -1670,6 +1958,7 @@ struct PipeWireSource::Impl {
 
     bool next(Frame& frame, std::string& error)
     {
+        reapCompletedBuffers();
         Queued queued;
         {
             std::unique_lock lock{mutex};
@@ -1692,7 +1981,10 @@ struct PipeWireSource::Impl {
         }
 
         if (!ringReady) {
-            pw_stream_queue_buffer(stream, queued.buffer);
+            std::string releaseError;
+            if (!returnBuffer(queued.buffer, releaseError) &&
+                !releaseError.empty())
+                std::cerr << "openfg-scaler: " << releaseError << "\n";
             error = "the PipeWire capture ring is not ready";
             return false;
         }
@@ -1701,11 +1993,31 @@ struct PipeWireSource::Impl {
         nextSlot = (nextSlot + 1) % 3;
         const uint64_t nextSequence = sequence + 1;
 
-        if (!copyFrame(queued, index, nextSequence, error)) {
-            pw_stream_queue_buffer(stream, queued.buffer);
+        if (!reapSlot(index, true, error)) {
+            std::string releaseError;
+            if (!returnBuffer(queued.buffer, releaseError) &&
+                !releaseError.empty())
+                std::cerr << "openfg-scaler: " << releaseError << "\n";
             return false;
         }
-        pw_stream_queue_buffer(stream, queued.buffer);
+        bool retained = false;
+        if (!copyFrame(queued, index, nextSequence, retained, error)) {
+            if (!retained) {
+                std::string releaseError;
+                if (!returnBuffer(queued.buffer, releaseError) &&
+                    !releaseError.empty())
+                    std::cerr << "openfg-scaler: " << releaseError << "\n";
+            }
+            return false;
+        }
+        if (!retained) {
+            std::string releaseError;
+            if (!returnBuffer(queued.buffer, releaseError) &&
+                !releaseError.empty()) {
+                error = releaseError;
+                return false;
+            }
+        }
 
         frame.image = *ring[index].image;
         frame.view = *ring[index].view;
@@ -1713,10 +2025,19 @@ struct PipeWireSource::Impl {
         frame.format = format;
         frame.sequence = nextSequence;
         frame.timestampNs = queued.timestamp;
-        if (asyncGate && gateTimeline) {
-            frame.gateSemaphore = *gateTimeline;
-            frame.gateValue = nextSequence;
+        if (retained && copyTimeline) {
+            frame.readySemaphore = *copyTimeline;
+            frame.readyValue = nextSequence;
+            if (asyncGate) {
+                frame.gateSemaphore = *copyTimeline;
+                frame.gateValue = nextSequence;
+            } else {
+                frame.gateSemaphore = {};
+                frame.gateValue = 0;
+            }
         } else {
+            frame.readySemaphore = {};
+            frame.readyValue = 0;
             frame.gateSemaphore = {};
             frame.gateValue = 0;
         }
