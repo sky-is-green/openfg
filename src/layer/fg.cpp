@@ -1371,11 +1371,6 @@ namespace {
             deviceId.c_str(), state.crossGpu ? "cross-GPU" : "same-GPU",
             state.multiplier, activeConfig().generator.c_str(),
             activeConfig().videoSafe ? ", video-safe" : "");
-        if (const char* inpaint = std::getenv("OPENFG_INPAINT");
-            inpaint && *inpaint && std::strcmp(inpaint, "0") != 0) {
-            logLine("%s experimental inpainting enabled (OPENFG_INPAINT)\n",
-                TAG);
-        }
 
         const std::string generatorName = activeConfig().generator;
         auto& generatorInstances = g_instances[fns.device];
