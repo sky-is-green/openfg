@@ -69,11 +69,15 @@ Performance mode first downsamples the colour frame to half resolution. There
 are RGBA8 and RGBA16F variants, so 10-bit and HDR swapchains get the faster
 path too.
 
-The luma pass currently uses FidelityFX's linear-SDR transfer function. That is
-correct for SDR and 10-bit linear content; a true HDR10/PQ source would need the
-layer to pass its transfer function and luminance range for ideal motion
-estimation. The existing openfg flow path also derives luma from the raw
-values, so this is not a regression, but it is a known limitation.
+The luma pass uses the swapchain colour space and the last
+`VkHdrMetadataEXT` values when the application sets them: SDR and non-HDR
+10-bit swapchains use FidelityFX's linear-SDR transfer, HDR10 PQ uses its PQ
+decode with the metadata max luminance (default 1000 nits), and
+`VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT` uses scRGB decode (default
+0..1000 nits). HLG, Dolby Vision and the OpenFG dense-flow path still derive
+luma from raw code values. Interpolation itself remains in code values, so
+this improves HDR motion estimation rather than making the whole synthesis
+linear-light.
 
 ## Static-UI mask
 
@@ -180,4 +184,6 @@ vendored here. The relevant pieces and why they are not a drop-in replacement:
   refinement or frame synthesis.
 
 The useful reference material is the FSR3 frame-generation swapchain's pacing
-and UI-composition design, not its model or binary distribution.
+and UI-composition design, not its model or binary distribution. See
+[GPUOPEN.md](GPUOPEN.md) for the wider GPUOpen organisation audit and
+integration candidates.

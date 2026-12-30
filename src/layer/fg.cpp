@@ -1329,6 +1329,34 @@ namespace {
                 "%s %s swapchain: half-float interpolation path\n", TAG,
                 hdr ? "HDR" : "10-bit");
 
+        // FidelityFX optical flow can decode PQ and scRGB before extracting
+        // luma. Use the swapchain colour space and the application's HDR
+        // metadata when available; other transfers keep the LDR code-value
+        // path. This only affects motion estimation luma, not interpolation.
+        openfg::HdrTransfer hdrTransfer{};
+        if (swapchain.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT ||
+            swapchain.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) {
+            hdrTransfer.function =
+                swapchain.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT
+                    ? 1U : 2U;
+            hdrTransfer.minLuminance = 0.0F;
+            hdrTransfer.maxLuminance = 1000.0F;
+            if (swapchain.hasHdrMetadata &&
+                swapchain.maxLuminance > 0.0F &&
+                swapchain.maxLuminance > swapchain.minLuminance) {
+                hdrTransfer.minLuminance =
+                    std::max(0.0F, swapchain.minLuminance);
+                hdrTransfer.maxLuminance = swapchain.maxLuminance;
+            }
+            if (activeConfig().debug) {
+                logLine("%s HDR luma transfer: %s, %.2f..%.2f nits%s\n",
+                    TAG,
+                    hdrTransfer.function == 1U ? "PQ" : "scRGB",
+                    hdrTransfer.minLuminance, hdrTransfer.maxLuminance,
+                    swapchain.hasHdrMetadata ? "" : " (default)");
+            }
+        }
+
         if (state.crossGpu && !fns.externalDmaBuf) {
             setError(state, "cross-GPU requested but VK_EXT_external_memory_dma_buf is unavailable");
             return false;
@@ -1383,7 +1411,8 @@ namespace {
             activeConfig().performanceMode,
             activeConfig().videoSafe,
             state.colorFormat,
-            generatorName
+            generatorName,
+            hdrTransfer
         );
 
         const auto fds = state.context->exportFds();
@@ -1653,6 +1682,19 @@ void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
     }
     std::lock_guard lock(g_mutex);
     g_swapchains[info.swapchain] = std::move(stored);
+}
+
+void setSwapchainHdrMetadata(
+    VkSwapchainKHR swapchain,
+    const VkHdrMetadataEXT& metadata
+) {
+    std::lock_guard lock(g_mutex);
+    auto it = g_swapchains.find(swapchain);
+    if (it == g_swapchains.end())
+        return;
+    it->second.hasHdrMetadata = true;
+    it->second.minLuminance = metadata.minLuminance;
+    it->second.maxLuminance = metadata.maxLuminance;
 }
 
 void removeSwapchain(VkDevice device, VkSwapchainKHR swapchain) {

@@ -126,7 +126,8 @@ Interpolator::Interpolator(
     bool performanceMode,
     bool videoSafe,
     vk::Format colorFormat,
-    Generator generator
+    Generator generator,
+    HdrTransfer hdrTransfer
 ) : m_dld(dld), m_physdev(physdev), m_device(device),
     m_extent(extent), m_loader(loader) {
     if (extent.width == 0 || extent.height == 0)
@@ -153,6 +154,7 @@ Interpolator::Interpolator(
     this->m_colorFormat = colorFormat;
     this->m_hdr = colorFormat != vk::Format::eR8G8B8A8Unorm;
     this->m_generator = generator;
+    this->m_hdrTransfer = hdrTransfer;
 
     constexpr vk::ImageUsageFlags INTERNAL_USAGE{
         vk::ImageUsageFlagBits::eStorage |
@@ -364,8 +366,11 @@ void Interpolator::createFfxResources() {
             // divergence is discarded (see analyzeFfx); later frames use the
             // detector normally.
             .frameIndex = 10,
-            .backbufferTransferFunction = 0,
-            .minMaxLuminance = { 1.0F, 1.0F }
+            .backbufferTransferFunction = this->m_hdrTransfer.function,
+            .minMaxLuminance = {
+                this->m_hdrTransfer.minLuminance,
+                this->m_hdrTransfer.maxLuminance
+            }
         };
         std::memcpy(bytes + size_t(level) * this->m_ffxCbStride, &cb, sizeof(cb));
     }

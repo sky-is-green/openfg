@@ -64,7 +64,8 @@ public:
         bool performanceMode,
         bool videoSafe = false,
         vk::Format colorFormat = vk::Format::eR8G8B8A8Unorm,
-        Generator generator = Generator::Flow
+        Generator generator = Generator::Flow,
+        HdrTransfer hdrTransfer = {}
     );
 
     [[nodiscard]] FileDescriptors exportFds() const;

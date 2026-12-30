@@ -331,6 +331,8 @@ namespace {
             getDeviceProc("vkCreateSwapchainKHR"));
         fns.destroySwapchain = reinterpret_cast<PFN_vkDestroySwapchainKHR>(
             getDeviceProc("vkDestroySwapchainKHR"));
+        fns.setHdrMetadata = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(
+            getDeviceProc("vkSetHdrMetadataEXT"));
         fns.queuePresent = reinterpret_cast<PFN_vkQueuePresentKHR>(
             getDeviceProc("vkQueuePresentKHR"));
         fns.waitForPresent = reinterpret_cast<PFN_vkWaitForPresentKHR>(
@@ -533,6 +535,25 @@ namespace {
             data->fns.destroySwapchain(device, swapchain, allocator);
     }
 
+    VKAPI_ATTR void VKAPI_CALL hookSetHdrMetadata(
+        VkDevice device,
+        uint32_t swapchainCount,
+        const VkSwapchainKHR* swapchains,
+        const VkHdrMetadataEXT* metadata
+    ) {
+        auto* data = getDeviceData(device);
+        if (!data)
+            return;
+        if (swapchains && metadata) {
+            for (uint32_t i = 0; i < swapchainCount; i++)
+                openfg_layer::setSwapchainHdrMetadata(
+                    swapchains[i], metadata[i]);
+        }
+        if (data->fns.setHdrMetadata)
+            data->fns.setHdrMetadata(
+                device, swapchainCount, swapchains, metadata);
+    }
+
     VKAPI_ATTR void VKAPI_CALL hookGetDeviceQueue(
         VkDevice device,
         uint32_t queueFamilyIndex,
@@ -680,6 +701,8 @@ namespace {
             return reinterpret_cast<PFN_vkVoidFunction>(hookCreateSwapchain);
         if (std::strcmp(name, "vkDestroySwapchainKHR") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(hookDestroySwapchain);
+        if (std::strcmp(name, "vkSetHdrMetadataEXT") == 0)
+            return reinterpret_cast<PFN_vkVoidFunction>(hookSetHdrMetadata);
         if (std::strcmp(name, "vkQueuePresentKHR") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(hookQueuePresent);
         if (std::strcmp(name, "vkGetDeviceQueue") == 0)

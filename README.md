@@ -994,8 +994,10 @@ panel has the same examples behind **Launch options**.
 - **Cross-GPU.** Same-vendor only. It removes work from the render card but
   adds two DMA-BUF copies and cross-device semaphore round-trips; it was
   slower than same-GPU in Helldivers 2 (119 vs 134 fps).
-- **HDR.** 10-bit and HDR swapchains use the RGBA16F path. HDR10 PQ is
-  interpolated in code values, not linear light.
+- **HDR.** 10-bit and HDR swapchains use the RGBA16F path. FidelityFX optical
+  flow decodes HDR10 PQ and scRGB luma using the swapchain colour space and
+  `VkHdrMetadataEXT` when present, but interpolation/thresholds remain in code
+  values, not linear light.
 
 ## Backends
 
@@ -1421,6 +1423,7 @@ Flatpak packages are not published yet.
 |---|---|
 | [docs/OPENFG-WHITEPAPER.md](docs/OPENFG-WHITEPAPER.md) | Full design and implementation paper |
 | [docs/FFX.md](docs/FFX.md) | FidelityFX backend, static-UI mask, measurements, licensing |
+| [docs/GPUOPEN.md](docs/GPUOPEN.md) | AMD GPUOpen suite audit, licences and integration candidates |
 | [docs/VISION-RESEARCH.md](docs/VISION-RESEARCH.md) | Own-flow/FX review, DLSS5/JEPA/RIFE options and licensing |
 | [docs/GPU-SUPPORT.md](docs/GPU-SUPPORT.md) | Vulkan requirements, vendor matrix, cross-GPU limitation |
 | [docs/LATENCY.md](docs/LATENCY.md) | Pacing modes, measured latency, generator cost |

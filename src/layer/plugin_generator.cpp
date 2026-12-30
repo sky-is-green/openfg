@@ -218,7 +218,8 @@ GeneratorContext::GeneratorContext(
     bool performanceMode,
     bool videoSafe,
     uint32_t colorFormat,
-    const std::string& generator
+    const std::string& generator,
+    openfg::HdrTransfer hdrTransfer
 ) {
     if (!instance.m_impl)
         throw std::runtime_error("generator instance is not initialized");
@@ -265,7 +266,8 @@ GeneratorContext::GeneratorContext(
             performanceMode,
             videoSafe,
             static_cast<vk::Format>(colorFormat),
-            builtinGenerator
+            builtinGenerator,
+            hdrTransfer
         );
     }
     m_impl = std::move(impl);

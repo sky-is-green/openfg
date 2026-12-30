@@ -248,7 +248,8 @@ Context::Context(
     bool performanceMode,
     bool videoSafe,
     vk::Format colorFormat,
-    Generator generator
+    Generator generator,
+    HdrTransfer hdrTransfer
 ) {
     const auto& vk{instance.m_impl->vk};
     const vk::Extent2D extent{width, height};
@@ -295,7 +296,8 @@ Context::Context(
         performanceMode,
         videoSafe,
         colorFormat,
-        generator
+        generator,
+        hdrTransfer
     )};
 
     auto pool{vkutil::createCommandPool(*vk.dld, *vk.device, vk.qfi, true)};

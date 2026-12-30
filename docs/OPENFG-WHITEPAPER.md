@@ -568,7 +568,10 @@ Performance: luma 1280×720 … 80×45; flow 160×90 … 10×6.
 
 1. **Prepare luma** — every source pixel becomes an R8 luma byte
    ($0.2126R+0.7152G+0.0722B$, clamped). The transfer function is linear SDR
-   for all content.
+   for SDR/non-HDR 10-bit swapchains; HDR10 PQ and EXTENDED_SRGB_LINEAR
+   swapchains use FidelityFX's PQ/scRGB decode with the captured HDR metadata
+   luminance (default 1000 nits). HLG/Dolby Vision and the OpenFG dense-flow
+   path still use raw code values.
 2. **Luminance pyramid** — SPD produces six mip levels.
 3. **SCD** — a 3×3-strata, 256-bin histogram and divergence score detect
    scene changes. The threshold is 0.45; the low four history bits are kept.
@@ -879,10 +882,12 @@ On the reference system, cross-GPU was slower than same-GPU in Helldivers 2
 
 If the swapchain uses a 10-bit format or an HDR colour space, the layer
 allocates RGBA16F source/destination images and converts with a nearest blit.
-No metadata, tone mapping or transfer-function conversion is applied.
-FidelityFX luma and the interpolation thresholds see code values; HDR10 PQ is
-therefore interpolated in code values, not linear light. The half-float path
-costs about 2% at 1440p in the harness. Alpha is forced to 1.0.
+No tone mapping or output transfer-function conversion is applied. FidelityFX
+optical-flow luma decodes HDR10 PQ / scRGB when the swapchain colour space and
+HDR metadata identify them (see §5.2), but interpolation and its thresholds
+still see code values; HDR10 PQ is therefore interpolated in code values, not
+linear light. The half-float path costs about 2% at 1440p in the harness.
+Alpha is forced to 1.0.
 
 ---
 
@@ -1448,8 +1453,9 @@ the claim would be most useful. This section separates the two.
 - **The quality controls are conservative.** The `[0.5,2]` blend clamp and
   the global cut guard trade temporal accuracy for stability. A time-dependent
   clamp would improve 4× cadence but would need a new quality gate.
-- **HDR is code-value interpolation.** HDR10 PQ is not linearised; the
-  thresholds are in code values, not nits.
+- **HDR is code-value interpolation.** FidelityFX optical-flow luma decodes
+  HDR10 PQ/scRGB for motion estimation, but the interpolated pixels and their
+  thresholds remain in code values, not nits.
 - **The UI mask is static and limited.** Moving or fading UI can still ghost,
   and the mask can mark static high-contrast background around moving objects
   (synthetic static PSNR drops from 46.39 to 45.43 dB for flow). Reverse-flow
@@ -1557,7 +1563,9 @@ the claim would be most useful. This section separates the two.
     ships MIT FSR3.1.6 frame generation with a Vulkan swapchain; it expects
     game motion vectors and depth and is a candidate for a future layer
     backend, not the capture scaler. FSR4.1.2 is a signed binary/ML
-    distribution and is outside the MIT-only boundary.
+    distribution and is outside the MIT-only boundary. The wider GPUOpen
+    suite audit, including FSR3's reusable inpainting idea, LPM and the
+    profiling tools, is in [GPUOPEN.md](GPUOPEN.md).
 
 ---
 

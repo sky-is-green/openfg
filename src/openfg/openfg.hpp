@@ -29,6 +29,16 @@ enum class Generator {
 /// (fg-lab) or from an embedded table (the layer).
 using ShaderLoader = std::function<std::vector<uint32_t>(std::string_view)>;
 
+/// Source colour encoding for FidelityFX optical-flow luma extraction.
+/// `function` uses the FidelityFX enumeration: 0 = linear/SDR code values,
+/// 1 = HDR10 PQ, 2 = scRGB. Luminance values are in nits and are only used
+/// for the PQ and scRGB transfers.
+struct HdrTransfer {
+    uint32_t function{0};
+    float minLuminance{0.0F};
+    float maxLuminance{1000.0F};
+};
+
 /// Push constants shared by every pass (48 bytes).
 struct PushConstants {
     uint32_t width;
@@ -67,7 +77,8 @@ public:
         bool performanceMode = false,
         bool videoSafe = false,
         vk::Format colorFormat = vk::Format::eR8G8B8A8Unorm,
-        Generator generator = Generator::Flow
+        Generator generator = Generator::Flow,
+        HdrTransfer hdrTransfer = {}
     );
     ~Interpolator();
 
@@ -211,6 +222,7 @@ private:
     vk::Format m_colorFormat{vk::Format::eR8G8B8A8Unorm};
     bool m_hdr{false};
     Generator m_generator{Generator::Flow};
+    HdrTransfer m_hdrTransfer{};
 
     std::array<vk::Extent2D, 6> m_levels{};
     std::array<Image, 6> m_lumaA{};

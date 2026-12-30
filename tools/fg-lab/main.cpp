@@ -54,6 +54,9 @@ namespace {
         bool performance{false};
         bool videoSafe{false};
         bool hdr{false};
+        uint32_t hdrTransferFunction{0};
+        float hdrMinLuminance{0.0F};
+        float hdrMaxLuminance{1000.0F};
         std::string generator{"flow"};
         float t{0.5F};
     };
@@ -494,6 +497,13 @@ OPTIONS:
                             passes, or the half-size FidelityFX pyramid)
         --video-safe        Fall back to the current frame on a hard cut
         --hdr               Use RGBA16F source/destination images
+        --hdr-transfer <MODE>
+                            FFX luma transfer: srgb, pq or scrgb (default:
+                            srgb)
+        --hdr-min-luminance <NITS>
+                            HDR minimum luminance for scRGB (default: 0)
+        --hdr-max-luminance <NITS>
+                            HDR maximum luminance for PQ/scRGB (default: 1000)
         --generator <NAME>  flow, ffx, blend or hold (default: flow)
 )";
     }
@@ -502,7 +512,7 @@ OPTIONS:
 int main(int argc, char** argv) {
     Options opts{};
 
-    const std::array<option, 24> GETOPT{{
+    const std::array<option, 27> GETOPT{{
         { "a", required_argument, nullptr, 'a' },
         { "b", required_argument, nullptr, 'b' },
         { "out", required_argument, nullptr, 'o' },
@@ -526,6 +536,9 @@ int main(int argc, char** argv) {
         { "generator", required_argument, nullptr, 13 },
         { "ffx-flow-level", required_argument, nullptr, 14 },
         { "ffx-luma", required_argument, nullptr, 15 },
+        { "hdr-transfer", required_argument, nullptr, 16 },
+        { "hdr-min-luminance", required_argument, nullptr, 17 },
+        { "hdr-max-luminance", required_argument, nullptr, 18 },
         { nullptr, 0, nullptr, 0 }
     }};
 
@@ -558,6 +571,22 @@ int main(int argc, char** argv) {
             case 13: opts.generator = optarg; break;
             case 14: opts.ffxFlowLevel = std::stoi(optarg); break;
             case 15: opts.ffxLumaLevel = std::stoi(optarg); break;
+            case 16: {
+                const std::string mode{optarg};
+                if (mode == "srgb" || mode == "sdr" || mode == "0")
+                    opts.hdrTransferFunction = 0;
+                else if (mode == "pq" || mode == "hdr10" || mode == "1")
+                    opts.hdrTransferFunction = 1;
+                else if (mode == "scrgb" || mode == "2")
+                    opts.hdrTransferFunction = 2;
+                else {
+                    std::cerr << "unknown HDR transfer: " << mode << "\n";
+                    return EXIT_FAILURE;
+                }
+                break;
+            }
+            case 17: opts.hdrMinLuminance = std::stof(optarg); break;
+            case 18: opts.hdrMaxLuminance = std::stof(optarg); break;
             default:
                 usage(argv[0]);
                 return EXIT_FAILURE;
@@ -649,7 +678,12 @@ int main(int argc, char** argv) {
             opts.performance,
             opts.videoSafe,
             colorFormat,
-            generator);
+            generator,
+            openfg::HdrTransfer{
+                opts.hdrTransferFunction,
+                opts.hdrMinLuminance,
+                opts.hdrMaxLuminance
+            });
 
         cmdbuf->begin({ .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit }, dld);
         const auto uploadA{opts.hdr ? rgba8ToHalf(frameA) : frameA};

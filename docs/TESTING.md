@@ -104,7 +104,9 @@ between them:
    3/OpenGL must reject the window immediately with a Vulkan-video explanation
    rather than attaching or crashing.
 8. **10-bit/HDR** — if available, play a 10-bit/HDR file with mpv; the log
-   should say `half-float interpolation path`.
+   should say `half-float interpolation path`, and with `debug = true` the
+   FFX path should log `HDR luma transfer` (PQ or scRGB) and the metadata or
+   default luminance range.
 9. **Live OSD and control** — with the test game running, open
    `openfg-osd` or use the tray. Confirm the OSD background is translucent and
    stays above the game, drag it, change opacity, then without restarting:
@@ -454,10 +456,11 @@ and:
   current timeline-semaphore handoff uses driver-private `OPAQUE_FD` handles.
 - Video is limited to Vulkan-presenting players. VLC 3/OpenGL has no Vulkan
   presentation path and is rejected by the picker with an explanation. 10-bit
-  and HDR swapchains
-  use the half-float path; HDR10 PQ is interpolated in code values, not
-  linear light. Test HDR with an HDR display and an HDR file. PTS-aware
-  cadence is not implemented; scene cuts are guarded by `safe = true`.
+  and HDR swapchains use the half-float path; FidelityFX flow luma decodes
+  HDR10 PQ/scRGB using the swapchain colour space and HDR metadata, while
+  interpolation remains in code values, not linear light. Test HDR with an
+  HDR display and an HDR file. PTS-aware cadence is not implemented; scene
+  cuts are guarded by `safe = true`.
 - Multiple swapchains on one device are supported (state is keyed by
   swapchain). A present queue that is not graphics/transfer-capable is still
   untested; report the application if it breaks that assumption.

@@ -25,6 +25,7 @@ struct LayerDeviceFns {
 
     PFN_vkCreateSwapchainKHR createSwapchain{};
     PFN_vkDestroySwapchainKHR destroySwapchain{};
+    PFN_vkSetHdrMetadataEXT setHdrMetadata{};
     PFN_vkQueuePresentKHR queuePresent{};
     PFN_vkWaitForPresentKHR waitForPresent{};
     PFN_vkGetDeviceQueue getDeviceQueue{};
@@ -73,6 +74,10 @@ struct SwapchainInfo {
     VkSwapchainKHR swapchain{};
     VkFormat format{VK_FORMAT_UNDEFINED};
     VkColorSpaceKHR colorSpace{VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    /// Last VkHdrMetadataEXT values, in nits, when the application set them.
+    bool hasHdrMetadata{};
+    float minLuminance{};
+    float maxLuminance{};
     VkExtent2D extent{};
     uint32_t queueFamily{UINT32_MAX};
     std::vector<VkImage> images;
@@ -96,6 +101,10 @@ bool presentTiming();
 std::string extraSwapchainImages();
 
 void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info);
+void setSwapchainHdrMetadata(
+    VkSwapchainKHR swapchain,
+    const VkHdrMetadataEXT& metadata
+);
 void removeSwapchain(VkDevice device, VkSwapchainKHR swapchain);
 void destroyDevice(VkDevice device);
 
