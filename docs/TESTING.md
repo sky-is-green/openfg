@@ -532,10 +532,12 @@ Neural upscaling is opt-in. To test the baseline guard, put a
 and run a headless static test: `openfg-scaler` should warn and print
 `filter: easu+rcas`. Set `neural_enabled = true` (with a matching model and
 gate) to use the configured hybrid path, or pass `--filter hybrid --model ...
---gate ...` explicitly. In `openfg Control`, the baseline group must not load
-a model while the neural group is unchecked; Check setup exercises the
-selected path on an animated synthetic test; Launch scaler passes explicit
-geometry/settings. GUI save/reload should round-trip all `[scaler]` keys, and
+--gate ...` explicitly. In `openfg Control`, the **Upscaler** page's baseline
+group must not load a model while the neural group is unchecked; Check setup
+exercises the selected path on an animated synthetic test; Launch scaler
+passes explicit geometry/settings. The left sidebar switches topics without
+scrolling through one long page; Home contains Games, presets and the
+**Upscale window…** quick action. GUI save/reload should round-trip all `[scaler]` keys, and
 `tools/test_openfg_config.py` covers that plus package discovery and argument
 construction without a GPU.
 

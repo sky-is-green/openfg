@@ -146,8 +146,32 @@ QWidget {
 }
 QMainWindow { background-color: #12161b; }
 QFrame#footer { background-color: #0e1217; border-top: 1px solid #2b333d; }
+QFrame#sidebar { background-color: #0e1217; border-right: 1px solid #2b333d; }
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget { background: #12161b; }
+QStackedWidget { background: #12161b; }
+QListWidget {
+    background-color: #0e1217;
+    border: 1px solid #2b333d;
+    border-radius: 5px;
+    color: #e6e8eb;
+    outline: 0;
+}
+QListWidget::item { padding: 5px 6px; border-radius: 4px; }
+QListWidget::item:selected { background-color: #1d2630; color: #f2f4f7; }
+QListWidget#nav { background: transparent; border: none; padding: 0; }
+QListWidget#nav::item {
+    padding: 9px 10px;
+    margin: 1px 0;
+    border-radius: 6px;
+    color: #aab3bf;
+}
+QListWidget#nav::item:hover { background: #1a1f26; color: #e6e8eb; }
+QListWidget#nav::item:selected {
+    background: #1d2630;
+    color: #f2f4f7;
+    border: 1px solid #2e4359;
+}
 QGroupBox {
     background-color: #1a1f26;
     border: 1px solid #2b333d;
@@ -1638,30 +1662,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.vrr_enabled = False
 
         outer = QtWidgets.QWidget()
-        outer_layout = QtWidgets.QVBoxLayout(outer)
+        outer_layout = QtWidgets.QHBoxLayout(outer)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         outer_layout.setSpacing(0)
 
-        central = QtWidgets.QWidget()
-        root = QtWidgets.QVBoxLayout(central)
-        root.setContentsMargins(18, 16, 18, 16)
-        root.setSpacing(14)
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(central)
-        outer_layout.addWidget(scroll, 1)
+        # Left topics sidebar
+        sidebar = QtWidgets.QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(216)
+        sidebar_layout = QtWidgets.QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(16, 18, 16, 14)
+        sidebar_layout.setSpacing(12)
+        outer_layout.addWidget(sidebar)
 
-        footer = QtWidgets.QFrame()
-        footer.setObjectName("footer")
-        footer_layout = QtWidgets.QVBoxLayout(footer)
-        footer_layout.setContentsMargins(18, 8, 18, 12)
-        footer_layout.setSpacing(6)
-        outer_layout.addWidget(footer)
-        self.setCentralWidget(outer)
-
-        header = QtWidgets.QHBoxLayout()
         titles = QtWidgets.QVBoxLayout()
         titles.setSpacing(0)
         title = QtWidgets.QLabel(
@@ -1671,29 +1684,131 @@ class MainWindow(QtWidgets.QMainWindow):
         title.setStyleSheet(
             "font-size:24px; font-weight:700; color:#f2f4f7;")
         subtitle = QtWidgets.QLabel("Frame generation for Vulkan")
-        subtitle.setStyleSheet("color:#9aa0a6; font-size:13px;")
+        subtitle.setStyleSheet("color:#9aa0a6; font-size:12px;")
         titles.addWidget(title)
         titles.addWidget(subtitle)
-        header.addLayout(titles)
-        header.addStretch(1)
+        sidebar_layout.addLayout(titles)
+
         version = QtWidgets.QLabel(VERSION)
         version.setStyleSheet(
             "color:#9ecbff; background:#1d2630; border:1px solid #2e4359; "
             "border-radius:9px; padding:3px 9px; font-size:11px; "
             "font-weight:600;")
-        header.addWidget(version, 0, QtCore.Qt.AlignTop)
-        root.addLayout(header)
+        sidebar_layout.addWidget(version, 0, QtCore.Qt.AlignLeft)
 
         path_label = QtWidgets.QLabel(
-            f"Config: {short_path(config_path())}  ·  "
-            "settings apply to newly started applications; attach a running "
-            "window from Games below")
+            f"Config: {short_path(config_path())}\n"
+            "Changes apply to newly started apps.")
+        path_label.setWordWrap(True)
+        path_label.setToolTip(str(config_path()))
         path_label.setStyleSheet("color:#7f8790; font-size:11px;")
-        root.addWidget(path_label)
+
+        nav_label = QtWidgets.QLabel("SETTINGS")
+        nav_label.setStyleSheet(
+            "color:#7f8790; font-size:10px; font-weight:700; "
+            "letter-spacing:1px;")
+        sidebar_layout.addWidget(nav_label)
+        self.nav = QtWidgets.QListWidget()
+        self.nav.setObjectName("nav")
+        self.nav.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.nav.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.nav.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.nav.setSpacing(2)
+        self.topics = (
+            ("home", "Home"),
+            ("frame", "Frame generation"),
+            ("upscaler", "Upscaler"),
+            ("overlay", "Overlay"),
+            ("hotkeys", "Hotkeys & OSD"),
+            ("diagnostics", "Diagnostics"),
+            ("plugins", "Plugins"),
+        )
+        for key, label in self.topics:
+            item = QtWidgets.QListWidgetItem(label)
+            item.setData(QtCore.Qt.UserRole, key)
+            self.nav.addItem(item)
+        sidebar_layout.addWidget(self.nav, 1)
+        sidebar_layout.addWidget(path_label)
+
+        # Right content area: one scrollable page per topic
+        right = QtWidgets.QWidget()
+        right_layout = QtWidgets.QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+        outer_layout.addWidget(right, 1)
+
+        self.pages = []
+        self.page_layouts = {}
+        self.page_stack = QtWidgets.QStackedWidget()
+
+        def make_page(key, title_text, subtitle_text):
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            content = QtWidgets.QWidget()
+            layout = QtWidgets.QVBoxLayout(content)
+            layout.setContentsMargins(22, 18, 22, 20)
+            layout.setSpacing(14)
+            page_title = QtWidgets.QLabel(title_text)
+            page_title.setStyleSheet(
+                "font-size:20px; font-weight:700; color:#f2f4f7;")
+            page_subtitle = QtWidgets.QLabel(subtitle_text)
+            page_subtitle.setWordWrap(True)
+            page_subtitle.setStyleSheet(
+                "color:#9aa0a6; font-size:12px;")
+            layout.addWidget(page_title)
+            layout.addWidget(page_subtitle)
+            scroll.setWidget(content)
+            self.pages.append((key, scroll))
+            self.page_layouts[key] = layout
+            return layout
+
+        home_page = make_page(
+            "home", "Home",
+            "Start frame generation, pick a game window and apply presets. "
+            "Frame generation and companion upscaling are separate features.")
+        frame_page = make_page(
+            "frame", "Frame generation",
+            "Frame-generation layer options: GPU, generator (including "
+            "installed generator plugins), multiplier, fill, activation gate "
+            "and video profile.")
+        upscaler_page = make_page(
+            "upscaler", "Upscaler",
+            "Companion openfg-scaler settings: EASU/RCAS baseline, "
+            "experimental neural upscaling, model packages and external "
+            "frameworks. Use Launch scaler to start it on a game window.")
+        overlay_page = make_page(
+            "overlay", "Overlay",
+            "In-game FPS overlay layout, items and theme.")
+        hotkeys_page = make_page(
+            "hotkeys", "Hotkeys & OSD",
+            "Live OSD helper and global shortcut bindings.")
+        diagnostics_page = make_page(
+            "diagnostics", "Diagnostics",
+            "Benchmark recording, logs and local support bundles.")
+        plugins_page = make_page(
+            "plugins", "Plugins",
+            "External framework plugins and model-package imports.")
+
+        for key, page_scroll in self.pages:
+            self.page_stack.addWidget(page_scroll)
+        right_layout.addWidget(self.page_stack, 1)
+
+        footer = QtWidgets.QFrame()
+        footer.setObjectName("footer")
+        footer_layout = QtWidgets.QVBoxLayout(footer)
+        footer_layout.setContentsMargins(18, 8, 18, 12)
+        footer_layout.setSpacing(6)
+        right_layout.addWidget(footer)
+        self.setCentralWidget(outer)
+
+        self.nav.currentRowChanged.connect(self._switch_page)
+        self.nav.setCurrentRow(0)
 
         # Master switch
         self.enabled = QtWidgets.QCheckBox(
-            "Auto-start configured games and profiles")
+            "Enable frame generation (auto-start saved games and profiles)")
         self.enabled.setChecked(self.config["enabled"])
         self.enabled.setStyleSheet(
             "font-size:14px; font-weight:600; padding:2px 0;")
@@ -1701,11 +1816,11 @@ class MainWindow(QtWidgets.QMainWindow):
             "Saved games, automatically detected video players and per-game "
             "profiles start frame generation when they launch. Live window "
             "attach in Games works even when this is off.")
-        root.addWidget(self.enabled)
+        home_page.addWidget(self.enabled)
 
         self.summary = QtWidgets.QLabel("")
         self.summary.setWordWrap(True)
-        root.addWidget(self.summary)
+        home_page.addWidget(self.summary)
 
         # Games picker and stored list
         games_group = QtWidgets.QGroupBox("Games")
@@ -1715,8 +1830,11 @@ class MainWindow(QtWidgets.QMainWindow):
             "video window. Frame generation starts live for that process and "
             "the game is saved to this list automatically; no need to find "
             "its .exe. Saved games start automatically on later launches when "
-            "Auto-start is on. Right-click a saved entry to set up its game "
-            "or video profile, attach it again or remove it."))
+            "With frame-generation auto-start enabled, saved entries start "
+            "automatically next launch. Right-click a saved entry to set up "
+            "its game or video profile, attach it again or remove it. Upscale "
+            "window starts the separate companion upscaler for a captured "
+            "window."))
         pick_row = QtWidgets.QHBoxLayout()
         pick_row.setSpacing(8)
         self.pick_game_button = QtWidgets.QPushButton("Pick game window…")
@@ -1731,6 +1849,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.detach_button.clicked.connect(self.stop_attached_game)
         self.detach_button.setEnabled(False)
         pick_row.addWidget(self.pick_game_button)
+        self.home_upscale_button = QtWidgets.QPushButton("Upscale window…")
+        self.home_upscale_button.setMinimumHeight(34)
+        self.home_upscale_button.setToolTip(
+            "Start the companion openfg-scaler for a game window using the "
+            "current Upscaler settings. Opens the capture dialog where you "
+            "choose the window and geometry.")
+        self.home_upscale_button.clicked.connect(self.open_scaler_launcher)
+        pick_row.addWidget(self.home_upscale_button)
         self.scan_steam_button = QtWidgets.QPushButton("Scan Steam library…")
         self.scan_steam_button.setToolTip(
             "Read-only scan of installed Steam/Proton library manifests to "
@@ -1766,7 +1892,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "profiles are full configs in ~/.config/openfg/profiles/; a "
             "profile overrides the defaults when enabled at the next game "
             "launch."))
-        root.addWidget(games_group)
+        home_page.addWidget(games_group)
         self.refresh_games_list()
 
         # Presets
@@ -1814,7 +1940,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Refresh fill targets the display refresh with fractional frame "
             "insertion; Always 2x generates on every real frame, even above "
             "the display refresh. Nothing is written until Save."), 3, 0, 1, 2)
-        root.addWidget(presets)
+        home_page.addWidget(presets)
 
         # Frame generation settings
         settings = QtWidgets.QGroupBox("Frame generation")
@@ -1926,7 +2052,7 @@ class MainWindow(QtWidgets.QMainWindow):
         settings_layout.addWidget(hint(
             "FFX falls back to OpenFG flow when the GPU lacks its requirements."))
 
-        root.addWidget(settings)
+        frame_page.addWidget(settings)
 
         # Companion scaler baseline (separate standalone app; no model needed)
         scaler_baseline = QtWidgets.QGroupBox(
@@ -1991,7 +2117,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "Changes apply to newly launched openfg-scaler processes (and to "
             "the next launch from the button above). The layer and running "
             "games are not affected."))
-        root.addWidget(scaler_baseline)
+        upscaler_page.addWidget(scaler_baseline)
 
         # Neural upscaling is a separate, explicit opt-in.
         neural_group = QtWidgets.QGroupBox(
@@ -2193,10 +2319,10 @@ class MainWindow(QtWidgets.QMainWindow):
         neural_buttons.addStretch(1)
         neural_panel_layout.addLayout(neural_buttons)
         neural_layout.addWidget(self.scaler_neural_panel)
-        root.addWidget(neural_group)
+        upscaler_page.addWidget(neural_group)
 
         # External framework plugins and import management
-        plugins_group = QtWidgets.QGroupBox("External frameworks & plugins")
+        plugins_group = QtWidgets.QGroupBox("External frameworks and plugins")
         plugins_layout = QtWidgets.QVBoxLayout(plugins_group)
         plugins_layout.addWidget(hint(
             "Plugins are shared libraries implementing the documented OpenFG "
@@ -2231,7 +2357,7 @@ class MainWindow(QtWidgets.QMainWindow):
         plugin_buttons.addWidget(refresh_plugins)
         plugin_buttons.addStretch(1)
         plugins_layout.addLayout(plugin_buttons)
-        root.addWidget(plugins_group)
+        plugins_page.addWidget(plugins_group)
 
         self._scaler_packages = []
         self._refresh_scaler_packages(select_current=True)
@@ -2400,7 +2526,7 @@ class MainWindow(QtWidgets.QMainWindow):
         overlay_actions.addWidget(self.overlay_compact_button)
         overlay_actions.addStretch(1)
         overlay_layout.addLayout(overlay_actions)
-        root.addWidget(overlay_group)
+        overlay_page.addWidget(overlay_group)
 
         for combo in (self.overlay_position, self.overlay_font,
                       self.overlay_detail, self.overlay_theme):
@@ -2504,7 +2630,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "are inserted. This controls efficiency, not input latency. "
             "2x adds the least display delay; 3x/4x add more."))
         gate_layout.addWidget(self.gate_panel)
-        root.addWidget(gate)
+        frame_page.addWidget(gate)
 
         self._gate_restore = None
         gate_on = (int(self.config["target_fps"]) != 0 or
@@ -2568,7 +2694,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "detected video players. Requires a Vulkan-presenting player; "
             "VLC 3/OpenGL is not visible to the Vulkan layer."
         ), 5, 0, 1, 2)
-        root.addWidget(video)
+        frame_page.addWidget(video)
 
         # Benchmarking and logs
         diagnostics = QtWidgets.QGroupBox("Benchmarking and logs")
@@ -2676,7 +2802,7 @@ class MainWindow(QtWidgets.QMainWindow):
             "change compositor pacing. Keep it separate from normal play. "
             "Benchmark files contain timings and process/display metadata only, "
             "no captured frames."))
-        root.addWidget(diagnostics)
+        diagnostics_page.addWidget(diagnostics)
 
         # Live OSD and global hotkeys
         live = QtWidgets.QGroupBox("Live OSD and hotkeys")
@@ -2726,7 +2852,7 @@ class MainWindow(QtWidgets.QMainWindow):
         live_actions.addWidget(osd_button)
         live_actions.addStretch(1)
         live_layout.addLayout(live_actions)
-        root.addWidget(live)
+        hotkeys_page.addWidget(live)
 
         # Status and buttons
         self.status = QtWidgets.QLabel("")
@@ -2780,7 +2906,8 @@ class MainWindow(QtWidgets.QMainWindow):
         buttons.addWidget(save_button)
         footer_layout.addLayout(buttons)
 
-        root.addStretch(1)
+        for page_layout in self.page_layouts.values():
+            page_layout.addStretch(1)
         self._wrap_tooltips()
 
         # Live state
@@ -2812,6 +2939,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._config_conflict_stamp = None
         self._live_timer.start()
         self._refresh_live_status()
+
+    def _switch_page(self, index: int) -> None:
+        if not hasattr(self, "page_stack"):
+            return
+        if 0 <= index < self.page_stack.count():
+            self.page_stack.setCurrentIndex(index)
 
     def _wrap_tooltips(self) -> None:
         for widget in self.findChildren(QtWidgets.QWidget):
@@ -3979,7 +4112,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_summary(self) -> None:
         if not self.enabled.isChecked():
-            text = ("Auto-start off; live window attach in Games still works.")
+            text = ("Frame-generation auto-start is off; Pick game window "
+                    "still attaches a running game live.")
             color = "#9aa0a6"
         else:
             multiplier = int(self.multiplier.currentData())

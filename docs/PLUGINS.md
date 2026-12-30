@@ -71,18 +71,19 @@ The manifest schema is implemented in `src/plugin/plugin_registry.cpp` and
 
 ## Installing and managing
 
-In **OpenFG Control**:
+In **OpenFG Control** (left sidebar → **Plugins** and **Upscaler**):
 
 - **Import plugin folder…** validates a folder, warns that plugins are native
   code, and copies it into `upscalers/<id>/` or `generators/<id>/` (id taken
   from the manifest). Replacing an existing plugin requires confirmation.
 - **Open plugins folder** opens the local plugin root.
 - **Refresh** rescans plugins and model packages.
-- Upscaler plugins appear in the neural **Framework** list; generator plugins
-  appear in the **Generator** list. Save applies them to new launches.
-- **Import…** next to **Installed package** copies a model package folder
-  (`model.ofg` + gate JSON) into the models folder. Hugging Face packages can
-  be dropped there directly as before.
+- Upscaler plugins appear in the Upscaler page **Framework** list; generator
+  plugins appear in the Frame generation page **Generator** list. Save applies
+  them to new launches.
+- **Import…** next to **Installed package** on the Upscaler page copies a model
+  package folder (`model.ofg` + gate JSON) into the models folder. Hugging Face
+  packages can be dropped there directly as before.
 
 From the command line:
 

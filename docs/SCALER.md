@@ -453,9 +453,9 @@ model/gate paths. This keeps people who do not want neural work, or whose GPU
 lacks the needed features, on the baseline. No model weights or game captures
 are bundled.
 
-`openfg Control` now separates the baseline and neural controls into two
-groups: **Companion scaler baseline · EASU + RCAS** (baseline filter and RCAS
-sharpness) and **Neural upscaling · experimental opt-in** (opt-in checkbox,
+`openfg Control`'s **Upscaler** page now separates the baseline and neural
+controls into two groups: **Companion scaler baseline · EASU + RCAS** (baseline
+filter and RCAS sharpness) and **Neural upscaling · experimental opt-in** (opt-in checkbox,
 package selector scanning `~/.local/share/openfg/models` or
 `OPENFG_MODELS_DIR`, model/gate browse, detected scale/package status, preset,
 max neural area, detail gain, neural sharpen, flicker weight and tile size).

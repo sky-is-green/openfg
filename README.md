@@ -81,10 +81,15 @@ the layer for one process.
 
 ## Control panel
 
-`openfg-gui` edits the same file. It includes presets, the activation gate, a
-GPU capability probe, video/profile settings, a **Games** panel for
-click-to-window live attachment, an **In-game overlay** customization section
-and a live summary of the effective mode. The controls run as a single
+`openfg-gui` edits the same file. Settings are grouped into pages selected
+from the left sidebar: **Home** (enable frame generation, Games quick-attach
+list and presets), **Frame generation** (GPU, generator including installed
+generator plugins, multiplier, fill, activation gate and video profile),
+**Upscaler** (companion scaler EASU/RCAS baseline, opt-in neural upscaling,
+external frameworks and launch/check controls), **Overlay**, **Hotkeys & OSD**,
+**Diagnostics** and **Plugins**. Home includes prominent **Pick game window…**
+and **Upscale window…** buttons; the latter starts the separate companion
+scaler using the current Upscaler settings. The controls run as a single
 instance: reopening `openfg-gui`, the tray's **Open Control Panel**, or the
 OSD's panel/pick buttons brings up the existing window instead of starting
 another OpenFG process.
@@ -810,9 +815,9 @@ interface, so model work can be iterated outside the OpenFG tree:
   select as `openfg.generator = "plugin:<id>"`. They own a Vulkan device and
   export the same source/destination images and timeline semaphore as the
   built-in backend; missing/broken plugins fall back to passthrough.
-- OpenFG Control has an **External frameworks & plugins** section with
-  **Open plugins folder**, **Import plugin folder…**, **Refresh**, and model
-  package **Import…**. Plugins and model packages are validated and copied
+- OpenFG Control has a **Plugins** page with **Open plugins folder**,
+  **Import plugin folder…**, **Refresh**, and model package **Import…** on the
+  Upscaler page. Plugins and model packages are validated and copied
   locally; existing installs require confirmation to replace.
 - `openfg-cli plugins list|validate|install PATH|path` manages the same
   folders. See [`docs/PLUGINS.md`](docs/PLUGINS.md) for the manifest schema,
