@@ -12,7 +12,7 @@ extern "C" {
 /* C ABI used by the patched Gamescope compositor. All functions are called
  * from the compositor thread; the caller keeps the VkInstance, physical
  * device, logical device and queue alive for the lifetime of the upscaler. */
-#define OPENFG_GAMESCOPE_ABI_VERSION 2u
+#define OPENFG_GAMESCOPE_ABI_VERSION 3u
 
 typedef struct OpenfgGamescopeUpscaler OpenfgGamescopeUpscaler;
 
@@ -66,6 +66,12 @@ typedef struct OpenfgGamescopeOptions {
      * resolved through the normal OpenFG upscaler plugin registry. */
     uint32_t mode;
     const char* plugin_id;
+    /* Number of output/frame slots for non-blocking composition (hybrid and
+     * baseline; default 1). deferred_gate records the hybrid motion gate into
+     * the compositor command buffer and applies its results one frame later,
+     * avoiding a synchronous gate readback wait on the compositor thread. */
+    uint32_t frame_ring_size;
+    uint32_t deferred_gate;
 } OpenfgGamescopeOptions;
 
 uint32_t openfg_gamescope_abi_version(void);
@@ -87,7 +93,9 @@ uint32_t openfg_gamescope_scale(OpenfgGamescopeUpscaler* upscaler);
  * input view and image stay in VK_IMAGE_LAYOUT_GENERAL. input_image is needed
  * by plugin mode and may be VK_NULL_HANDLE for other modes.
  * wait_semaphore/wait_value are optional timeline dependencies (the
- * compositor's acquire point). */
+ * compositor's acquire point). In deferred-gate mode, gate_complete says the
+ * previous command containing the recorded gate has completed, and
+ * record_gate permits recording this frame's gate pass in record(). */
 int openfg_gamescope_prepare(
     OpenfgGamescopeUpscaler* upscaler,
     VkImageView input_view,
@@ -99,6 +107,8 @@ int openfg_gamescope_prepare(
     VkFormat format,
     VkSemaphore wait_semaphore,
     uint64_t wait_value,
+    uint32_t gate_complete,
+    uint32_t record_gate,
     uint64_t timestamp_ns,
     char* error_buffer,
     size_t error_buffer_size);
@@ -120,6 +130,13 @@ VkImageView openfg_gamescope_output_view(OpenfgGamescopeUpscaler* upscaler);
 VkFormat openfg_gamescope_output_format(OpenfgGamescopeUpscaler* upscaler);
 uint32_t openfg_gamescope_output_width(OpenfgGamescopeUpscaler* upscaler);
 uint32_t openfg_gamescope_output_height(OpenfgGamescopeUpscaler* upscaler);
+/* Frame-ring queries for non-blocking compositor output reuse. */
+uint32_t openfg_gamescope_frame_ring_size(OpenfgGamescopeUpscaler* upscaler);
+uint32_t openfg_gamescope_next_frame_slot(OpenfgGamescopeUpscaler* upscaler);
+uint32_t openfg_gamescope_current_frame_slot(OpenfgGamescopeUpscaler* upscaler);
+/* Hybrid deferred-gate state after prepare(): bit 0 = previous gate results
+ * were consumed, bit 1 = record() will record a gate pass for this frame. */
+uint32_t openfg_gamescope_gate_status(OpenfgGamescopeUpscaler* upscaler);
 int openfg_gamescope_hybrid_active(OpenfgGamescopeUpscaler* upscaler);
 uint32_t openfg_gamescope_selected_tiles(OpenfgGamescopeUpscaler* upscaler);
 uint32_t openfg_gamescope_moving_tiles(OpenfgGamescopeUpscaler* upscaler);

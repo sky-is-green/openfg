@@ -39,7 +39,7 @@ design.
 | **HUD** | Static-UI mask removes doubled HUD text on generated frames; customizable translucent FPS overlay (position, items, detail, opacity, scale, built-in fonts) |
 | **Controls** | TOML config, `OPENFG_*` overrides, CLI, Qt control panel, translucent live OSD, global hotkeys, live runtime control, profile templates/export/import, read-only Steam/Proton library discovery and local redacted support bundles |
 | **Benchmark/telemetry** | Live p50/p95/p99, 1%/0.1% lows, jitter, overhead and per-mode buckets; per-frame CSV and JSON summary with partial checkpoints |
-| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional, opt-in v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump; optional patched-Gamescope compositor backend (`--filter openfg`, preemptive upscaling, dedicated gate queue, screenshot/PipeWire stream integration, EASU/RCAS baselines, full-frame `.ofg` v1 neural, external `plugin:<id>` bridge) with Backend=`auto` defaulting to Gamescope when available |
+| **Companion scaler** | `openfg-scaler`: PipeWire ScreenCast window/monitor capture over DMA-BUF, EASU/RCAS, optional, opt-in v7 EASU-anchored residual hybrid at x2/x3/x4 on a fine 16px grid (fine temporal-motion scheduling, DCT detail attention, region-growing selection, tuning controls), SDL3 fullscreen presenter, click-through overlay, headless dump; optional patched-Gamescope compositor backend (`--filter openfg`, preemptive upscaling, non-blocking 3-slot output ring, deferred cross-frame hybrid gate selection, screenshot/PipeWire stream integration, EASU/RCAS baselines, full-frame `.ofg` v1 neural, external `plugin:<id>` bridge) with Backend=`auto` defaulting to Gamescope when available |
 | **Tooling** | `fg-lab`, `scaler-lab`, `scaler-gpu`, model-contract validator, synthetic benchmarks, HUD regression, log reports, GPU probe |
 | **Plugins** | Manifest-validated external framework plugins: upscaler ABI (portable CPU RGBA8 bridge, selectable as `plugin:<id>`) and in-process frame-generator ABI (external-memory/timeline backend, `generator = "plugin:<id>"`), with Control/CLI import, validation and docs |
 
@@ -1123,10 +1123,11 @@ Companion scaler:
       OpenFG hybrid upscaler, EASU/RCAS baselines (any output ratio),
       full-frame `.ofg` v1 neural upscaling, external `plugin:<id>` support
       over the CPU RGBA8 bridge, tuning options, dedicated queue, preemptive
-      upscaling, screenshot/PipeWire stream integration and Control/CLI
-      Backend selection (`auto` defaults to Gamescope when available); fully
-      asynchronous gate selection, an output-image ring and an upstreamable
-      generic Gamescope hook remain follow-up work.
+      upscaling, deferred cross-frame hybrid gate selection, an output-image
+      ring, screenshot/PipeWire stream integration and Control/CLI Backend
+      selection (`auto` defaults to Gamescope when available); asynchronous
+      plugin scheduling and an upstreamable generic Gamescope hook remain
+      follow-up work.
 - [ ] Integer scaling, configurable aspect policy and explicit
       `SPA_DATA_SyncObj` synchronization.
 - [ ] HDR and VRR in the capture/present path.

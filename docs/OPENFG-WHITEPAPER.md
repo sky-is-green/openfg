@@ -1517,11 +1517,12 @@ the claim would be most useful. This section separates the two.
   a universal real-game model. Native resolution remains the reference.
 - **Not that the scaler is ready for every game.** Broader real-game capture,
   HUD coverage, HDR/VRR, explicit sync, faster v7 convolution kernels and the
-  Gamescope backend's fully asynchronous gate/plugin scheduling/upstreaming
-  remain open; a local patched Gamescope 3.17.4 prototype with `--filter
-  openfg` (baseline, hybrid, full-frame neural, plugin bridge, dedicated
-  queue, preemptive upscaling, screenshots/stream, Backend auto selection) now
-  exists under `tools/scaler-gamescope/` and needs no Gamescope PR to use.
+  Gamescope backend's asynchronous plugin scheduling/upstreaming remain open;
+  a local patched Gamescope 3.17.4 prototype with `--filter openfg`
+  (baseline, hybrid, deferred cross-frame gate selection, output ring,
+  full-frame neural, plugin bridge, dedicated queue, preemptive upscaling,
+  screenshots/stream, Backend auto selection) now exists under
+  `tools/scaler-gamescope/` and needs no Gamescope PR to use.
 
 ---
 
@@ -1552,13 +1553,13 @@ the claim would be most useful. This section separates the two.
 10. **A Gamescope-style backend.** A self-contained Gamescope 3.17.4 patch
     prototype exists on the experimental branch (`--filter openfg`,
     baseline/hybrid/full-frame neural/plugin modes, tuning options, dedicated
-    queue, preemptive upscaling, screenshot/stream path and Control/CLI
-    Backend selection with auto preference). Fully asynchronous gate/plugin
-    scheduling, output-image ringing and an upstreamable generic upscaler
-    hook remain; the local patch works without a Gamescope PR. The nested
-    compositor remains the recommended long-term path for input, VRR/HDR and
-    capture cost; the PipeWire ScreenCast path is the drop-in
-    preview/fallback.
+    queue, preemptive upscaling, deferred cross-frame hybrid gate selection,
+    output-image ring, screenshot/stream path and Control/CLI Backend
+    selection with auto preference). Asynchronous plugin scheduling and an
+    upstreamable generic upscaler hook remain; the local patch works without a
+    Gamescope PR. The nested compositor remains the recommended long-term path
+    for input, VRR/HDR and capture cost; the PipeWire ScreenCast path is the
+    drop-in preview/fallback.
 11. **Explicit PipeWire synchronization.** Wait on `SPA_DATA_SyncObj` rather
     than relying on buffer ownership and implicit ordering.
 12. **A real-game neural quality gate.** The package and fixed test vector

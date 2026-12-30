@@ -43,8 +43,11 @@ Options:
 Set OPENFG_GAMESCOPE_BIN to a patched Gamescope binary, and
 OPENFG_GAMESCOPE_LIB to libopenfg_gamescope_upscaler.so when it is not in the
 dynamic loader search path. OPENFG_GAMESCOPE_MODEL / OPENFG_GAMESCOPE_GATE
-also supply the model and gate paths. Plugins are discovered through the normal
-OpenFG registry (OPENFG_PLUGINS_DIR or ~/.local/share/openfg/plugins).
+also supply the model and gate paths. OPENFG_GAMESCOPE_RING controls the
+hybrid/baseline output ring (default 3); OPENFG_GAMESCOPE_DEFERRED_GATE=0
+disables cross-frame deferred hybrid gate selection for compatibility testing.
+Plugins are discovered through the normal OpenFG registry
+(OPENFG_PLUGINS_DIR or ~/.local/share/openfg/plugins).
 
 Examples:
   openfg-scaler --render 1280x720 --filter fsr -- %command%

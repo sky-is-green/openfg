@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace openfg::scaler {
 
@@ -17,7 +18,8 @@ public:
         vk::Extent2D input,
         vk::Extent2D output,
         bool sharpening,
-        float sharpness
+        float sharpness,
+        uint32_t frameRingSize = 1
     );
     ~EasuUpscaler() override;
 
@@ -27,9 +29,21 @@ public:
         vk::ImageView input,
         vk::Extent2D inputExtent
     ) override;
-    vk::ImageView view() const override { return *outputView_; }
-    vk::Image image() const { return *outputImage_; }
+    /// Record into a specific frame-ring slot. The slot must be free of
+    /// in-flight GPU work (or protected by the caller's queue ordering).
+    void recordSlot(
+        vk::CommandBuffer command,
+        vk::ImageView input,
+        vk::Extent2D inputExtent,
+        uint32_t slot
+    );
+    vk::ImageView view() const override;
+    vk::Image image() const override;
     vk::Extent2D outputExtent() const override { return outputExtent_; }
+
+    uint32_t frameRingSize() const { return frameRingSize_; }
+    uint32_t currentSlot() const { return currentSlot_; }
+    uint32_t nextSlot() const { return nextSlot_; }
 
 private:
     struct PushConstants {
@@ -40,31 +54,39 @@ private:
         std::array<uint32_t, 4> sample{};
     };
 
+    struct Slot {
+        vk::UniqueImage outputImage;
+        vk::UniqueDeviceMemory outputMemory;
+        vk::UniqueImageView outputView;
+        vk::UniqueDescriptorPool easuPool;
+        vk::DescriptorSet easuSet;
+        vk::UniqueDescriptorPool rcasPool;
+        vk::DescriptorSet rcasSet;
+        bool initialized{false};
+    };
+
     void createImages();
     void destroyImages();
-    void updateEasuSet(vk::ImageView input);
+    void updateEasuSet(uint32_t slot, vk::ImageView input);
 
     Runtime& runtime_;
     vk::Extent2D inputExtent_{};
     vk::Extent2D outputExtent_{};
     bool sharpening_{false};
     float sharpness_{0.0F};
-    bool initialized_{false};
+    uint32_t frameRingSize_{1};
+    uint32_t nextSlot_{};
+    uint32_t currentSlot_{};
 
     vk::UniqueImage intermediateImage_;
     vk::UniqueDeviceMemory intermediateMemory_;
     vk::UniqueImageView intermediateView_;
-    vk::UniqueImage outputImage_;
-    vk::UniqueDeviceMemory outputMemory_;
-    vk::UniqueImageView outputView_;
+    bool intermediateInitialized_{false};
+    std::vector<Slot> slots_;
 
     vk::UniqueSampler sampler_;
     vk::UniqueDescriptorSetLayout setLayout_;
     vk::UniquePipelineLayout pipelineLayout_;
-    vk::UniqueDescriptorPool easuPool_;
-    vk::DescriptorSet easuSet_;
-    vk::UniqueDescriptorPool rcasPool_;
-    vk::DescriptorSet rcasSet_;
     vk::UniquePipeline easuPipeline_;
     vk::UniquePipeline rcasPipeline_;
 };

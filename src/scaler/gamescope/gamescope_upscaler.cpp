@@ -110,6 +110,9 @@ extern "C" OpenfgGamescopeUpscaler* openfg_gamescope_create(
 
         const float sharpness = options->sharpness >= 0.0F
             ? std::min(options->sharpness, 20.0F) : 4.0F;
+        const uint32_t ringSize = std::min<uint32_t>(8,
+            std::max<uint32_t>(1,
+                options->frame_ring_size ? options->frame_ring_size : 1U));
         const std::string preset = options->preset ? options->preset : "";
         const uint32_t tileSize = options->tile_size >= 8
             ? options->tile_size : 16;
@@ -125,7 +128,7 @@ extern "C" OpenfgGamescopeUpscaler* openfg_gamescope_create(
             result->upscaler =
                 std::make_unique<openfg::scaler::EasuUpscaler>(
                     *result->runtime, vk::Extent2D{2, 2},
-                    vk::Extent2D{2, 2}, sharpening, sharpness);
+                    vk::Extent2D{2, 2}, sharpening, sharpness, ringSize);
             return result.release();
         }
 
@@ -187,6 +190,8 @@ extern "C" OpenfgGamescopeUpscaler* openfg_gamescope_create(
             ? options->activity_ms : 120.0F;
         hybridOptions.tileSize = tileSize;
         hybridOptions.asyncPrepare = false;
+        hybridOptions.frameRingSize = ringSize;
+        hybridOptions.deferredGate = options->deferred_gate != 0;
         hybridOptions.debugTiles = options->debug_tiles != 0;
         if (options->debug_csv)
             hybridOptions.debugCsvPath = options->debug_csv;
@@ -254,6 +259,8 @@ extern "C" int openfg_gamescope_prepare(
     VkFormat format,
     VkSemaphore wait_semaphore,
     uint64_t wait_value,
+    uint32_t gate_complete,
+    uint32_t record_gate,
     uint64_t timestamp_ns,
     char* error_buffer,
     size_t error_buffer_size)
@@ -277,6 +284,8 @@ extern "C" int openfg_gamescope_prepare(
         frame.extent = inputExtent;
         frame.format = vk::Format(format);
         frame.timestampNs = timestamp_ns;
+        frame.gateComplete = gate_complete != 0;
+        frame.recordGate = record_gate != 0;
         if (wait_semaphore && wait_value != 0) {
             frame.gateSemaphore = vk::Semaphore(wait_semaphore);
             frame.gateValue = wait_value;
@@ -376,6 +385,71 @@ extern "C" uint32_t openfg_gamescope_output_height(
     if (!upscaler || !upscaler->upscaler)
         return 0;
     return upscaler->upscaler->outputExtent().height;
+}
+
+extern "C" uint32_t openfg_gamescope_frame_ring_size(
+    OpenfgGamescopeUpscaler* upscaler)
+{
+    if (!upscaler || !upscaler->upscaler)
+        return 1;
+    if (upscaler->mode == OPENFG_GAMESCOPE_MODE_BASELINE) {
+        if (const auto* baseline =
+                dynamic_cast<openfg::scaler::EasuUpscaler*>(
+                    upscaler->upscaler.get()))
+            return baseline->frameRingSize();
+        return 1;
+    }
+    if (upscaler->hybrid)
+        return upscaler->hybrid->frameRingSize();
+    return 1;
+}
+
+extern "C" uint32_t openfg_gamescope_next_frame_slot(
+    OpenfgGamescopeUpscaler* upscaler)
+{
+    if (!upscaler || !upscaler->upscaler)
+        return 0;
+    if (upscaler->mode == OPENFG_GAMESCOPE_MODE_BASELINE) {
+        if (const auto* baseline =
+                dynamic_cast<openfg::scaler::EasuUpscaler*>(
+                    upscaler->upscaler.get()))
+            return baseline->nextSlot();
+        return 0;
+    }
+    if (upscaler->hybrid)
+        return upscaler->hybrid->nextFrameSlot();
+    return 0;
+}
+
+extern "C" uint32_t openfg_gamescope_current_frame_slot(
+    OpenfgGamescopeUpscaler* upscaler)
+{
+    if (!upscaler || !upscaler->upscaler)
+        return 0;
+    if (upscaler->mode == OPENFG_GAMESCOPE_MODE_BASELINE) {
+        if (const auto* baseline =
+                dynamic_cast<openfg::scaler::EasuUpscaler*>(
+                    upscaler->upscaler.get()))
+            return baseline->currentSlot();
+        return 0;
+    }
+    if (upscaler->hybrid)
+        return upscaler->hybrid->currentFrameSlot();
+    return 0;
+}
+
+extern "C" uint32_t openfg_gamescope_gate_status(
+    OpenfgGamescopeUpscaler* upscaler)
+{
+    if (!upscaler || !upscaler->hybrid ||
+        !upscaler->hybrid->deferredGate())
+        return 0;
+    uint32_t status = 0;
+    if (upscaler->hybrid->gateConsumed())
+        status |= 1U;
+    if (upscaler->hybrid->gateWillRecord())
+        status |= 2U;
+    return status;
 }
 
 extern "C" int openfg_gamescope_hybrid_active(

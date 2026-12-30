@@ -21,6 +21,11 @@ struct Frame {
     uint64_t timestampNs{};
     vk::Semaphore gateSemaphore{};
     uint64_t gateValue{};
+    /// Deferred/cross-frame gate scheduling hints for compositor backends.
+    /// gateComplete: the previous frame's recorded gate command has finished.
+    /// recordGate: allow recording this frame's gate pass in record().
+    bool gateComplete{false};
+    bool recordGate{false};
 };
 
 /// Capture backends produce frames at the game/render resolution. The

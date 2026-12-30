@@ -64,29 +64,32 @@ Implemented in `openfg-scaler`:
   Gamescope 3.17.4 patch adding `--filter openfg` plus baseline
   (`--openfg-baseline`, `--openfg-easu-only`), full-frame neural
   (`--openfg-neural`), external plugin (`--openfg-plugin ID`) and tuning
-  options. Gate preparation and plugin readback/upload use a second queue in
-  the compositor's queue family when available; preemptive upscaling is
-  enabled for OpenFG, previous OpenFG composite sequences are tracked for safe
-  output-image reuse, and Gamescope's `vulkan_screenshot()`/PipeWire stream
-  path runs OpenFG too. Hybrid neural refinement requires an exact 2x/3x/4x
-  model scale; other output ratios use the EASU/RCAS baseline inside OpenFG.
-  Full-frame neural requires a v1 spatial `.ofg` model at exact model scale;
-  v2 residual models are rejected with a clear error (use hybrid). External
-  plugins use the portable CPU RGBA8 bridge (synchronous readback, host
-  process and upload on the OpenFG queue). SDR RGBA8/BGRA8 input is supported;
-  HDR/10-bit, YCbCr and library/model/gate/record errors fall back to
-  Gamescope's built-in EASU/RCAS. Gate selection and the v1 plugin bridge
-  still wait synchronously on their CPU readback fences before recording the
-  frame; fully asynchronous cross-frame selection and an output-image ring are
-  follow-up work. OpenFG Control exposes a Backend selector (`auto` defaults
-  to Gamescope when available, otherwise standalone; `gamescope` and
-  `standalone` force one) and supports hybrid, neural, plugin and baseline
-  filters on both backends. See
+  options. Hybrid selection is deferred cross-frame: the gate motion pass is
+  recorded into the compositor command buffer and its results are consumed a
+  frame later, so the compositor thread never waits on a gate fence (debug CSV
+  `wait_ms = 0`). Hybrid and baseline use a 3-slot output-frame ring
+  (`OPENFG_GAMESCOPE_RING`, default 3) with per-slot outputs, host buffers and
+  descriptors; Gamescope waits only when a ring slot is still in flight.
+  Preemptive upscaling is enabled for OpenFG, and Gamescope's
+  `vulkan_screenshot()`/PipeWire stream path runs OpenFG too. Hybrid neural
+  refinement requires an exact 2x/3x/4x model scale; other output ratios use
+  the EASU/RCAS baseline inside OpenFG. Full-frame neural requires a v1
+  spatial `.ofg` model at exact model scale; v2 residual models are rejected
+  with a clear error (use hybrid). External plugins use the portable CPU RGBA8
+  bridge (synchronous readback, host process and upload on the OpenFG queue).
+  SDR RGBA8/BGRA8 input is supported; HDR/10-bit, YCbCr and
+  library/model/gate/record errors fall back to Gamescope's built-in
+  EASU/RCAS. `OPENFG_GAMESCOPE_DEFERRED_GATE=0` and
+  `OPENFG_GAMESCOPE_RING=1` retain the synchronous single-slot/separate-queue
+  paths for compatibility testing. OpenFG Control exposes a Backend selector
+  (`auto` defaults to Gamescope when available, otherwise standalone;
+  `gamescope` and `standalone` force one) and supports hybrid, neural, plugin
+  and baseline filters on both backends. See
   [`tools/scaler-gamescope/README.md`](../tools/scaler-gamescope/README.md).
 
 Not in this slice: HDR/VRR in the standalone capture/present path, explicit
-PipeWire sync, fully asynchronous Gamescope gate selection/plugin bridge
-output ringing, a Vulkan-native plugin ABI, and further neural convolution
+PipeWire sync, an asynchronous Gamescope plugin bridge (the v1 CPU bridge is
+still synchronous), a Vulkan-native plugin ABI, and further neural convolution
 kernel work (the FP16/register-tiled v7 sparse runtime is now 2.74/1.23/1.29
 ms GPU p50, still above the PyTorch 6%-patch proxy). Real-game debug and clean
 passes have been run manually; automated game validation and HUD/UI coverage
@@ -271,11 +274,18 @@ inside the compositor.
   library/model/gate/plugin/record errors fall back to Gamescope's built-in
   EASU/RCAS.
 - Preemptive upscaling is enabled for `OPENFG` commits with the commit
-  acquire point carried into the prepare wait. OpenFG tracks its last
-  submitted composite sequence so its single reusable output image is not
-  overwritten while still in flight. Gamescope's `vulkan_screenshot()` path,
-  including PipeWire stream output and all-real-layers screenshots, runs the
-  OpenFG composite too.
+  acquire point carried into the prepare wait. Hybrid/baseline replace the
+  previous single output image with a configurable frame ring (default 3
+  slots): `EasuUpscaler`, `NeuralTileRenderer` and `MaskRenderer` each ring
+  their per-frame output images, host-written buffers (active/indirect/mask),
+  and descriptor sets, while heavy neural planes/weights stay shared and are
+  ordered by compute barriers. The compositor tracks one completion sequence
+  per slot and only waits if a slot is reused while still in flight; hybrid
+  gate results are deferred one frame via a gate recorded into the same
+  compositor command, read once the completion counter confirms it finished.
+  Gamescope's `vulkan_screenshot()` path, including PipeWire stream output and
+  all-real-layers screenshots, runs the OpenFG composite too; screenshots skip
+  recording a new gate pass so they cannot perturb the game frame schedule.
 - This is the recommended core because it solves the hard capture, input and
   display problems in one place. Stock Gamescope remains usable with its
   built-in FSR/NIS/SGSR filters through the wrapper. OpenFG Control's
@@ -283,13 +293,14 @@ inside the compositor.
   "standalone"`; `auto` prefers Gamescope when the wrapper, patched Gamescope
   and OpenFG library are present and the filter is supported, otherwise it
   uses the standalone PipeWire overlay.
-- Remaining prototype limits: the gate selection CPU readback and the v1
-  plugin bridge are still synchronous fence waits on the paint/commit thread
-  (their GPU work is on a dedicated queue); external plugins run inference on
-  the CPU through the portable RGBA8 bridge; the library mapping is not
-  `dlclose`d on exit; the integration is not yet upstreamed as a generic
-  Gamescope hook. The local patch is self-contained and does not require a
-  Gamescope PR to use.
+- Remaining prototype limits: hybrid gate selection is one frame deferred and
+  its CPU scoring pass still runs on the compositor thread after the previous
+  gate command completes (no fence wait); the v1 plugin bridge remains a
+  synchronous readback/process/upload path on the paint/commit thread; external
+  plugins run inference on the CPU through the portable RGBA8 bridge; the
+  library mapping is not `dlclose`d on exit; the integration is not yet
+  upstreamed as a generic Gamescope hook. The local patch is self-contained
+  and does not require a Gamescope PR to use.
 - Build, wrapper options, tuning flags and validation details are in
   [`tools/scaler-gamescope/`](../tools/scaler-gamescope/README.md). The
   wrapper's stock-Gamescope path uses Gamescope's built-in FSR/NIS/SGSR to
@@ -723,6 +734,11 @@ permissively licensed benchmark.
     screenshot matched the matching hybrid reference frame at PSNR 48.35 dB
     versus 13.10 dB for the other frame and 47.21 dB for EASU-only. The
     remaining difference is localized to tile-selection history differences.
+    With the deferred gate + 3-slot ring active, a slow alternating run matched
+    the matching hybrid reference at 48.25 dB versus 13.10 dB for the wrong
+    frame; debug CSV reported `wait_ms = 0` (max selection CPU ~0.52 ms).
+    Sync fallbacks (`RING=1, DEFERRED_GATE=0` and ring 3 with deferred gate
+    off) also matched (48.35 / 48.27 dB).
   - Missing model/gate uses the OpenFG EASU/RCAS baseline and matched
     standalone EASU/RCAS within 1 LSB; a missing library falls back to
     Gamescope's built-in EASU/RCAS with a clear log message and no crash.
@@ -741,12 +757,18 @@ permissively licensed benchmark.
     than high-refresh use.
   - Gamescope enables `storageBuffer16BitAccess` when supported so OpenFG
     uses its packed FP16 weight path (the initial FP32-only prototype dropped
-    the same 300-frame FIFO smoke from ~150 to ~80 fps). With FP16,
-    `vkcube` 300-frame FIFO at 1280x720 -> 2560x1440 took 1.99 s with
-    `--filter openfg` versus 1.99 s with `--filter fsr`; after the
-    dedicated-queue/preemptive update a repeat measured ~2.16 s versus
-    ~1.98 s (smoke only, not a real-game benchmark; gate readback remains a
-    synchronous fence wait).
+    the same 300-frame FIFO smoke from ~150 to ~80 fps). With FP16 and the
+    earlier dedicated-queue/preemptive update, `vkcube` 300-frame FIFO at
+    1280x720 -> 2560x1440 measured ~2.16 s versus ~1.98 s FSR. With the
+    deferred gate + 3-slot ring it now measures ~2.00 s
+    (1.993/2.000/2.006 s) versus ~1.99 s FSR (1.996/1.989/1.995 s) — parity
+    in this artificial smoke, not a real-game benchmark.
+  - A fractional 1920x1080 -> 2560x1440 `vkcube` run logged
+    `fallback=unsupported output scale or tile count` on every frame and
+    rendered normally. Missing model/gate, missing plugin, missing library
+    and v2 neural residual fallback all logged clear errors and produced valid
+    frames; baseline ring and type-2 all-real-layers screenshots matched
+    standalone EASU/RCAS within 1 LSB.
 
 ## Milestones
 
@@ -759,11 +781,11 @@ permissively licensed benchmark.
 6. Upscale/FG ordering study.
 7. ~~Gamescope-style backend prototype (3.17.4 patch, C ABI shared library,
    `--filter openfg` with EASU/RCAS baseline, full-frame neural, plugin
-   bridge, dedicated queue, preemptive upscaling, screenshot/PipeWire stream
-   integration and Backend selector).~~ Fully asynchronous gate/plugin
-   scheduling, an output-image ring, a Vulkan-native plugin ABI and an
-   upstreamable generic hook remain follow-up work; the local patch needs no
-   Gamescope PR to use.
+   bridge, dedicated queue, preemptive upscaling, deferred cross-frame hybrid
+   gate selection, output-image ring, screenshot/PipeWire stream integration
+   and Backend selector).~~ Asynchronous plugin scheduling, a Vulkan-native
+   plugin ABI and an upstreamable generic hook remain follow-up work; the
+   local patch needs no Gamescope PR to use.
 
 ## Licensing
 

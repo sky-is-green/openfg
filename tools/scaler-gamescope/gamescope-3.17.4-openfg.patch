@@ -102,7 +102,7 @@ index 0db40f2..3454548 100644
  
  static void steamCompMgrThreadRun(int argc, char **argv)
 diff --git a/src/main.hpp b/src/main.hpp
-index b2a169f..e7350e2 100644
+index b2a169f..f4b0a60 100644
 --- a/src/main.hpp
 +++ b/src/main.hpp
 @@ -4,6 +4,7 @@
@@ -158,7 +158,7 @@ index b2a169f..e7350e2 100644
      };
      for ( const auto &[svFilterName, eFilter] : k_Filters )
      {
-@@ -128,6 +141,20 @@ inline std::optional<GamescopeUpscaleFilter> ParseUpscaleFilter( std::string_vie
+@@ -128,6 +141,22 @@ inline std::optional<GamescopeUpscaleFilter> ParseUpscaleFilter( std::string_vie
  }
  
  extern GamescopeUpscaleFilter g_wantedUpscaleFilter;
@@ -176,6 +176,8 @@ index b2a169f..e7350e2 100644
 +extern bool g_openfgEasuOnly;
 +extern bool g_openfgNeural;
 +extern std::string g_openfgPluginId;
++extern uint32_t g_openfgFrameRingSize;
++extern bool g_openfgDeferredGate;
  extern GamescopeUpscaleScaler g_wantedUpscaleScaler;
  extern int g_upscaleFilterSharpness;
  
@@ -201,10 +203,10 @@ index 00c7453..72e1e19 100644
    'commit.cpp',
 diff --git a/src/openfg_gamescope.cpp b/src/openfg_gamescope.cpp
 new file mode 100644
-index 0000000..d19f818
+index 0000000..55aac74
 --- /dev/null
 +++ b/src/openfg_gamescope.cpp
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,577 @@
 +// OpenFG upscaler integration for Gamescope.
 +//
 +// The heavy lifting lives in libopenfg_gamescope_upscaler.so, loaded lazily so
@@ -221,10 +223,11 @@ index 0000000..d19f818
 +#include <dlfcn.h>
 +#include <optional>
 +#include <string>
++#include <vector>
 +
 +namespace
 +{
-+	constexpr uint32_t kOpenfgAbiVersion = 2u;
++	constexpr uint32_t kOpenfgAbiVersion = 3u;
 +	constexpr uint32_t kModeHybrid = 0u;
 +	constexpr uint32_t kModeBaseline = 1u;
 +	constexpr uint32_t kModeNeural = 2u;
@@ -269,6 +272,8 @@ index 0000000..d19f818
 +		uint32_t sharpening;
 +		uint32_t mode;
 +		const char *plugin_id;
++		uint32_t frame_ring_size;
++		uint32_t deferred_gate;
 +	};
 +
 +	struct OpenfgGamescopeApi
@@ -277,13 +282,17 @@ index 0000000..d19f818
 +		OpenfgGamescopeUpscaler *(*create)( const OpenfgGamescopeGpu *gpu, const OpenfgGamescopeOptions *options, char *error, size_t errorSize );
 +		void (*destroy)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*scale)( OpenfgGamescopeUpscaler *upscaler );
-+		int (*prepare)( OpenfgGamescopeUpscaler *upscaler, VkImageView inputView, VkImage inputImage, uint32_t inputWidth, uint32_t inputHeight, uint32_t outputWidth, uint32_t outputHeight, VkFormat format, VkSemaphore waitSemaphore, uint64_t waitValue, uint64_t timestampNs, char *error, size_t errorSize );
++		int (*prepare)( OpenfgGamescopeUpscaler *upscaler, VkImageView inputView, VkImage inputImage, uint32_t inputWidth, uint32_t inputHeight, uint32_t outputWidth, uint32_t outputHeight, VkFormat format, VkSemaphore waitSemaphore, uint64_t waitValue, uint32_t gateComplete, uint32_t recordGate, uint64_t timestampNs, char *error, size_t errorSize );
 +		int (*record)( OpenfgGamescopeUpscaler *upscaler, VkCommandBuffer commandBuffer, VkImageView inputView, uint32_t width, uint32_t height, char *error, size_t errorSize );
 +		VkImage (*outputImage)( OpenfgGamescopeUpscaler *upscaler );
 +		VkImageView (*outputView)( OpenfgGamescopeUpscaler *upscaler );
 +		VkFormat (*outputFormat)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*outputWidth)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*outputHeight)( OpenfgGamescopeUpscaler *upscaler );
++		uint32_t (*frameRingSize)( OpenfgGamescopeUpscaler *upscaler );
++		uint32_t (*nextFrameSlot)( OpenfgGamescopeUpscaler *upscaler );
++		uint32_t (*currentFrameSlot)( OpenfgGamescopeUpscaler *upscaler );
++		uint32_t (*gateStatus)( OpenfgGamescopeUpscaler *upscaler );
 +		int (*hybridActive)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*selectedTiles)( OpenfgGamescopeUpscaler *upscaler );
 +		uint32_t (*movingTiles)( OpenfgGamescopeUpscaler *upscaler );
@@ -303,11 +312,24 @@ index 0000000..d19f818
 +		VkImage outputImage = VK_NULL_HANDLE;
 +		VkImageView outputView = VK_NULL_HANDLE;
 +		VkFormat outputFormat = VK_FORMAT_UNDEFINED;
++		struct OutputTextureEntry
++		{
++			VkImage image = VK_NULL_HANDLE;
++			VkImageView view = VK_NULL_HANDLE;
++			VkFormat format = VK_FORMAT_UNDEFINED;
++			gamescope::Rc<CVulkanTexture> texture;
++		};
++		std::vector<OutputTextureEntry> outputTextures;
 +		gamescope::Rc<CVulkanTexture> outputTexture;
 +		std::string lastError;
 +		uint64_t frames = 0;
 +		uint64_t hybridFrames = 0;
++		uint32_t frameRingSize = 1;
++		std::vector<std::optional<uint64_t>> slotSequences;
 +		std::optional<uint64_t> lastCompositeSeq;
++		std::optional<uint64_t> lastGateSeq;
++		uint32_t currentRunSlot = 0;
++		bool currentRunWillGate = false;
 +	};
 +
 +	LogScope openfg_log{ "openfg" };
@@ -368,6 +390,10 @@ index 0000000..d19f818
 +			!loadSymbol( s_state.library, "openfg_gamescope_output_format", api.outputFormat ) ||
 +			!loadSymbol( s_state.library, "openfg_gamescope_output_width", api.outputWidth ) ||
 +			!loadSymbol( s_state.library, "openfg_gamescope_output_height", api.outputHeight ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_frame_ring_size", api.frameRingSize ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_next_frame_slot", api.nextFrameSlot ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_current_frame_slot", api.currentFrameSlot ) ||
++			!loadSymbol( s_state.library, "openfg_gamescope_gate_status", api.gateStatus ) ||
 +			!loadSymbol( s_state.library, "openfg_gamescope_hybrid_active", api.hybridActive ) ||
 +			!loadSymbol( s_state.library, "openfg_gamescope_selected_tiles", api.selectedTiles ) ||
 +			!loadSymbol( s_state.library, "openfg_gamescope_moving_tiles", api.movingTiles ) ||
@@ -468,6 +494,11 @@ index 0000000..d19f818
 +		options.sharpening = g_openfgEasuOnly ? 0u : 1u;
 +		options.mode = mode;
 +		options.plugin_id = g_openfgPluginId.c_str();
++		options.frame_ring_size =
++			( mode == kModeHybrid || mode == kModeBaseline )
++				? g_openfgFrameRingSize : 1u;
++		options.deferred_gate =
++			( mode == kModeHybrid && g_openfgDeferredGate ) ? 1u : 0u;
 +
 +		char szError[512] = {};
 +		s_state.upscaler = s_state.api.create( &gpu, &options, szError, sizeof( szError ) );
@@ -488,6 +519,12 @@ index 0000000..d19f818
 +		}
 +
 +		s_state.mode = mode;
++		s_state.frameRingSize = s_state.api.frameRingSize( s_state.upscaler );
++		if ( s_state.frameRingSize < 1u )
++			s_state.frameRingSize = 1u;
++		s_state.slotSequences.assign( s_state.frameRingSize, std::nullopt );
++		s_state.lastGateSeq.reset();
++		s_state.currentRunWillGate = false;
 +		s_state.logFrames = envBool( "OPENFG_GAMESCOPE_LOG" );
 +		s_state.available = true;
 +		if ( mode == kModeBaseline )
@@ -509,9 +546,10 @@ index 0000000..d19f818
 +		}
 +		else
 +		{
-+			openfg_log.infof( "OpenFG hybrid upscaler ready: %ux model=%s gate=%s preset=%s sharpness=%.1f",
++			openfg_log.infof( "OpenFG hybrid upscaler ready: %ux model=%s gate=%s preset=%s sharpness=%.1f ring=%u deferred_gate=%u",
 +				s_state.scale, g_openfgModelPath.c_str(), g_openfgGatePath.c_str(),
-+				pszPreset, options.sharpness );
++				pszPreset, options.sharpness,
++				s_state.frameRingSize, options.deferred_gate );
 +		}
 +		return true;
 +	}
@@ -526,21 +564,33 @@ index 0000000..d19f818
 +		if ( !image || !view || !format || !width || !height )
 +			return false;
 +
-+		if ( s_state.outputTexture.get() == nullptr ||
-+			s_state.outputImage != image || s_state.outputView != view ||
-+			s_state.outputFormat != format )
++		for ( const auto &entry : s_state.outputTextures )
 +		{
-+			CVulkanTexture *pTexture = new CVulkanTexture();
-+			if ( !pTexture->BInitFromBorrowedImage( image, view, width, height, format, g_device.queueFamily() ) )
++			if ( entry.image == image && entry.view == view &&
++				entry.format == format )
 +			{
-+				delete pTexture;
-+				return false;
++				s_state.outputTexture = entry.texture;
++				s_state.outputImage = image;
++				s_state.outputView = view;
++				s_state.outputFormat = format;
++				return true;
 +			}
-+			s_state.outputTexture = gamescope::Rc<CVulkanTexture>( pTexture );
-+			s_state.outputImage = image;
-+			s_state.outputView = view;
-+			s_state.outputFormat = format;
 +		}
++		CVulkanTexture *pTexture = new CVulkanTexture();
++		if ( !pTexture->BInitFromBorrowedImage( image, view, width, height, format, g_device.queueFamily() ) )
++		{
++			delete pTexture;
++			return false;
++		}
++		s_state.outputTextures.push_back(
++			OpenFgState::OutputTextureEntry{ image, view, format,
++				gamescope::Rc<CVulkanTexture>( pTexture ) } );
++		if ( s_state.outputTextures.size() > 16 )
++			s_state.outputTextures.erase( s_state.outputTextures.begin() );
++		s_state.outputTexture = s_state.outputTextures.back().texture;
++		s_state.outputImage = image;
++		s_state.outputView = view;
++		s_state.outputFormat = format;
 +		return true;
 +	}
 +
@@ -557,7 +607,7 @@ index 0000000..d19f818
 +
 +namespace openfg_gamescope
 +{
-+	gamescope::Rc<CVulkanTexture> run( CVulkanCmdBuffer *pCmdBuffer, const FrameInfo_t &frameInfo, uint32_t outputWidth, uint32_t outputHeight )
++	gamescope::Rc<CVulkanTexture> run( CVulkanCmdBuffer *pCmdBuffer, const FrameInfo_t &frameInfo, uint32_t outputWidth, uint32_t outputHeight, bool allowGate )
 +	{
 +		if ( !frameInfo.useOpenFGLayer0 || frameInfo.layers.count() == 0 || !pCmdBuffer )
 +			return nullptr;
@@ -582,11 +632,26 @@ index 0000000..d19f818
 +		if ( !ensureInitialized() )
 +			return nullptr;
 +
-+		// OpenFG has a single reusable output image. Wait for the previous
-+		// OpenFG composite to finish before overwriting its internal buffers,
-+		// covering pre-emptive, normal and screenshot submissions alike.
-+		if ( s_state.lastCompositeSeq )
++		s_state.currentRunWillGate = false;
++		uint32_t slot = 0;
++		if ( s_state.frameRingSize > 1u )
 +		{
++			// Ring mode: only wait when the next slot is still referenced by
++			// an uncompleted composite. In normal play another slot is free.
++			slot = s_state.api.nextFrameSlot( s_state.upscaler ) %
++				s_state.frameRingSize;
++			if ( slot < s_state.slotSequences.size() &&
++				s_state.slotSequences[slot] )
++			{
++				const uint64_t sequence = *s_state.slotSequences[slot];
++				if ( g_device.completedSeqNo() < sequence )
++					g_device.wait( sequence, false );
++				s_state.slotSequences[slot].reset();
++			}
++		}
++		else if ( s_state.lastCompositeSeq )
++		{
++			// Single-slot modes (neural/plugin) keep the conservative wait.
 +			g_device.wait( *s_state.lastCompositeSeq, false );
 +			s_state.lastCompositeSeq.reset();
 +		}
@@ -623,12 +688,19 @@ index 0000000..d19f818
 +			}
 +		}
 +
++		const bool gateComplete = s_state.lastGateSeq &&
++			g_device.completedSeqNo() >= *s_state.lastGateSeq;
 +		char szError[512] = {};
-+		if ( !s_state.api.prepare( s_state.upscaler, inputView, inputImage, inputWidth, inputHeight, outputWidth, outputHeight, format, waitSemaphore, waitValue, 0, szError, sizeof( szError ) ) )
++		if ( !s_state.api.prepare( s_state.upscaler, inputView, inputImage, inputWidth, inputHeight, outputWidth, outputHeight, format, waitSemaphore, waitValue, gateComplete ? 1u : 0u, allowGate ? 1u : 0u, 0, szError, sizeof( szError ) ) )
 +		{
 +			logErrorOnce( szError[0] ? szError : "OpenFG prepare failed" );
 +			return nullptr;
 +		}
++		const uint32_t gateStatus =
++			s_state.api.gateStatus( s_state.upscaler );
++		if ( gateStatus & 1u )
++			s_state.lastGateSeq.reset();
++		const bool willGate = ( gateStatus & 2u ) != 0u;
 +
 +		if ( !s_state.api.record( s_state.upscaler, pCmdBuffer->rawBuffer(), inputView, inputWidth, inputHeight, szError, sizeof( szError ) ) )
 +		{
@@ -642,6 +714,10 @@ index 0000000..d19f818
 +			return nullptr;
 +		}
 +
++		s_state.currentRunSlot =
++			s_state.api.currentFrameSlot( s_state.upscaler ) %
++			s_state.frameRingSize;
++		s_state.currentRunWillGate = willGate;
 +		s_state.frames++;
 +		const bool hybrid = s_state.api.hybridActive( s_state.upscaler ) != 0;
 +		if ( hybrid )
@@ -669,7 +745,15 @@ index 0000000..d19f818
 +	void noteCompositeSubmitted( uint64_t sequence )
 +	{
 +		if ( sequence )
++		{
 +			s_state.lastCompositeSeq = sequence;
++			if ( s_state.frameRingSize > 1u &&
++				s_state.currentRunSlot < s_state.slotSequences.size() )
++				s_state.slotSequences[s_state.currentRunSlot] = sequence;
++			if ( s_state.currentRunWillGate )
++				s_state.lastGateSeq = sequence;
++		}
++		s_state.currentRunWillGate = false;
 +	}
 +
 +	void shutdown()
@@ -681,7 +765,15 @@ index 0000000..d19f818
 +			g_device.wait( *s_state.lastCompositeSeq, false );
 +			s_state.lastCompositeSeq.reset();
 +		}
++		if ( s_state.lastGateSeq )
++		{
++			g_device.wait( *s_state.lastGateSeq, false );
++			s_state.lastGateSeq.reset();
++		}
++		for ( auto &sequence : s_state.slotSequences )
++			sequence.reset();
 +		s_state.outputTexture = nullptr;
++		s_state.outputTextures.clear();
 +		if ( s_state.upscaler && s_state.api.destroy )
 +			s_state.api.destroy( s_state.upscaler );
 +		s_state.upscaler = nullptr;
@@ -694,10 +786,10 @@ index 0000000..d19f818
 +}
 diff --git a/src/openfg_gamescope.hpp b/src/openfg_gamescope.hpp
 new file mode 100644
-index 0000000..1e72831
+index 0000000..994b36f
 --- /dev/null
 +++ b/src/openfg_gamescope.hpp
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +#pragma once
 +
 +#include "rendervulkan.hpp"
@@ -707,13 +799,14 @@ index 0000000..1e72831
 +	// Runs the OpenFG EASU/RCAS + selective neural hybrid pass for layer 0 and
 +	// records it into cmdBuffer. Returns the upscaled output texture to be read
 +	// by the OpenFG composite shader, or null to fall back to Gamescope's
-+	// built-in EASU/RCAS path.
-+	gamescope::Rc<CVulkanTexture> run( CVulkanCmdBuffer *pCmdBuffer, const FrameInfo_t &frameInfo, uint32_t outputWidth, uint32_t outputHeight );
++	// built-in EASU/RCAS path. allowGate=false skips recording a deferred gate
++	// pass for this command buffer (used by screenshot-only composites).
++	gamescope::Rc<CVulkanTexture> run( CVulkanCmdBuffer *pCmdBuffer, const FrameInfo_t &frameInfo, uint32_t outputWidth, uint32_t outputHeight, bool allowGate = true );
 +	void noteCompositeSubmitted( uint64_t sequence );
 +	void shutdown();
 +}
 diff --git a/src/rendervulkan.cpp b/src/rendervulkan.cpp
-index f34b2f7..5c27fe0 100644
+index f34b2f7..fb92333 100644
 --- a/src/rendervulkan.cpp
 +++ b/src/rendervulkan.cpp
 @@ -43,6 +43,7 @@
@@ -885,7 +978,7 @@ index f34b2f7..5c27fe0 100644
 +	bool bOpenFGComposited = false;
 +	if ( frameInfo->useOpenFGLayer0 )
 +	{
-+		gamescope::Rc<CVulkanTexture> pOpenFGOutput = openfg_gamescope::run( cmdBuffer.get(), *frameInfo, currentOutputWidth, currentOutputHeight );
++		gamescope::Rc<CVulkanTexture> pOpenFGOutput = openfg_gamescope::run( cmdBuffer.get(), *frameInfo, currentOutputWidth, currentOutputHeight, false );
 +		if ( pOpenFGOutput )
 +		{
 +			cmdBuffer->bindPipeline( g_device.pipeline( SHADER_TYPE_OPENFG, frameInfo->layers.count(), frameInfo->ycbcrMask() & ~1, 0u, frameInfo->colorspaceMask(), outputTF ) );
@@ -1210,10 +1303,10 @@ index 77aacdf..b0f18c8 100644
  
  const int EOTF_Gamma22 = 0;
 diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
-index d18e559..dd77c0d 100644
+index d18e559..71f7350 100644
 --- a/src/steamcompmgr.cpp
 +++ b/src/steamcompmgr.cpp
-@@ -182,6 +182,35 @@ std::string g_reshade_effect{};
+@@ -182,6 +182,46 @@ std::string g_reshade_effect{};
  extern ReshadeEffectPipeline *g_pLastReshadeEffect;
  uint32_t g_reshade_technique_idx = 0;
  
@@ -1245,11 +1338,22 @@ index d18e559..dd77c0d 100644
 +bool g_openfgEasuOnly = openfg_env_or( "OPENFG_GAMESCOPE_EASU_ONLY", "" ) == "1";
 +bool g_openfgNeural = openfg_env_or( "OPENFG_GAMESCOPE_NEURAL", "" ) == "1";
 +std::string g_openfgPluginId = openfg_env_or( "OPENFG_GAMESCOPE_PLUGIN", "" );
++uint32_t g_openfgFrameRingSize = []()
++{
++	const char *pszValue = getenv( "OPENFG_GAMESCOPE_RING" );
++	if ( !pszValue || !*pszValue )
++		return 3u;
++	long lValue = strtol( pszValue, nullptr, 10 );
++	if ( lValue < 1 || lValue > 8 )
++		return 3u;
++	return static_cast<uint32_t>( lValue );
++}();
++bool g_openfgDeferredGate = openfg_env_or( "OPENFG_GAMESCOPE_DEFERRED_GATE", "1" ) != "0";
 +
  bool g_bSteamIsActiveWindow = false;
  bool g_bForceInternal = false;
  
-@@ -1158,7 +1187,7 @@ static gamescope::ConCommand cc_focus_info( "focus_info", "Dump debug info about
+@@ -1158,7 +1198,7 @@ static gamescope::ConCommand cc_focus_info( "focus_info", "Dump debug info about
  static std::atomic<int32_t> g_nPendingUpscaleFilter = { -1 };
  static std::atomic<int32_t> g_nPendingUpscaleSharpness = { -1 };
  
@@ -1258,7 +1362,7 @@ index d18e559..dd77c0d 100644
  []( std::span<std::string_view> args )
  {
  	if ( args.size() < 2 )
-@@ -3246,6 +3275,18 @@ static void paint_pipewire()
+@@ -3246,6 +3286,18 @@ static void paint_pipewire()
  
  	paint_window( pFocus, pFocus->focusWindow, pFocus->focusWindow, &frameInfo, nullptr, PaintWindowFlag::SurfaceTree, 1.0f, fit );
  
@@ -1277,7 +1381,7 @@ index d18e559..dd77c0d 100644
  	if ( !pFocus->focusWindow->isSteamStreamingClient )
  		paint_override_underlays( pFocus, pFocus->focusWindow, &frameInfo, nullptr, nReservedLayers );
  
-@@ -3548,6 +3589,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -3548,6 +3600,7 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  					frameInfo.useFSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::FSR && needsScaling;
  					frameInfo.useNISLayer0 = eLayer0Filter == GamescopeUpscaleFilter::NIS && needsScaling;
  					frameInfo.useSGSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::SGSR && needsScaling;
@@ -1285,7 +1389,7 @@ index d18e559..dd77c0d 100644
  				}
  				if ( pFocus == GetCurrentMouseFocus() )
  					update_touch_scaling( &frameInfo );
-@@ -3727,10 +3769,13 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
+@@ -3727,10 +3780,13 @@ paint_all( global_focus_t *pFocus, bool async, bool bRepeatFrame )
  		frameInfo.useFSRLayer0 = false;
  		frameInfo.useNISLayer0 = false;
  		frameInfo.useSGSRLayer0 = false;
@@ -1300,7 +1404,7 @@ index d18e559..dd77c0d 100644
  		pFocus->eActiveUpscaler = GamescopeUpscaleFilter::FSR;
  	else if ( frameInfo.useNISLayer0 )
  		pFocus->eActiveUpscaler = GamescopeUpscaleFilter::NIS;
-@@ -8254,7 +8299,7 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+@@ -8254,7 +8310,7 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
  	{
  		uint32_t uScalingFilter = get_prop( ctx, ctx->root, ctx->atoms.gamescopeNewScalingFilter, 0 );
  
@@ -1309,7 +1413,7 @@ index d18e559..dd77c0d 100644
  			xwm_log.errorf( "Unknown scaling filter %u, keeping %u", uScalingFilter, uint32_t( g_wantedUpscaleFilter ) );
  		else if ( g_wantedUpscaleFilter != GamescopeUpscaleFilter( uScalingFilter ) )
  		{
-@@ -9534,6 +9579,7 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
+@@ -9534,6 +9590,7 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
  		upscaledFrameInfo.useFSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::FSR;
  		upscaledFrameInfo.useNISLayer0 = eLayer0Filter == GamescopeUpscaleFilter::NIS;
  		upscaledFrameInfo.useSGSRLayer0 = eLayer0Filter == GamescopeUpscaleFilter::SGSR;
@@ -1317,7 +1421,7 @@ index d18e559..dd77c0d 100644
  		globalScaleRatio = flOldGlobalScale;
  		zoomScaleRatio = flOldZoomScale;
  		overscanScaleRatio = flOldOverscanScale;
-@@ -11106,6 +11152,33 @@ steamcompmgr_main(int argc, char **argv)
+@@ -11106,6 +11163,33 @@ steamcompmgr_main(int argc, char **argv)
  					g_reshade_effect = optarg;
  				} else if (strcmp(opt_name, "reshade-technique-idx") == 0) {
  					g_reshade_technique_idx = atoi(optarg);

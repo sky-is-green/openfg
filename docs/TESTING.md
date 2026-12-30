@@ -556,9 +556,14 @@ are available and the selected filter is supported; both backends accept the
 EASU/RCAS baselines, `hybrid`, full-frame `neural` (v1 model on Gamescope) and
 installed `plugin:<id>` filters. Otherwise auto uses the standalone overlay.
 The Launch dialog should show a Game command field for Gamescope and launch
-`openfg-scaler-gamescope`. GUI save/reload should round-trip all `[scaler]`
-keys including `backend`, and `tools/test_openfg_config.py` covers that plus
-package discovery, backend resolution and argument construction without a GPU.
+`openfg-scaler-gamescope`. On Gamescope, hybrid selection is deferred one
+frame (gate recorded into the compositor command and read on the next frame;
+debug CSV `wait_ms = 0`) and hybrid/baseline use a 3-slot output ring
+(`OPENFG_GAMESCOPE_RING`, default 3); `OPENFG_GAMESCOPE_DEFERRED_GATE=0` and
+ring 1 exercise the synchronous fallback paths. GUI save/reload should
+round-trip all `[scaler]` keys including `backend`, and
+`tools/test_openfg_config.py` covers that plus package discovery, backend
+resolution and argument construction without a GPU.
 
 ## Neural model package
 
