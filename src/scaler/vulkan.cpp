@@ -187,6 +187,39 @@ std::unique_ptr<Runtime> createRuntime(
     return runtime;
 }
 
+std::unique_ptr<Runtime> createBorrowedRuntime(const BorrowedDevice& borrowed)
+{
+    if (!borrowed.instance || !borrowed.physical || !borrowed.device ||
+        !borrowed.queue)
+        throw std::runtime_error("borrowed Vulkan device is incomplete");
+    auto runtime = std::make_unique<Runtime>();
+    runtime->dld.init();
+    runtime->dld.init(borrowed.instance);
+    runtime->dld.init(borrowed.device);
+    runtime->physical = borrowed.physical;
+    runtime->device = borrowed.device;
+    runtime->queue = borrowed.queue;
+    runtime->queueFamily = borrowed.queueFamily;
+    runtime->computeQueue = borrowed.computeQueue ? borrowed.computeQueue
+                                                  : borrowed.queue;
+    runtime->computeQueueFamily = borrowed.computeQueue
+        ? borrowed.computeQueueFamily : borrowed.queueFamily;
+    runtime->asyncCompute = borrowed.asyncCompute && borrowed.computeQueue;
+    runtime->shaderFloat16 = borrowed.shaderFloat16;
+    runtime->storage16 = borrowed.storage16;
+    runtime->timelineSemaphore = borrowed.timelineSemaphore;
+    runtime->imageReadLayout = borrowed.generalImageLayout
+        ? vk::ImageLayout::eGeneral
+        : vk::ImageLayout::eShaderReadOnlyOptimal;
+    runtime->commandPool = vkutil::createCommandPool(
+        runtime->dld, *runtime->device, runtime->queueFamily);
+    const auto properties = borrowed.physical.getProperties(runtime->dld);
+    runtime->deviceName = properties.deviceName.data();
+    runtime->timestampPeriod =
+        static_cast<float>(properties.limits.timestampPeriod);
+    return runtime;
+}
+
 bool readbackRgba8(
     Runtime& runtime,
     vk::Image image,

@@ -507,15 +507,25 @@ public:
         expandedCmd[1] = 1U;
         expandedCmd[2] = 1U;
 
+        const vk::ImageLayout readLayout = runtime_.imageReadLayout;
+        const bool generalLayout = readLayout == vk::ImageLayout::eGeneral;
+        const vk::PipelineStageFlags initSrcStage = initialized_
+            ? (generalLayout
+                ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+                : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader})
+            : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eTopOfPipe};
+        const vk::PipelineStageFlags endDstStage = generalLayout
+            ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+            : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader};
         const vk::DescriptorImageInfo easuInfo{
             .sampler = *sampler_,
             .imageView = easuView,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            .imageLayout = readLayout
         };
         const vk::DescriptorImageInfo neuralInfo{
             .sampler = *sampler_,
             .imageView = neuralView,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            .imageLayout = readLayout
         };
         const std::array<vk::WriteDescriptorSet, 4> imageWrites{{
             { .dstSet = compositeSet_, .dstBinding = 0,
@@ -590,21 +600,20 @@ public:
         const bool fullDebug = debugTiles;
         if (!fullDebug && !baseList.empty()) {
             barrier(easuImage,
-                vk::ImageLayout::eShaderReadOnlyOptimal,
+                readLayout,
                 vk::ImageLayout::eTransferSrcOptimal,
                 vk::AccessFlagBits::eShaderRead,
                 vk::AccessFlagBits::eTransferRead,
                 vk::PipelineStageFlagBits::eComputeShader,
                 vk::PipelineStageFlagBits::eTransfer);
             barrier(*finalImage_,
-                initialized_ ? vk::ImageLayout::eShaderReadOnlyOptimal
+                initialized_ ? readLayout
                              : vk::ImageLayout::eUndefined,
                 vk::ImageLayout::eTransferDstOptimal,
                 initialized_ ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
                              : vk::AccessFlags{},
                 vk::AccessFlagBits::eTransferWrite,
-                initialized_ ? vk::PipelineStageFlagBits::eFragmentShader
-                             : vk::PipelineStageFlagBits::eTopOfPipe,
+                initSrcStage,
                 vk::PipelineStageFlagBits::eTransfer);
             const vk::ImageCopy region{
                 .srcSubresource = {
@@ -629,7 +638,7 @@ public:
                 { region }, runtime_.dld);
             barrier(easuImage,
                 vk::ImageLayout::eTransferSrcOptimal,
-                vk::ImageLayout::eShaderReadOnlyOptimal,
+                readLayout,
                 vk::AccessFlagBits::eTransferRead,
                 vk::AccessFlagBits::eShaderRead,
                 vk::PipelineStageFlagBits::eTransfer,
@@ -658,24 +667,23 @@ public:
             command.dispatchIndirect(*indirectBaseBuffer_, 0, runtime_.dld);
             barrier(*finalImage_,
                 vk::ImageLayout::eGeneral,
-                vk::ImageLayout::eShaderReadOnlyOptimal,
+                readLayout,
                 vk::AccessFlagBits::eShaderWrite,
                 vk::AccessFlagBits::eShaderRead,
                 vk::PipelineStageFlagBits::eComputeShader,
-                vk::PipelineStageFlagBits::eFragmentShader);
+                endDstStage);
             initialized_ = true;
             return;
         }
 
         barrier(*finalImage_,
-            initialized_ ? vk::ImageLayout::eShaderReadOnlyOptimal
+            initialized_ ? readLayout
                          : vk::ImageLayout::eUndefined,
             vk::ImageLayout::eGeneral,
             initialized_ ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
                          : vk::AccessFlags{},
             vk::AccessFlagBits::eShaderWrite,
-            initialized_ ? vk::PipelineStageFlagBits::eFragmentShader
-                         : vk::PipelineStageFlagBits::eTopOfPipe,
+            initSrcStage,
             vk::PipelineStageFlagBits::eComputeShader);
         if (!baseList.empty())
             dispatchCoreBlur();
@@ -704,17 +712,22 @@ public:
             (highExtent_.height + 7) / 8, 1, runtime_.dld);
         barrier(*finalImage_,
             vk::ImageLayout::eGeneral,
-            vk::ImageLayout::eShaderReadOnlyOptimal,
+            readLayout,
             vk::AccessFlagBits::eShaderWrite,
             vk::AccessFlagBits::eShaderRead,
             vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eFragmentShader);
+            endDstStage);
         initialized_ = true;
     }
 
     vk::ImageView view() const
     {
         return finalView_ ? *finalView_ : vk::ImageView{};
+    }
+
+    vk::Image image() const
+    {
+        return finalImage_ ? *finalImage_ : vk::Image{};
     }
 
 private:
@@ -1835,6 +1848,11 @@ struct HybridUpscaler::Impl {
     {
         return (useHybrid || debugFallback) ? mask.view() : easu.view();
     }
+
+    vk::Image image() const
+    {
+        return (useHybrid || debugFallback) ? mask.image() : easu.image();
+    }
 };
 
 HybridUpscaler::HybridUpscaler(
@@ -1875,6 +1893,16 @@ void HybridUpscaler::record(
 vk::ImageView HybridUpscaler::view() const
 {
     return impl_->view();
+}
+
+vk::Image HybridUpscaler::image() const
+{
+    return impl_->image();
+}
+
+uint32_t HybridUpscaler::scale() const
+{
+    return impl_->neural->scale();
 }
 
 vk::Extent2D HybridUpscaler::outputExtent() const

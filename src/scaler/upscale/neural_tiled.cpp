@@ -734,7 +734,7 @@ struct NeuralTileRenderer::Impl {
     {
         const vk::DescriptorImageInfo inputInfo{
             .imageView = input,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            .imageLayout = runtime.imageReadLayout
         };
         const vk::WriteDescriptorSet write{
             .dstSet = prepareSet,
@@ -751,7 +751,7 @@ struct NeuralTileRenderer::Impl {
     {
         const vk::DescriptorImageInfo baselineInfo{
             .imageView = baseline,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            .imageLayout = runtime.imageReadLayout
         };
         const vk::WriteDescriptorSet write{
             .dstSet = prepareSet,
@@ -768,7 +768,7 @@ struct NeuralTileRenderer::Impl {
     {
         const vk::DescriptorImageInfo baselineInfo{
             .imageView = baseline,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            .imageLayout = runtime.imageReadLayout
         };
         const vk::WriteDescriptorSet write{
             .dstSet = shuffleSet,
@@ -989,13 +989,15 @@ struct NeuralTileRenderer::Impl {
         updatePrepareBaseline(baseline);
         updateShuffleBaseline(baseline);
 
+        const vk::ImageLayout readLayout = runtime.imageReadLayout;
+        const bool generalLayout = readLayout == vk::ImageLayout::eGeneral;
         const vk::ImageMemoryBarrier begin{
             .srcAccessMask = initialized
                 ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
                 : vk::AccessFlags{},
             .dstAccessMask = vk::AccessFlagBits::eShaderWrite,
             .oldLayout = initialized
-                ? vk::ImageLayout::eShaderReadOnlyOptimal
+                ? readLayout
                 : vk::ImageLayout::eUndefined,
             .newLayout = vk::ImageLayout::eGeneral,
             .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
@@ -1008,8 +1010,10 @@ struct NeuralTileRenderer::Impl {
             }
         };
         command.pipelineBarrier(
-            initialized ? vk::PipelineStageFlagBits::eFragmentShader
-                        : vk::PipelineStageFlagBits::eTopOfPipe,
+            initialized ? (generalLayout
+                ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+                : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader})
+                        : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eTopOfPipe},
             vk::PipelineStageFlagBits::eComputeShader,
             {}, {}, {}, { begin }, runtime.dld);
 
@@ -1105,7 +1109,7 @@ struct NeuralTileRenderer::Impl {
             .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
             .dstAccessMask = vk::AccessFlagBits::eShaderRead,
             .oldLayout = vk::ImageLayout::eGeneral,
-            .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .newLayout = readLayout,
             .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
             .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
             .image = *outputImage,
@@ -1117,7 +1121,9 @@ struct NeuralTileRenderer::Impl {
         };
         command.pipelineBarrier(
             vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eFragmentShader,
+            generalLayout
+                ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+                : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader},
             {}, {}, {}, { end }, runtime.dld);
         initialized = true;
         return true;

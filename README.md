@@ -1113,7 +1113,12 @@ Companion scaler:
 - [x] Native `--filter passthrough` reference.
 - [ ] Real-game window validation, focus/keyboard check and capture overhead
       comparison.
-- [ ] Gamescope-style nested-compositor backend.
+- [x] Gamescope-style nested-compositor backend prototype: Gamescope 3.17.4
+      patch (`tools/scaler-gamescope/gamescope-3.17.4-openfg.patch`) and
+      `libopenfg_gamescope_upscaler.so` adding `--filter openfg` with the
+      OpenFG hybrid upscaler and EASU/RCAS fallbacks (synchronous gate
+      prepare and non-preemptive prototype path; wired into the Control GUI
+      config and upstreaming still pending).
 - [ ] Integer scaling, configurable aspect policy and explicit
       `SPA_DATA_SyncObj` synchronization.
 - [ ] HDR and VRR in the capture/present path.

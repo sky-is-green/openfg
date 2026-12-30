@@ -257,21 +257,48 @@ if(PkgConfig_FOUND)
   pkg_check_modules(NCNN QUIET IMPORTED_TARGET ncnn)
 endif()
 
-add_executable(openfg-scaler
-  "src/scaler/main.cpp"
+add_library(openfg-scaler-core STATIC
   "src/scaler/vulkan.cpp"
-  "src/scaler/capture/test_pattern.cpp"
-  "src/scaler/capture/raw_file.cpp"
   "src/scaler/gate/gate_features.cpp"
   "src/scaler/gate/gate_model.cpp"
   "src/scaler/gate/gate_selector.cpp"
   "src/scaler/upscale/easu.cpp"
   "src/scaler/upscale/hybrid.cpp"
   "src/scaler/upscale/neural.cpp"
-  "src/scaler/upscale/plugin_upscaler.cpp"
   "src/scaler/upscale/neural_tiled.cpp"
   "src/scaler/upscale/neural_vulkan.cpp"
-  "src/scaler/upscale/fsr1_constants.cpp"
+  "src/scaler/upscale/fsr1_constants.cpp")
+target_include_directories(openfg-scaler-core PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
+target_link_libraries(openfg-scaler-core PUBLIC openfg vkutil)
+set_target_properties(openfg-scaler-core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
+  PROPERTIES COMPILE_OPTIONS
+  "-Wno-unused-function;-Wno-ignored-qualifiers")
+
+add_library(openfg-gamescope-upscaler SHARED
+  "src/scaler/gamescope/gamescope_upscaler.cpp")
+target_include_directories(openfg-gamescope-upscaler PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
+target_link_libraries(openfg-gamescope-upscaler PRIVATE
+  openfg-scaler-core openfg vkutil)
+set_target_properties(openfg-gamescope-upscaler PROPERTIES
+  OUTPUT_NAME "openfg_gamescope_upscaler")
+install(TARGETS openfg-gamescope-upscaler LIBRARY DESTINATION lib)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/include/openfg/gamescope_upscaler.h"
+  DESTINATION share/openfg/include/openfg)
+
+add_executable(openfg-scaler
+  "src/scaler/main.cpp"
+  "src/scaler/capture/test_pattern.cpp"
+  "src/scaler/capture/raw_file.cpp"
+  "src/scaler/upscale/plugin_upscaler.cpp"
   "src/scaler/present/pipeline.cpp"
   "src/scaler/present/presenter.cpp"
   "src/scaler/present/headless_presenter.cpp")
@@ -280,10 +307,7 @@ target_include_directories(openfg-scaler PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
-target_link_libraries(openfg-scaler PRIVATE openfg vkutil openfg-config ${CMAKE_DL_LIBS})
-set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
-  PROPERTIES COMPILE_OPTIONS
-  "-Wno-unused-function;-Wno-ignored-qualifiers")
+target_link_libraries(openfg-scaler PRIVATE openfg-scaler-core openfg-config ${CMAKE_DL_LIBS})
 if(SDL3_FOUND)
   target_sources(openfg-scaler PRIVATE
     "src/scaler/present/sdl_presenter.cpp")

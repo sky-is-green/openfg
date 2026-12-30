@@ -252,7 +252,7 @@ void EasuUpscaler::updateEasuSet(vk::ImageView input)
 {
     const vk::DescriptorImageInfo inputInfo{
         .imageView = input,
-        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+        .imageLayout = runtime_.imageReadLayout
     };
     const vk::DescriptorImageInfo samplerInfo{
         .sampler = *sampler_
@@ -324,14 +324,19 @@ void EasuUpscaler::record(
     PushConstants rcasPush{};
     std::copy_n(rcasConstants.begin(), 4, rcasPush.c0.begin());
 
+    const bool generalLayout =
+        runtime_.imageReadLayout == vk::ImageLayout::eGeneral;
     barrier(runtime_, command, *outputImage_,
-        initialized_ ? vk::ImageLayout::eShaderReadOnlyOptimal
+        initialized_ ? runtime_.imageReadLayout
                      : vk::ImageLayout::eUndefined,
         vk::ImageLayout::eGeneral,
         initialized_ ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
                      : vk::AccessFlags{},
         vk::AccessFlagBits::eShaderWrite,
-        vk::PipelineStageFlagBits::eFragmentShader,
+        initialized_ ? (generalLayout
+                ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+                : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader})
+                     : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eTopOfPipe},
         vk::PipelineStageFlagBits::eComputeShader);
 
     if (sharpening_) {
@@ -374,11 +379,13 @@ void EasuUpscaler::record(
 
     barrier(runtime_, command, *outputImage_,
         vk::ImageLayout::eGeneral,
-        vk::ImageLayout::eShaderReadOnlyOptimal,
+        runtime_.imageReadLayout,
         vk::AccessFlagBits::eShaderWrite,
         vk::AccessFlagBits::eShaderRead,
         vk::PipelineStageFlagBits::eComputeShader,
-        vk::PipelineStageFlagBits::eFragmentShader);
+        generalLayout
+            ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+            : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader});
     initialized_ = true;
 }
 

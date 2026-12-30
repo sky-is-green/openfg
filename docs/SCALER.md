@@ -56,13 +56,24 @@ Implemented in `openfg-scaler`:
   offline selection analysis.
 - Frame/CPU timing summary, per-pass GPU timestamps, hybrid prepare/selection
   counts and optional progress output.
+- **Gamescope backend prototype:** `openfg-gamescope-upscaler` shared library
+  (C ABI in `include/openfg/gamescope_upscaler.h`) runs the existing
+  `HybridUpscaler` on Gamescope's borrowed Vulkan device/queue with
+  `VK_IMAGE_LAYOUT_GENERAL` images. `tools/scaler-gamescope/` contains the
+  Gamescope 3.17.4 patch adding `--filter openfg`; SDR RGBA8/BGRA8 input with
+  exact 2x/3x/4x output uses OpenFG, while HDR/10-bit, YCbCr, fractional
+  ratios and errors fall back to Gamescope's built-in EASU/RCAS. The gate
+  prepare currently runs synchronously on the compositor queue and preemptive
+  upscaling is disabled for the OpenFG filter; asynchronous prepare/ringing is
+  follow-up work. See
+  [`tools/scaler-gamescope/README.md`](../tools/scaler-gamescope/README.md).
 
-Not in this slice: HDR/VRR, explicit PipeWire sync, the Gamescope capture
-backend, and further neural convolution kernel work (the FP16/register-tiled
-v7 sparse runtime is now 2.74/1.23/1.29 ms GPU p50, still above the PyTorch
-6%-patch proxy). Real-game
-debug and clean passes have been run manually; automated game validation and
-HUD/UI coverage still need more captures.
+Not in this slice: HDR/VRR in the standalone capture/present path, explicit
+PipeWire sync, asynchronous Gamescope prepare/output ringing, and further
+neural convolution kernel work (the FP16/register-tiled v7 sparse runtime is
+now 2.74/1.23/1.29 ms GPU p50, still above the PyTorch 6%-patch proxy).
+Real-game debug and clean passes have been run manually; automated game
+validation and HUD/UI coverage still need more captures.
 
 ## Repository layout
 
@@ -94,12 +105,17 @@ src/scaler/
   present/pipeline.*             fullscreen present pass
   present/sdl_presenter.*        SDL3 swapchain presenter
   present/headless_presenter.*   offscreen presenter and dump
+  gamescope/gamescope_upscaler.cpp  C ABI used by patched Gamescope
 ```
 
-The CMake target is `openfg-scaler` and installs alongside `openfg-layer`,
-`openfg-gui` and `openfg-tray`. PipeWire is an optional build dependency; the
-core layer remains dependency-free. Gamescope remains an external compositor
-that the scaler can launch or integrate with.
+The CMake targets are `openfg-scaler` and the shared
+`openfg-gamescope-upscaler` (`libopenfg_gamescope_upscaler.so`); they install
+alongside `openfg-layer`, `openfg-gui` and `openfg-tray`. The Gamescope patch
+and wrapper live under `tools/scaler-gamescope/`. PipeWire is an optional
+build dependency; the core layer remains dependency-free. Gamescope remains
+an external compositor that the scaler can launch or integrate with; the
+patched Gamescope build loads the OpenFG library lazily and falls back to its
+built-in EASU/RCAS if the library or model package is unavailable.
 
 ## Build and run
 
@@ -198,25 +214,45 @@ The pipeline should be usable without the OpenFG layer. When the layer is
 active, it runs at the game's internal resolution and the scaler upscales the
 already-generated output.
 
-## Capture backends
+## Capture and compositor backends
 
-The capture backend is the only part that differs between the Gamescope and
-PipeWire modes.
+The capture backend is the main part that differs between the Gamescope and
+PipeWire modes; the Gamescope integration additionally moves the upscale pass
+inside the compositor.
 
-### Gamescope-style (recommended core, not implemented)
+### Gamescope-style (implemented prototype, Gamescope 3.17.4 patch)
 
-- The game runs inside a nested compositor at a lower internal resolution.
-- The capture source is the compositor's composed output texture.
-- Input, present, VRR and HDR stay inside the compositor.
-- Integration options: fork/patch Gamescope and add an upscale pass, or build a
-  small compositor around the same model. Verify the license and maintenance
-  cost before forking.
+- The game runs inside a nested Gamescope session at a lower internal
+  resolution.
+- Gamescope handles input, present, VRR and HDR; the OpenFG filter uses
+  Gamescope's already-imported game texture instead of an external capture.
+- `gamescope-3.17.4-openfg.patch` adds `GamescopeUpscaleFilter::OPENFG`, a
+  composite shader (`cs_composite_openfg.comp`), CLI options
+  (`--openfg-model`, `--openfg-gate`, `--openfg-preset`,
+  `--openfg-sharpness`) and lazy `dlopen` integration with
+  `libopenfg_gamescope_upscaler.so`.
+- The OpenFG shared library borrows Gamescope's `VkInstance`, physical
+  device, logical device and queue, uses `VK_IMAGE_LAYOUT_GENERAL` throughout
+  to share command buffers with the compositor, and records the same
+  `HybridUpscaler` pass into Gamescope's composite command buffer. The result
+  is wrapped as a borrowed `CVulkanTexture` for the OpenFG composite shader
+  with no extra copy.
+- Supported path: SDR RGBA8/BGRA8 (LINEAR/SRGB) input with exact 2x/3x/4x
+  output matching the `.ofg` model. HDR/10-bit, YCbCr, fractional ratios,
+  unsupported formats and library/model/gate errors fall back to Gamescope's
+  built-in EASU/RCAS.
 - This is the recommended core because it solves the hard capture, input and
-  display problems in one place.
-- A prototype wrapper lives in
-  [`tools/scaler-gamescope/`](../tools/scaler-gamescope/README.md). It uses
-  Gamescope's built-in FSR/NIS/SGSR to validate the workflow before the
-  custom pass is wired in.
+  display problems in one place. Stock Gamescope remains usable with its
+  built-in FSR/NIS/SGSR filters through the wrapper.
+- Known prototype limits: gate `prepare()` currently submits on Gamescope's
+  compositor queue and waits for its fence, so composition is serialized with
+  the gate stage; preemptive upscaling is disabled for `OPENFG` commits; the
+  loaded library/state stays for the process lifetime; PipeWire stream
+  screenshots in Gamescope do not route through the OpenFG filter.
+- Build, wrapper options and validation details are in
+  [`tools/scaler-gamescope/`](../tools/scaler-gamescope/README.md). The
+  wrapper's stock-Gamescope path uses Gamescope's built-in FSR/NIS/SGSR to
+  validate the render-scale workflow.
 
 ### PipeWire (implemented drop-in)
 
@@ -628,16 +664,39 @@ permissively licensed benchmark.
   or published.
 - Window capture uses the same portal/PipeWire code with `types = 2`; the
   window is selected in the portal dialog.
+- Gamescope prototype (patched Gamescope 3.17.4, nested Wayland backend,
+  RADV 26.3.3 / RX 7900 XT, v7 2x model):
+  - `vkcube` 1280x720 -> 2560x1440 ran with OpenFG hybrid selection active
+    (216 of 3600 16px tiles at the 6% cap).
+  - A static 1280x720 test frame upscaled to a 2560x1440 full-composition
+    screenshot matched standalone `openfg-scaler --filter hybrid` EASU/RCAS
+    output within 1 LSB (PSNR 60.84 dB, max diff 1; 5.35% of pixels differ by
+    1 LSB from Gamescope's output/colour rounding).
+  - Alternating two 1280x720 frames reported `hybrid=1 selected=216`; its
+    screenshot matched the matching hybrid reference frame at PSNR 48.35 dB
+    versus 13.10 dB for the other frame and 47.21 dB for EASU-only. The
+    remaining difference is localized to tile-selection history differences.
+  - Missing library/model/gate logs an error and falls back to Gamescope's
+    built-in EASU/RCAS without crashing.
+  - Gamescope now enables `storageBuffer16BitAccess` when supported so OpenFG
+    uses its packed FP16 weight path (the initial FP32-only prototype dropped
+    the same 300-frame FIFO smoke from ~150 to ~80 fps). With FP16,
+    `vkcube` 300-frame FIFO at 1280x720 -> 2560x1440 took 1.99 s with
+    `--filter openfg` versus 1.99 s with `--filter fsr` (smoke only, not a
+    real-game benchmark; gate prepare remains synchronous).
 
 ## Milestones
 
 1. ~~PipeWire capture + EASU/RCAS + windowed/fullscreen present~~ (first
-   slice; Gamescope capture is still a separate backend).
+   slice).
 2. Integer scaling, aspect ratio, sharpness, present timing.
 3. HDR and VRR.
 4. Neural spatial backend behind the same interface.
 5. ~~PipeWire capture backend behind the same interface.~~
 6. Upscale/FG ordering study.
+7. ~~Gamescope-style backend prototype (3.17.4 patch, C ABI shared library,
+   `--filter openfg` with EASU/RCAS fallback).~~ Async Gamescope prepare and
+   upstreamable generic hook remain follow-up work.
 
 ## Licensing
 

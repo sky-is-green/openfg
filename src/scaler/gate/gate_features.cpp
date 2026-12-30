@@ -323,7 +323,7 @@ void writeImage(
     const vk::DescriptorImageInfo info{
         .sampler = sampler,
         .imageView = view,
-        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+        .imageLayout = runtime.imageReadLayout
     };
     const vk::WriteDescriptorSet write{
         .dstSet = set,
@@ -974,7 +974,7 @@ struct GateFeaturePass::Impl {
                     runtime.dld);
                 imageBarrier(runtime, *command, *image.image,
                     vk::ImageLayout::eTransferDstOptimal,
-                    vk::ImageLayout::eShaderReadOnlyOptimal,
+                    runtime.imageReadLayout,
                     vk::AccessFlagBits::eTransferWrite,
                     vk::AccessFlagBits::eShaderRead,
                     vk::PipelineStageFlagBits::eTransfer,

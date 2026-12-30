@@ -63,7 +63,9 @@ public:
         vk::Extent2D inputExtent
     ) override;
     vk::ImageView view() const override;
+    vk::Image image() const;
     vk::Extent2D outputExtent() const override;
+    uint32_t scale() const;
 
     /// Diagnostics for tests and logs.
     bool hybridActive() const;

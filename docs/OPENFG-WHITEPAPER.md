@@ -1348,7 +1348,8 @@ The companion scaler is not finished:
 - No HDR, VRR or explicit sync-object wait.
 - The Gamescope-style nested compositor is still the recommended long-term
   backend for input, VRR/HDR and capture cost; the PipeWire path is the
-  drop-in preview.
+  drop-in preview, and a Gamescope 3.17.4 `--filter openfg` patch prototype
+  lives under `tools/scaler-gamescope/` on the experimental branch.
 - Full-board LPIPS re-validation of the newer fine-grid DCT attention path is
   still pending; residual history was rejected on GravityMark and removed.
 
@@ -1513,7 +1514,9 @@ the claim would be most useful. This section separates the two.
   a universal real-game model. Native resolution remains the reference.
 - **Not that the scaler is ready for every game.** Broader real-game capture,
   HUD coverage, HDR/VRR, explicit sync, faster v7 convolution kernels and the
-  Gamescope backend remain open.
+  Gamescope backend's asynchronous prepare/upstreaming remain open; a patched
+  Gamescope 3.17.4 prototype with `--filter openfg` now exists under
+  `tools/scaler-gamescope/`.
 
 ---
 
@@ -1541,7 +1544,10 @@ the claim would be most useful. This section separates the two.
 9. **Real-game window capture.** Measure capture overhead, frame pacing, focus
    and click-through across several games and window managers. The GravityMark
    results are a synthetic stand-in.
-10. **A Gamescope-style backend.** The nested compositor remains the
+10. **A Gamescope-style backend.** A Gamescope 3.17.4 patch prototype exists
+    on the experimental branch (`--filter openfg`); asynchronous gate
+    preparation, output-image ringing, Control GUI wiring and an upstreamable
+    generic upscaler hook remain. The nested compositor remains the
     recommended long-term path for input, VRR/HDR and capture cost; the
     PipeWire ScreenCast path is the drop-in preview.
 11. **Explicit PipeWire synchronization.** Wait on `SPA_DATA_SyncObj` rather
