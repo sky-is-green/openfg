@@ -45,6 +45,7 @@ def default_config() -> dict:
         "hotkey_toggle_osd": "Meta+Shift+F",
         # Companion openfg-scaler defaults. Neural upscaling is experimental
         # and opt-in; the EASU+RCAS baseline never needs a model package.
+        "scaler_backend": "auto",
         "scaler_neural_enabled": False,
         "scaler_filter": "easu+rcas",
         "scaler_preset": "balanced",
@@ -145,7 +146,7 @@ def load_config(path: Path | None = None) -> dict:
     if isinstance(scaler, dict):
         config["scaler_neural_enabled"] = bool(
             scaler.get("neural_enabled", config["scaler_neural_enabled"]))
-        for key in ("filter", "preset", "model", "gate"):
+        for key in ("backend", "filter", "preset", "model", "gate"):
             if key in scaler:
                 config["scaler_" + key] = str(scaler[key])
         try:
@@ -224,8 +225,11 @@ performance_mode = {'true' if config['video_performance_mode'] else 'false'}
 safe = {'true' if config['video_safe'] else 'false'}
 
 [scaler]
-# Companion openfg-scaler defaults. Neural upscaling is experimental and
-# opt-in; it needs a compatible Vulkan GPU and a downloaded model package.
+# Companion openfg-scaler defaults. backend = auto prefers the patched
+# Gamescope backend when available, otherwise the standalone PipeWire overlay.
+# Neural upscaling is experimental and opt-in; it needs a compatible Vulkan
+# GPU and a downloaded model package.
+backend = {quote(str(config.get('scaler_backend', 'auto')))}
 neural_enabled = {'true' if config.get('scaler_neural_enabled', False) else 'false'}
 filter = {quote(str(config.get('scaler_filter', 'easu+rcas')))}
 preset = {quote(str(config.get('scaler_preset', 'balanced')))}

@@ -627,6 +627,11 @@ bool validate(const Config& config, std::string& error) {
         }
     }
     const auto& scaler = config.scaler;
+    if (scaler.backend != "auto" && scaler.backend != "gamescope" &&
+        scaler.backend != "standalone") {
+        error = "scaler.backend must be auto, gamescope or standalone";
+        return false;
+    }
     static const std::set<std::string> scalerFilters{
         "easu", "easu+rcas", "passthrough", "neural", "hybrid"
     };
@@ -811,8 +816,9 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "video.performance_mode", "video.safe",
             "hotkeys.toggle_overlay", "hotkeys.pause_generation",
             "hotkeys.toggle_osd",
-            "scaler.neural_enabled", "scaler.filter", "scaler.preset", "scaler.tile_size",
-            "scaler.sharpness", "scaler.detail_gain", "scaler.neural_sharpen",
+            "scaler.backend", "scaler.neural_enabled", "scaler.filter",
+            "scaler.preset", "scaler.tile_size", "scaler.sharpness",
+            "scaler.detail_gain", "scaler.neural_sharpen",
             "scaler.flicker_weight", "scaler.max_neural_area", "scaler.model",
             "scaler.gate"
         };
@@ -869,6 +875,7 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getString(values, "hotkeys", "toggle_overlay", config.hotkeys.toggleOverlay, error) ||
             !getString(values, "hotkeys", "pause_generation", config.hotkeys.pauseGeneration, error) ||
             !getString(values, "hotkeys", "toggle_osd", config.hotkeys.toggleOsd, error) ||
+            !getString(values, "scaler", "backend", config.scaler.backend, error) ||
             !getBool(values, "scaler", "neural_enabled",
                 config.scaler.neuralEnabled, error) ||
             !getString(values, "scaler", "filter", config.scaler.filter, error) ||
@@ -1410,9 +1417,13 @@ safe = true
 
 [scaler]
 # Defaults for the companion openfg-scaler app. Command-line flags override.
+# backend = "auto" prefers the patched Gamescope backend when available and
+# falls back to the standalone PipeWire overlay otherwise; "gamescope" and
+# "standalone" force a backend.
 # EASU+RCAS is the safe baseline. Neural hybrid upscaling is experimental,
 # opt-in, and needs a compatible Vulkan GPU plus a downloaded model package
 # (model.ofg and its gate JSON). It is ignored unless neural_enabled = true.
+backend = "auto"
 neural_enabled = false
 filter = "easu+rcas"
 preset = "balanced"
@@ -1502,6 +1513,7 @@ std::string toToml(const Config& config) {
         (config.video.performanceMode ? "true" : "false") + "\n";
     result += std::string("safe = ") + (config.video.safe ? "true" : "false") + "\n\n";
     result += "[scaler]\n";
+    result += "backend = " + quote(config.scaler.backend) + "\n";
     result += std::string("neural_enabled = ") +
         (config.scaler.neuralEnabled ? "true" : "false") + "\n";
     result += "filter = " + quote(config.scaler.filter) + "\n";

@@ -2,6 +2,7 @@
 
 #include "openfg/gamescope_upscaler.h"
 
+#include "scaler/upscale/easu.hpp"
 #include "scaler/upscale/hybrid.hpp"
 #include "scaler/vulkan.hpp"
 
@@ -27,6 +28,7 @@ void setError(char* buffer, size_t size, const std::string& message)
 struct OpenfgGamescopeUpscaler {
     std::unique_ptr<openfg::scaler::Runtime> runtime;
     std::unique_ptr<openfg::scaler::HybridUpscaler> upscaler;
+    std::unique_ptr<openfg::scaler::EasuUpscaler> baseline;
 };
 
 extern "C" OpenfgGamescopeUpscaler* openfg_gamescope_create(
@@ -36,9 +38,15 @@ extern "C" OpenfgGamescopeUpscaler* openfg_gamescope_create(
     size_t error_buffer_size)
 {
     try {
-        if (!gpu || !options || !options->model_path ||
-            !*options->model_path || !options->gate_path ||
-            !*options->gate_path) {
+        if (!gpu || !options) {
+            setError(error_buffer, error_buffer_size,
+                "OpenFG upscaler options are missing");
+            return nullptr;
+        }
+        const bool baselineOnly = options->baseline_only != 0;
+        if (!baselineOnly &&
+            (!options->model_path || !*options->model_path ||
+             !options->gate_path || !*options->gate_path)) {
             setError(error_buffer, error_buffer_size,
                 "OpenFG upscaler needs a model path and gate path");
             return nullptr;
@@ -61,11 +69,25 @@ extern "C" OpenfgGamescopeUpscaler* openfg_gamescope_create(
         auto result = std::make_unique<OpenfgGamescopeUpscaler>();
         result->runtime =
             openfg::scaler::createBorrowedRuntime(borrowed);
+        const float sharpness = options->sharpness >= 0.0F
+            ? std::min(options->sharpness, 20.0F) : 4.0F;
+
+        if (baselineOnly) {
+            const bool sharpening = options->baseline_only != 0
+                ? options->sharpening != 0
+                : true;
+            // Use a small placeholder extent until the first real frame;
+            // resize() sets the requested output ratio on prepare().
+            result->baseline =
+                std::make_unique<openfg::scaler::EasuUpscaler>(
+                    *result->runtime, vk::Extent2D{2, 2},
+                    vk::Extent2D{2, 2}, sharpening, sharpness);
+            return result.release();
+        }
 
         openfg::scaler::HybridOptions hybridOptions;
         hybridOptions.sharpening = true;
-        hybridOptions.sharpness = options->sharpness >= 0.0F
-            ? std::min(options->sharpness, 20.0F) : 4.0F;
+        hybridOptions.sharpness = sharpness;
         hybridOptions.modelPath = options->model_path;
         hybridOptions.gatePath = options->gate_path;
         const std::string preset = options->preset ? options->preset : "";
@@ -100,7 +122,7 @@ extern "C" OpenfgGamescopeUpscaler* openfg_gamescope_create(
             hybridOptions.debugFineCsvPath = options->debug_fine_csv;
 
         // Use a tiny placeholder until the first real frame; resize() below
-        // sets the supported extent once the model scale is known.
+        // sets the requested output extent on prepare().
         result->upscaler = std::make_unique<openfg::scaler::HybridUpscaler>(
             *result->runtime, vk::Extent2D{2, 2}, vk::Extent2D{2, 2},
             std::move(hybridOptions));
@@ -122,6 +144,7 @@ extern "C" void openfg_gamescope_destroy(
         return;
     try {
         upscaler->upscaler.reset();
+        upscaler->baseline.reset();
         upscaler->runtime.reset();
     } catch (...) {
     }
@@ -137,8 +160,10 @@ extern "C" uint32_t openfg_gamescope_scale(
 extern "C" int openfg_gamescope_prepare(
     OpenfgGamescopeUpscaler* upscaler,
     VkImageView input_view,
-    uint32_t width,
-    uint32_t height,
+    uint32_t input_width,
+    uint32_t input_height,
+    uint32_t output_width,
+    uint32_t output_height,
     VkFormat format,
     VkSemaphore wait_semaphore,
     uint64_t wait_value,
@@ -147,17 +172,21 @@ extern "C" int openfg_gamescope_prepare(
     size_t error_buffer_size)
 {
     try {
-        if (!upscaler || !upscaler->upscaler)
+        if (!upscaler || (!upscaler->upscaler && !upscaler->baseline))
             throw std::runtime_error("OpenFG upscaler is not initialized");
-        if (!input_view || width == 0 || height == 0)
+        if (!input_view || input_width == 0 || input_height == 0 ||
+            output_width == 0 || output_height == 0)
             throw std::runtime_error("OpenFG upscaler input is invalid");
-        const uint32_t scale = upscaler->upscaler->scale();
-        upscaler->upscaler->resize(
-            vk::Extent2D{width, height},
-            vk::Extent2D{width * scale, height * scale});
+        const vk::Extent2D inputExtent{input_width, input_height};
+        const vk::Extent2D outputExtent{output_width, output_height};
+        if (upscaler->baseline) {
+            upscaler->baseline->resize(inputExtent, outputExtent);
+            return 1;
+        }
+        upscaler->upscaler->resize(inputExtent, outputExtent);
         openfg::scaler::Frame frame{};
         frame.view = vk::ImageView(input_view);
-        frame.extent = vk::Extent2D{width, height};
+        frame.extent = inputExtent;
         frame.format = vk::Format(format);
         frame.timestampNs = timestamp_ns;
         if (wait_semaphore && wait_value != 0) {
@@ -185,20 +214,27 @@ extern "C" int openfg_gamescope_record(
     OpenfgGamescopeUpscaler* upscaler,
     VkCommandBuffer command_buffer,
     VkImageView input_view,
-    uint32_t width,
-    uint32_t height,
+    uint32_t input_width,
+    uint32_t input_height,
     char* error_buffer,
     size_t error_buffer_size)
 {
     try {
-        if (!upscaler || !upscaler->upscaler)
+        if (!upscaler || (!upscaler->upscaler && !upscaler->baseline))
             throw std::runtime_error("OpenFG upscaler is not initialized");
         if (!command_buffer || !input_view)
             throw std::runtime_error("OpenFG upscaler command buffer is invalid");
+        if (upscaler->baseline) {
+            upscaler->baseline->record(
+                vk::CommandBuffer(command_buffer),
+                vk::ImageView(input_view),
+                vk::Extent2D{input_width, input_height});
+            return 1;
+        }
         upscaler->upscaler->record(
             vk::CommandBuffer(command_buffer),
             vk::ImageView(input_view),
-            vk::Extent2D{width, height});
+            vk::Extent2D{input_width, input_height});
         return 1;
     } catch (const std::exception& exception) {
         setError(error_buffer, error_buffer_size, exception.what());
@@ -213,38 +249,52 @@ extern "C" int openfg_gamescope_record(
 extern "C" VkImage openfg_gamescope_output_image(
     OpenfgGamescopeUpscaler* upscaler)
 {
-    if (!upscaler || !upscaler->upscaler)
+    if (!upscaler)
         return VK_NULL_HANDLE;
     try {
-        return static_cast<VkImage>(upscaler->upscaler->image());
+        if (upscaler->baseline)
+            return static_cast<VkImage>(upscaler->baseline->image());
+        if (upscaler->upscaler)
+            return static_cast<VkImage>(upscaler->upscaler->image());
     } catch (...) {
-        return VK_NULL_HANDLE;
     }
+    return VK_NULL_HANDLE;
 }
 
 extern "C" VkImageView openfg_gamescope_output_view(
     OpenfgGamescopeUpscaler* upscaler)
 {
-    if (!upscaler || !upscaler->upscaler)
+    if (!upscaler)
         return VK_NULL_HANDLE;
     try {
-        return static_cast<VkImageView>(upscaler->upscaler->view());
+        if (upscaler->baseline)
+            return static_cast<VkImageView>(upscaler->baseline->view());
+        if (upscaler->upscaler)
+            return static_cast<VkImageView>(upscaler->upscaler->view());
     } catch (...) {
-        return VK_NULL_HANDLE;
     }
+    return VK_NULL_HANDLE;
 }
 
 extern "C" uint32_t openfg_gamescope_output_width(
     OpenfgGamescopeUpscaler* upscaler)
 {
-    return upscaler && upscaler->upscaler
+    if (!upscaler)
+        return 0;
+    if (upscaler->baseline)
+        return upscaler->baseline->outputExtent().width;
+    return upscaler->upscaler
         ? upscaler->upscaler->outputExtent().width : 0;
 }
 
 extern "C" uint32_t openfg_gamescope_output_height(
     OpenfgGamescopeUpscaler* upscaler)
 {
-    return upscaler && upscaler->upscaler
+    if (!upscaler)
+        return 0;
+    if (upscaler->baseline)
+        return upscaler->baseline->outputExtent().height;
+    return upscaler->upscaler
         ? upscaler->upscaler->outputExtent().height : 0;
 }
 
@@ -272,6 +322,10 @@ extern "C" uint32_t openfg_gamescope_moving_tiles(
 extern "C" const char* openfg_gamescope_fallback_reason(
     OpenfgGamescopeUpscaler* upscaler)
 {
-    return upscaler && upscaler->upscaler
+    if (!upscaler)
+        return "not initialized";
+    if (upscaler->baseline)
+        return "EASU/RCAS baseline";
+    return upscaler->upscaler
         ? upscaler->upscaler->fallbackReason() : "not initialized";
 }

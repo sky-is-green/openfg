@@ -549,8 +549,14 @@ group must not load a model while the neural group is unchecked; Check setup
 exercises the selected path on an animated synthetic test; Launch scaler
 passes explicit geometry/settings. The left sidebar switches topics without
 scrolling through one long page; Home contains Games, presets and the
-**Upscale window…** quick action. GUI save/reload should round-trip all `[scaler]` keys, and
-`tools/test_openfg_config.py` covers that plus package discovery and argument
+**Upscale window…** quick action. The Backend selector (`auto`, `gamescope`,
+`standalone`) should default to Gamescope only when the wrapper, a patched
+Gamescope reporting `openfg` in `--help`, and `libopenfg_gamescope_upscaler.so`
+are available and the selected filter is supported; otherwise auto uses the
+standalone overlay. The Launch dialog should show a Game command field for
+Gamescope and launch `openfg-scaler-gamescope`. GUI save/reload should round-trip
+all `[scaler]` keys including `backend`, and `tools/test_openfg_config.py`
+covers that plus package discovery, backend resolution and argument
 construction without a GPU.
 
 ## Neural model package

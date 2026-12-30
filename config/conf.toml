@@ -108,9 +108,13 @@ safe = true
 
 [scaler]
 # Defaults for the companion openfg-scaler app. Command-line flags override.
+# backend = "auto" prefers the patched Gamescope backend when available and
+# falls back to the standalone PipeWire overlay otherwise; "gamescope" and
+# "standalone" force a backend.
 # EASU+RCAS is the safe baseline. Neural hybrid upscaling is experimental,
 # opt-in, and needs a compatible Vulkan GPU plus a downloaded model package
 # (model.ofg and its gate JSON). It is ignored unless neural_enabled = true.
+backend = "auto"
 neural_enabled = false
 filter = "easu+rcas"
 preset = "balanced"

@@ -33,9 +33,15 @@ from openfg_config import (
     save_config_to,
 )
 from openfg_scaler import (
+    build_gamescope_args,
     build_scaler_args,
+    effective_scaler_filter,
+    gamescope_backend_status,
+    gamescope_launch_env,
+    gamescope_wrapper_path,
     parse_crop,
     parse_size,
+    resolve_scaler_backend,
     run_scaler_check,
     scaler_model_details,
     scaler_path,
@@ -1133,16 +1139,18 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         self.binary = scaler_path()
         self.launched_pid = None
         self.log_path = None
+        self.launched_backend = "standalone"
         self.setWindowTitle("Launch openfg-scaler")
-        self.resize(620, 520)
+        self.resize(620, 560)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(8)
         layout.addWidget(hint(
-            "openfg-scaler is the separate capture/upscale companion app. "
-            "It captures a window through the desktop portal and presents "
-            "it as a fullscreen click-through overlay. After Launch, choose "
-            "the game window in the portal prompt. The settings below are "
+            "Gamescope runs the game inside a nested Gamescope session and "
+            "upscales in the compositor; enter the game command below. The "
+            "standalone overlay captures a window through the desktop portal "
+            "and presents a fullscreen click-through overlay; after Launch, "
+            "choose the game window in the portal prompt. Settings below are "
             "passed explicitly from Control; use Save to keep them for "
             "future command-line launches."))
         self.mode_label = QtWidgets.QLabel("")
@@ -1154,6 +1162,30 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
 
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.backend = QtWidgets.QComboBox()
+        for value, label in (
+            ("auto", "Auto · Gamescope when available"),
+            ("gamescope", "Gamescope compositor"),
+            ("standalone", "Standalone overlay · PipeWire"),
+        ):
+            self.backend.addItem(label, value)
+        _set_combo_data(self.backend,
+                        str(self.settings.get("scaler_backend", "auto")))
+        self.backend.setToolTip(
+            "Backend for this launch. Auto uses the patched Gamescope "
+            "backend when available and supports the selected filter, "
+            "otherwise the standalone overlay.")
+        form.addRow("Backend:", self.backend)
+
+        self.game_command = QtWidgets.QLineEdit("")
+        self.game_command.setPlaceholderText(
+            "game executable and arguments, e.g. vkcube --width 1280 --height 720")
+        self.game_command.setToolTip(
+            "Command to run inside Gamescope (required for the Gamescope "
+            "backend). For Steam launch options, put the wrapper before "
+            "%command% instead: openfg-scaler-gamescope ... -- %command%")
+        form.addRow("Game command:", self.game_command)
+
         self.source = QtWidgets.QComboBox()
         self.source.addItem("Game window · PipeWire portal", "window")
         self.source.addItem("Monitor · PipeWire portal", "monitor")
@@ -1243,10 +1275,46 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         layout.addLayout(buttons)
 
         self.source.currentIndexChanged.connect(self._source_changed)
+        self.backend.currentIndexChanged.connect(self._backend_changed)
         self.input_size.textChanged.connect(self._input_changed)
         self._output_manual = False
         self._scale = self._model_scale()
         self._sync_output()
+        self._source_changed()
+        self._backend_changed()
+
+    def _current_settings(self) -> dict:
+        settings = dict(self.settings)
+        if hasattr(self, "backend"):
+            settings["scaler_backend"] = self.backend.currentData()
+        return settings
+
+    def _backend_changed(self):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
+        is_gamescope = backend == "gamescope"
+        if hasattr(self, "game_command"):
+            self.game_command.setEnabled(is_gamescope)
+        if hasattr(self, "source"):
+            self.source.setEnabled(not is_gamescope)
+        if hasattr(self, "binary_label"):
+            if is_gamescope:
+                wrapper = gamescope_wrapper_path()
+                if wrapper:
+                    self.binary_label.setText(
+                        f"Gamescope wrapper: {short_path(Path(wrapper))}")
+                else:
+                    self.binary_label.setText(
+                        "Gamescope wrapper not found. Build/install "
+                        "openfg-scaler-gamescope or set "
+                        "OPENFG_GAMESCOPE_SCALER.")
+            elif self.binary:
+                self.binary_label.setText(
+                    f"Executable: {short_path(Path(self.binary))}")
+            else:
+                self.binary_label.setText(
+                    "openfg-scaler was not found. Build or install OpenFG "
+                    "first.")
         self._source_changed()
         self._update_mode_label()
 
@@ -1266,32 +1334,48 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         return scale if scale in (2, 3, 4) else 2
 
     def _update_mode_label(self):
-        if self.settings.get("scaler_neural_enabled"):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
+        backend_text = ("Gamescope compositor" if backend == "gamescope"
+                        else "standalone PipeWire overlay")
+        if settings.get("scaler_neural_enabled"):
             filter_value = str(
-                self.settings.get("scaler_filter", "hybrid") or "hybrid")
+                settings.get("scaler_filter", "hybrid") or "hybrid")
             if filter_value.startswith("plugin:"):
                 plugin = find_plugin("upscaler", filter_value[7:])
                 if plugin:
                     self.mode_label.setText(
-                        f"Mode: plugin {plugin['name']} ({plugin['id']}) · "
-                        "external framework (CPU RGBA8 bridge)")
+                        f"Backend: {backend_text} · Mode: plugin "
+                        f"{plugin['name']} ({plugin['id']}) · external "
+                        "framework (CPU RGBA8 bridge)")
                     self.mode_label.setStyleSheet(
                         "color:#e6e8eb; background:#1a1f26; "
                         "border:1px solid #2b333d; border-radius:6px; "
                         "padding:7px 9px;")
                 else:
                     self.mode_label.setText(
-                        "Mode: external upscaler plugin requested, but it is "
-                        "not installed. Import it in Control or switch the "
-                        "opt-in off for EASU+RCAS.")
+                        "Backend: %s · Mode: external upscaler plugin "
+                        "requested, but it is not installed. Import it in "
+                        "Control or switch the opt-in off for EASU+RCAS."
+                        % backend_text)
                     self.mode_label.setStyleSheet(
                         "color:#e06c75; background:#1a1f26; "
                         "border:1px solid #3a2b2d; border-radius:6px; "
                         "padding:7px 9px;")
                 return
+            if backend == "gamescope" and filter_value in ("neural",):
+                self.mode_label.setText(
+                    "Backend: Gamescope compositor · Mode: full-frame neural "
+                    "is not supported by the Gamescope backend; use the "
+                    "standalone overlay or choose hybrid.")
+                self.mode_label.setStyleSheet(
+                    "color:#e06c75; background:#1a1f26; "
+                    "border:1px solid #3a2b2d; border-radius:6px; "
+                    "padding:7px 9px;")
+                return
             details = scaler_model_details(
-                str(self.settings.get("scaler_model", "")),
-                str(self.settings.get("scaler_gate", "")))
+                str(settings.get("scaler_model", "")),
+                str(settings.get("scaler_gate", "")))
             needs_gate = filter_value == "hybrid"
             if details["model_exists"] and (
                     not needs_gate or details["gate_exists"]):
@@ -1299,24 +1383,24 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                 scale_text = f"{scale}x" if scale else "scale unknown"
                 label = "neural hybrid" if needs_gate else "native spatial"
                 self.mode_label.setText(
-                    f"Mode: {label} ({scale_text}) · "
-                    f"{details['name'] or 'custom model'}")
+                    f"Backend: {backend_text} · Mode: {label} ({scale_text}) "
+                    f"· {details['name'] or 'custom model'}")
                 self.mode_label.setStyleSheet(
                     "color:#e6e8eb; background:#1a1f26; "
                     "border:1px solid #2b333d; border-radius:6px; "
                     "padding:7px 9px;")
             else:
                 self.mode_label.setText(
-                    "Mode: native neural requested, but the model or gate "
-                    "file is missing. Choose a package in Control or switch "
-                    "the opt-in off for EASU+RCAS.")
+                    f"Backend: {backend_text} · Mode: native neural requested, "
+                    "but the model or gate file is missing. Choose a package "
+                    "in Control or switch the opt-in off for EASU+RCAS.")
                 self.mode_label.setStyleSheet(
                     "color:#e06c75; background:#1a1f26; "
                     "border:1px solid #3a2b2d; border-radius:6px; "
                     "padding:7px 9px;")
         else:
             filter_value = str(
-                self.settings.get("scaler_filter", "easu+rcas") or "easu+rcas")
+                settings.get("scaler_filter", "easu+rcas") or "easu+rcas")
             if filter_value not in ("easu", "easu+rcas", "passthrough"):
                 filter_value = "easu+rcas"
             label = {
@@ -1325,7 +1409,8 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                 "passthrough": "passthrough reference",
             }.get(filter_value, filter_value)
             self.mode_label.setText(
-                f"Mode: {label} · no neural model loaded (opt-in is off)")
+                f"Backend: {backend_text} · Mode: {label} · no neural model "
+                "loaded (opt-in is off)")
             self.mode_label.setStyleSheet(
                 "color:#e6e8eb; background:#1a1f26; "
                 "border:1px solid #2b333d; border-radius:6px; "
@@ -1352,14 +1437,23 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         self._sync_output()
 
     def _source_changed(self):
-        pipewire = self.source.currentData() != "test"
+        settings = self._current_settings()
+        gamescope = resolve_scaler_backend(settings) == "gamescope"
+        is_test = self.source.currentData() == "test"
+        pipewire = not is_test and not gamescope
         self.crop.setEnabled(pipewire)
-        self.fullscreen.setEnabled(pipewire)
-        if not pipewire:
+        self.fullscreen.setEnabled(gamescope or not is_test)
+        if is_test and not gamescope:
             self._output_manual = False
             self._sync_output()
 
     def _geometry(self):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
+        if backend == "gamescope":
+            ok, reason = gamescope_backend_status(settings)
+            if not ok:
+                raise ValueError(reason)
         input_w, input_h = parse_size(
             self.input_size.text(), "input size")
         input_size = f"{input_w}x{input_h}"
@@ -1367,19 +1461,29 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
             self.output_size.text(), "output size")
         output_size = f"{output_w}x{output_h}"
         crop = (parse_crop(self.crop.text())
-                if self.source.currentData() != "test" else "")
-        if self.settings.get("scaler_neural_enabled"):
+                if backend != "gamescope" and
+                self.source.currentData() != "test" else "")
+        if settings.get("scaler_neural_enabled"):
             filter_value = str(
-                self.settings.get("scaler_filter", "hybrid") or "hybrid")
+                settings.get("scaler_filter", "hybrid") or "hybrid")
             if filter_value.startswith("plugin:"):
+                if backend == "gamescope":
+                    raise ValueError(
+                        "The Gamescope backend does not support plugin "
+                        "filters; choose the standalone overlay backend.")
                 if find_plugin("upscaler", filter_value[7:]) is None:
                     raise ValueError(
                         "The selected upscaler plugin is not installed. "
                         "Import it in Control or disable the opt-in.")
                 return input_size, output_size, crop
+            if backend == "gamescope" and filter_value == "neural":
+                raise ValueError(
+                    "The Gamescope backend supports EASU/RCAS and the hybrid "
+                    "filter, not full-frame neural; use the standalone "
+                    "overlay or choose hybrid.")
             details = scaler_model_details(
-                str(self.settings.get("scaler_model", "")),
-                str(self.settings.get("scaler_gate", "")))
+                str(settings.get("scaler_model", "")),
+                str(settings.get("scaler_gate", "")))
             if not details["model_exists"]:
                 raise ValueError(
                     "Neural upscaling is enabled, but the model file is "
@@ -1398,12 +1502,13 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         return input_size, output_size, crop
 
     def _check_setup(self):
+        settings = self._current_settings()
         try:
             self._geometry()
         except ValueError as error:
             QtWidgets.QMessageBox.warning(self, "Check setup", str(error))
             return
-        ok, text = run_scaler_check(self.settings)
+        ok, text = run_scaler_check(settings)
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle("Scaler setup check")
         box.setIcon(QtWidgets.QMessageBox.Information if ok
@@ -1414,40 +1519,73 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         box.exec()
 
     def _launch(self):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
         try:
             input_size, output_size, crop = self._geometry()
         except ValueError as error:
             QtWidgets.QMessageBox.warning(self, "Launch scaler", str(error))
             return
-        if not self.binary:
-            QtWidgets.QMessageBox.warning(
-                self, "Launch scaler",
-                "openfg-scaler was not found. Build or install OpenFG first.")
-            return
-        source = self.source.currentData()
-        args = build_scaler_args(
-            self.settings, source=source,
-            capture="monitor" if source == "monitor" else "window",
-            input_size=input_size, output_size=output_size, crop=crop,
-            fullscreen=self.fullscreen.isChecked(), gpu=self.gpu.text(),
-            test=False)
+        env = None
+        if backend == "gamescope":
+            executable = gamescope_wrapper_path()
+            if not executable:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler",
+                    "Gamescope wrapper was not found. Build or install "
+                    "openfg-scaler-gamescope first.")
+                return
+            command_text = self.game_command.text().strip()
+            if not command_text:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler",
+                    "Enter the game command to run inside Gamescope, for "
+                    "example: vkcube --width 1280 --height 720")
+                return
+            try:
+                args = build_gamescope_args(
+                    settings, input_size=input_size,
+                    output_size=output_size,
+                    fullscreen=self.fullscreen.isChecked(),
+                    game_command=command_text)
+            except ValueError as error:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler", str(error))
+                return
+            env = gamescope_launch_env()
+        else:
+            executable = self.binary
+            if not executable:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler",
+                    "openfg-scaler was not found. Build or install OpenFG "
+                    "first.")
+                return
+            source = self.source.currentData()
+            args = build_scaler_args(
+                settings, source=source,
+                capture="monitor" if source == "monitor" else "window",
+                input_size=input_size, output_size=output_size, crop=crop,
+                fullscreen=self.fullscreen.isChecked(), gpu=self.gpu.text(),
+                test=False)
         log_path = state_dir() / "openfg" / "scaler.log"
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(log_path, "a", encoding="utf-8") as log:
                 log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} "
-                          f"{self.binary} {' '.join(args)} ---\n")
+                          f"{shlex.join([executable, *args])} ---\n")
                 proc = subprocess.Popen(
-                    [self.binary, *args], stdin=subprocess.DEVNULL,
+                    [executable, *args], stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT,
-                    start_new_session=True)
+                    start_new_session=True, env=env)
         except OSError as error:
             QtWidgets.QMessageBox.warning(
                 self, "Launch scaler",
-                f"Cannot launch {self.binary}: {error}")
+                f"Cannot launch {executable}: {error}")
             return
         self.launched_pid = proc.pid
         self.log_path = log_path
+        self.launched_backend = backend
         self.accept()
 
 
@@ -2071,6 +2209,23 @@ class MainWindow(QtWidgets.QMainWindow):
         baseline_form = QtWidgets.QFormLayout()
         baseline_form.setFieldGrowthPolicy(
             QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.scaler_backend = QtWidgets.QComboBox()
+        for value, label in (
+            ("auto", "Auto · Gamescope when available"),
+            ("gamescope", "Gamescope compositor"),
+            ("standalone", "Standalone overlay · PipeWire"),
+        ):
+            self.scaler_backend.addItem(label, value)
+        _set_combo_data(self.scaler_backend,
+                        str(self.config.get("scaler_backend", "auto")))
+        self.scaler_backend.setToolTip(
+            "Where the upscaler runs. Auto prefers the patched Gamescope "
+            "backend when its wrapper, Gamescope build and OpenFG library "
+            "are available, and otherwise uses the standalone PipeWire "
+            "overlay. Gamescope handles input, present, VRR and fullscreen "
+            "itself and launches the game inside its own session; the "
+            "standalone overlay captures the game window through PipeWire.")
+        baseline_form.addRow("Backend:", self.scaler_backend)
         self.scaler_baseline_filter = QtWidgets.QComboBox()
         for value, label in (
             ("easu+rcas", "EASU + RCAS (recommended baseline)"),
@@ -3293,6 +3448,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _collect_scaler(self) -> dict:
         neural = self.scaler_neural_enabled.isChecked()
         return {
+            "scaler_backend": self.scaler_backend.currentData(),
             "scaler_neural_enabled": neural,
             "scaler_filter": (
                 self.scaler_framework.currentData() if neural
@@ -3315,6 +3471,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not hasattr(self, "scaler_neural_enabled"):
             return
         c = self.config
+        if hasattr(self, "scaler_backend"):
+            _set_combo_data(self.scaler_backend,
+                            str(c.get("scaler_backend", "auto")))
         configured_filter = str(c.get("scaler_filter", "easu+rcas"))
         baseline_filter = configured_filter
         if baseline_filter not in ("easu", "easu+rcas", "passthrough"):
@@ -3375,9 +3534,12 @@ class MainWindow(QtWidgets.QMainWindow):
             mode = "native spatial .ofg"
         else:
             mode = "neural hybrid"
+        backend = resolve_scaler_backend(config)
+        backend_label = ("Gamescope compositor" if backend == "gamescope"
+                         else "standalone overlay")
         box.setText(
-            f"Setup test passed for {mode}." if ok else
-            f"Setup test failed for {mode}.")
+            f"Setup test passed for {mode} ({backend_label})." if ok else
+            f"Setup test failed for {mode} ({backend_label}).")
         box.setDetailedText(text)
         box.exec()
 
@@ -3387,9 +3549,14 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         log_text = (short_path(dialog.log_path)
                     if dialog.log_path is not None else "scaler.log")
-        self._set_status(
-            f"Launched openfg-scaler (pid {dialog.launched_pid}). Pick the "
-            f"game window in the portal prompt. Log: {log_text}")
+        if getattr(dialog, "launched_backend", "standalone") == "gamescope":
+            self._set_status(
+                f"Launched Gamescope scaler session (pid "
+                f"{dialog.launched_pid}). Log: {log_text}")
+        else:
+            self._set_status(
+                f"Launched openfg-scaler (pid {dialog.launched_pid}). Pick the "
+                f"game window in the portal prompt. Log: {log_text}")
 
     def _gate_toggled(self, checked: bool) -> None:
         if self._loading_gate:

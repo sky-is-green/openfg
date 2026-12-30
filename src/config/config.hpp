@@ -58,6 +58,9 @@ struct Config {
     /// Neural upscaling is experimental and opt-in: `neuralEnabled` must be
     /// true before the scaler will use a neural/hybrid filter from config.
     struct Scaler {
+        /// "auto" prefers the patched Gamescope backend when available,
+        /// "gamescope" forces it, "standalone" uses the PipeWire overlay.
+        std::string backend{"auto"};
         bool neuralEnabled{false};
         std::string filter{"easu+rcas"};
         std::string preset{"balanced"};

@@ -18,6 +18,8 @@ typedef struct OpenfgGamescopeGpu {
     VkInstance instance;
     VkPhysicalDevice physical_device;
     VkDevice device;
+    /* Queue for OpenFG's internal gate/readback work; may be a second queue in
+     * the same family as the compositor command buffer. */
     VkQueue queue;
     uint32_t queue_family;
     uint32_t shader_float16;
@@ -45,6 +47,10 @@ typedef struct OpenfgGamescopeOptions {
     const char* debug_csv;
     const char* debug_motion_csv;
     const char* debug_fine_csv;
+    /* EASU/RCAS baseline without a model or gate. sharpening=0 disables
+     * RCAS (EASU-only); nonzero keeps RCAS with options.sharpness. */
+    uint32_t baseline_only;
+    uint32_t sharpening;
 } OpenfgGamescopeOptions;
 
 OpenfgGamescopeUpscaler* openfg_gamescope_create(
@@ -55,18 +61,20 @@ OpenfgGamescopeUpscaler* openfg_gamescope_create(
 
 void openfg_gamescope_destroy(OpenfgGamescopeUpscaler* upscaler);
 
-/* Model output scale (2, 3 or 4). The hybrid upscaler only supports exact
- * integer scales; other output ratios fall back in the compositor. */
+/* Neural model output scale (2, 3 or 4), or 0 in baseline-only mode. */
 uint32_t openfg_gamescope_scale(OpenfgGamescopeUpscaler* upscaler);
 
-/* Run the gate/selection stage for one input frame. The input view and image
- * stay in VK_IMAGE_LAYOUT_GENERAL. wait_semaphore/wait_value are optional
- * timeline dependencies (the compositor's acquire point). */
+/* Run the gate/selection stage for one input frame. In baseline-only mode
+ * this only validates and resizes the output. The input view and image stay
+ * in VK_IMAGE_LAYOUT_GENERAL. wait_semaphore/wait_value are optional timeline
+ * dependencies (the compositor's acquire point). */
 int openfg_gamescope_prepare(
     OpenfgGamescopeUpscaler* upscaler,
     VkImageView input_view,
-    uint32_t width,
-    uint32_t height,
+    uint32_t input_width,
+    uint32_t input_height,
+    uint32_t output_width,
+    uint32_t output_height,
     VkFormat format,
     VkSemaphore wait_semaphore,
     uint64_t wait_value,
@@ -74,15 +82,15 @@ int openfg_gamescope_prepare(
     char* error_buffer,
     size_t error_buffer_size);
 
-/* Record the EASU/RCAS baseline and selective neural composite into the
- * compositor's command buffer. The output image is left in
+/* Record the EASU/RCAS baseline (plus selective neural composite in hybrid
+ * mode) into the compositor's command buffer. The output image is left in
  * VK_IMAGE_LAYOUT_GENERAL for the compositor's composite shader. */
 int openfg_gamescope_record(
     OpenfgGamescopeUpscaler* upscaler,
     VkCommandBuffer command_buffer,
     VkImageView input_view,
-    uint32_t width,
-    uint32_t height,
+    uint32_t input_width,
+    uint32_t input_height,
     char* error_buffer,
     size_t error_buffer_size);
 

@@ -1,9 +1,10 @@
 # Gamescope scaler backend
 
-This directory now contains two related pieces:
+This directory contains two related pieces:
 
-1. `openfg-scaler` — a small Gamescope wrapper that works with stock Gamescope
-   (built-in FSR1/NIS/SGSR) and with the patched Gamescope OpenFG filter.
+1. `openfg-scaler` — a Gamescope wrapper (installed by CMake as
+   `openfg-scaler-gamescope`) that works with stock Gamescope built-in
+   FSR1/NIS/SGSR filters and with the patched Gamescope OpenFG filter.
 2. `gamescope-3.17.4-openfg.patch` — a Gamescope 3.17.4 patch adding
    `--filter openfg`, which runs the OpenFG EASU/RCAS + selective neural
    hybrid pass inside the Gamescope compositor.
@@ -11,8 +12,16 @@ This directory now contains two related pieces:
 The OpenFG library lives in the main repository as the CMake shared target
 `openfg-gamescope-upscaler` (`libopenfg_gamescope_upscaler.so`). Gamescope
 loads it lazily with `dlopen`, so a patched Gamescope still starts and falls
-back to its built-in EASU/RCAS path when the library or model package is not
-installed.
+back to its built-in EASU/RCAS path when the library is unavailable. With the
+library present, `--filter openfg` also works without model/gate files as the
+OpenFG EASU/RCAS (or EASU-only) baseline.
+
+OpenFG Control's Upscaler page now has a **Backend** selector:
+`auto` (default), `gamescope`, or `standalone`. `auto` prefers Gamescope when
+the wrapper, a patched Gamescope binary and `libopenfg_gamescope_upscaler.so`
+are found and the selected filter is supported; otherwise it uses the
+standalone PipeWire overlay. The same choice is `[scaler] backend` in
+`conf.toml` and `scaler_backend` in the CLI editor.
 
 ## Build
 
@@ -48,11 +57,18 @@ export OPENFG_GAMESCOPE_BIN="$PWD/gamescope/build/src/gamescope"
 export OPENFG_GAMESCOPE_LIB="$PWD/openfg/build/libopenfg_gamescope_upscaler.so"
 MODEL="$HOME/.local/share/openfg/models/openfg-spatial-2x-v7-residual-synthetic"
 
+# Neural hybrid
 tools/scaler-gamescope/openfg-scaler \
   --filter openfg \
   --render 1280x720 --output 2560x1440 \
   --openfg-model "$MODEL/model.ofg" \
   --openfg-gate "$MODEL/gate-synthetic-q0.json" \
+  -- %command%
+
+# EASU/RCAS baseline inside Gamescope (no model/gate needed)
+tools/scaler-gamescope/openfg-scaler \
+  --filter openfg --openfg-baseline \
+  --render 1280x720 --output 1920x1080 \
   -- %command%
 ```
 
@@ -86,6 +102,14 @@ diagnostic CSVs use `OPENFG_GAMESCOPE_DEBUG_CSV`,
 | `--openfg-gate PATH` | OpenFG gate JSON. |
 | `--openfg-preset NAME` | `balanced`, `quality` or `low-cost`. |
 | `--openfg-sharpness F` | OpenFG RCAS sharpness, 0..20 (default 4). |
+| `--openfg-max-neural-area F` | Hard neural area cap, 0..1 (default 0.06). |
+| `--openfg-detail-gain F` | Neural residual gain, 0..4 (default 1). |
+| `--openfg-neural-sharpen F` | Masked neural unsharp, 0..4 (default 0). |
+| `--openfg-flicker-weight F` | Flicker penalty weight (default 0). |
+| `--openfg-tile-size N` | Fine neural tile size in pixels (default 16). |
+| `--openfg-baseline` | OpenFG EASU/RCAS baseline without a model/gate. |
+| `--openfg-easu-only` | OpenFG EASU baseline without RCAS. |
+| `--windowed` | Windowed Gamescope output instead of fullscreen. |
 | `--refresh HZ` | Nested refresh rate. |
 | `--hdr` | Enable HDR output. |
 | `--adaptive-sync` | Enable adaptive sync when available. |
@@ -108,17 +132,31 @@ diagnostic CSVs use `OPENFG_GAMESCOPE_DEBUG_CSV`,
   supports it and passes Gamescope's FP16 flags to OpenFG, so the hybrid
   runtime uses its packed half-weight convolution path on capable GPUs (FP32
   fallback otherwise).
-- The gate/selection stage still needs a CPU readback for tile selection.
-  In this prototype it submits on Gamescope's compositor queue and waits for
-  the gate fence, so composition is serialized with the gate pass. Preemptive
-  upscaling is disabled for `OPENFG` commits; normal compositing applies the
-  filter. A future revision can move gate preparation to an asynchronous
-  queue with a small output-image ring.
-- Fallbacks are explicit: SDR RGBA8/BGRA8 layers with exact 2x/3x/4x output
-  use OpenFG; HDR/10-bit (scRGB/PQ), YCbCr, fractional output ratios,
-  unsupported formats, missing library/model/gate or gate/record errors fall
-  back to Gamescope's built-in EASU/RCAS path. The filter never silently
-  changes the neural/10-bit policy: HDR stays EASU/RCAS.
+- Gate preparation uses a second queue from the compositor's own queue family
+  when the device exposes one, so it is not serialized behind compositing
+  submissions. Preemptive upscaling is enabled for `OPENFG` commits; the
+  commit acquire point is passed to the gate wait, and a previous OpenFG
+  composite sequence is tracked so the single reusable output image is not
+  overwritten while still in flight. The gate/selection stage still needs a
+  CPU readback, so the compositor thread waits for the gate fence before
+  recording that frame; fully asynchronous cross-frame selection remains a
+  future refinement.
+- Screenshot and PipeWire stream capture through Gamescope's
+  `vulkan_screenshot()` path now run the OpenFG filter too; full-composition
+  and all-real-layers screenshots and the Gamescope PipeWire stream use the
+  same OpenFG composite. Base-plane-only screenshots at render resolution
+  remain the native game render by design.
+- Baseline filters are supported inside Gamescope: `--openfg-baseline` maps
+  `easu+rcas`, `--openfg-easu-only` maps `easu`, and no model/gate is needed;
+  `passthrough` maps to Gamescope's `linear`. Hybrid mode accepts any output
+  resolution: exact 2x/3x/4x model scales run the neural residual refinement,
+  while other ratios automatically use the EASU/RCAS baseline inside the same
+  pass.
+- Fallbacks are explicit: SDR RGBA8/BGRA8 layers (UNORM or sRGB views
+  normalised to raw sRGB sampling) use OpenFG; HDR/10-bit (scRGB/PQ), YCbCr,
+  unsupported formats, missing library or gate/record errors fall back to
+  Gamescope's built-in EASU/RCAS path. The filter never silently changes the
+  neural/10-bit policy: HDR stays EASU/RCAS.
 
 ## Validation
 
@@ -138,12 +176,18 @@ model):
   hybrid reference frame much better (PSNR 48.35 dB) than the other frame
   (13.10 dB) or EASU-only output (47.21 dB). The remaining difference is
   localized to tile-selection history differences, not colour/orientation.
-- Removing the model/gate options or library falls back to Gamescope's
-  EASU/RCAS path with a clear log message and no crash.
-- `vkcube` 300-frame FIFO smoke at 1280x720 -> 2560x1440 took 1.99 s with
-  `--filter openfg` versus 1.99 s with `--filter fsr` in nested Wayland
-  (~150 fps including startup, so this is only a no-regression smoke, not a
-  real-game benchmark; Gate prepare still waits synchronously).
+- Removing the model/gate options runs the OpenFG EASU/RCAS baseline and
+  matched standalone EASU/RCAS within 1 LSB; removing the library falls back
+  to Gamescope's built-in EASU/RCAS with a clear log message and no crash.
+- All-real-layers (type 2) screenshot through `vulkan_screenshot()` also
+  matched standalone EASU/RCAS within 1 LSB.
+- A fractional 1920x1080 -> 2560x1440 run logged the hybrid EASU/RCAS scale
+  fallback and rendered normally.
+- `vkcube` 300-frame FIFO smoke at 1280x720 -> 2560x1440 took ~1.99 s with
+  FP16 OpenFG and FSR (the earlier FP32-only prototype dropped to ~80 fps);
+  after the dedicated-queue/preemptive update a repeat measured ~2.16 s
+  versus ~1.98 s FSR (~9% slower in this artificial smoke, not a real-game
+  benchmark; gate readback still waits synchronously).
 
 This is a prototype, not yet wired into the Control GUI config or upstream
 Gamescope. Its C ABI, patch scope and output ring are candidates for a
@@ -151,16 +195,16 @@ cleaner upstreamable generic upscaler hook later.
 
 ## Caveats
 
-- Only exact integer output scales matching the model (2x/3x/4x) activate
-  OpenFG; fractional ratios such as 1080p -> 1440p stay on EASU/RCAS.
+- Full-frame `neural` and `plugin:<id>` scaler filters remain standalone-only;
+  Gamescope supports OpenFG hybrid and the EASU/RCAS/passthrough baselines.
 - HDR/10-bit and YCbCr inputs stay on Gamescope's built-in EASU/RCAS.
-- The OpenFG library is loaded with `dlopen` and its state lives for the
-  process lifetime; Gamescope does not unload it.
-- The Gate prepare path is synchronous and preemptive upscaling is disabled
-  for OpenFG in this prototype, so frame-pacing and latency measurement on
-  real games remains to be done.
-- PipeWire streaming screenshots in Gamescope do not yet route through the
-  OpenFG filter.
+- The gate/selection CPU readback is still a synchronous fence wait on the
+  paint/commit thread even though its GPU work runs on a dedicated queue;
+  fully asynchronous cross-frame selection and an output-image ring remain
+  follow-up work.
+- The OpenFG library is loaded with `dlopen`; Gamescope calls its cleanup
+  hook on exit, but the loaded library mapping itself is not unloaded.
+- Frame-pacing and latency measurement on real games remains to be done.
 - Gamescope's built-in `--reshade-effect` path is unrelated; OpenFG is a
   first-class filter, not a ReShade effect.
 - Model weights and game captures must not be committed. Use public model

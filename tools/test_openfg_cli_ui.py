@@ -153,6 +153,7 @@ class CliUiTest(unittest.TestCase):
             "1", "on",
             "7", "3.5",
             "8", "1.25",
+            "12", "gamescope",
             "0", "y",
             "0", "0",
         ])
@@ -162,6 +163,7 @@ class CliUiTest(unittest.TestCase):
         data = tomllib.loads(
             (self.root / "config/openfg/conf.toml").read_text())
         scaler = data["scaler"]
+        self.assertEqual(scaler["backend"], "gamescope")
         self.assertTrue(scaler["neural_enabled"])
         self.assertEqual(scaler["sharpness"], 3.5)
         self.assertEqual(scaler["detail_gain"], 1.25)

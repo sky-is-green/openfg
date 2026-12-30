@@ -337,6 +337,8 @@ if(PIPEWIRE_FOUND AND DBUS_FOUND)
     OPENFG_SCALER_HAVE_PIPEWIRE=1)
 endif()
 install(TARGETS openfg-scaler RUNTIME DESTINATION bin)
+install(PROGRAMS "tools/scaler-gamescope/openfg-scaler"
+  DESTINATION bin RENAME openfg-scaler-gamescope)
 
 add_library(openfg-layer SHARED
   "src/layer/layer.cpp"

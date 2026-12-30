@@ -60,6 +60,7 @@ performance_mode = false
 safe = true
 
 [scaler]
+backend = "gamescope"
 neural_enabled = true
 filter = "hybrid"
 preset = "quality"
@@ -95,6 +96,8 @@ int main() {
     expect(parsed.config.video.safe, "video safe parsed");
     expect(parsed.config.multiplier == 2, "global multiplier stays separate");
     expect(parsed.config.generator == "blend", "generator parsed");
+    expect(parsed.config.scaler.backend == "gamescope",
+        "scaler backend parsed");
     expect(parsed.config.pacing == "capped", "pacing parsed");
     expect(parsed.config.presentTiming, "present timing parsed");
     expect(parsed.config.benchmark, "benchmark parsed");
@@ -333,6 +336,14 @@ int main() {
         "detail_gain = 9.0");
     expect(!parse(badScaler, "bad-scaler.toml").error.empty(),
         "an out-of-range scaler detail gain is rejected");
+
+    std::string badBackend{CONFIG};
+    const auto backendPosition = badBackend.find("backend = \"gamescope\"");
+    badBackend.replace(backendPosition,
+        std::string("backend = \"gamescope\"").size(),
+        "backend = \"other\"");
+    expect(!parse(badBackend, "bad-backend.toml").error.empty(),
+        "an invalid scaler backend is rejected");
 
     std::string missingModel{CONFIG};
     const auto modelPosition = missingModel.find(

@@ -21,6 +21,7 @@ import openfg_shared  # noqa: E402
 class ConfigScalerTest(unittest.TestCase):
     def test_defaults_opt_out_of_neural(self):
         config = openfg_config.default_config()
+        self.assertEqual(config["scaler_backend"], "auto")
         self.assertFalse(config["scaler_neural_enabled"])
         self.assertEqual(config["scaler_filter"], "easu+rcas")
         self.assertEqual(config["scaler_preset"], "balanced")
@@ -34,6 +35,7 @@ class ConfigScalerTest(unittest.TestCase):
 enabled = true
 
 [scaler]
+backend = "gamescope"
 neural_enabled = true
 filter = "hybrid"
 preset = "quality"
@@ -50,6 +52,7 @@ gate = "/models/2x/gate-synthetic-q0.json"
             path = Path(temp) / "conf.toml"
             path.write_text(text, encoding="utf-8")
             config = openfg_config.load_config(path)
+            self.assertEqual(config["scaler_backend"], "gamescope")
             self.assertTrue(config["scaler_neural_enabled"])
             self.assertEqual(config["scaler_filter"], "hybrid")
             self.assertEqual(config["scaler_preset"], "quality")
@@ -68,6 +71,7 @@ gate = "/models/2x/gate-synthetic-q0.json"
             import tomllib
             saved = tomllib.loads(other.read_text(encoding="utf-8"))
             scaler = saved["scaler"]
+            self.assertEqual(scaler["backend"], "gamescope")
             self.assertTrue(scaler["neural_enabled"])
             self.assertEqual(scaler["filter"], "hybrid")
             self.assertEqual(scaler["preset"], "quality")
@@ -303,6 +307,72 @@ class ScalerHelperTest(unittest.TestCase):
         self.assertNotIn("--fullscreen", args)
         self.assertIn("easu", args)
         self.assertIn("4", args)
+
+    def test_gamescope_backend_selection_and_args(self):
+        hybrid = {
+            "scaler_backend": "auto",
+            "scaler_neural_enabled": True,
+            "scaler_filter": "hybrid",
+            "scaler_preset": "quality",
+            "scaler_tile_size": 16,
+            "scaler_sharpness": 3.5,
+            "scaler_detail_gain": 1.25,
+            "scaler_neural_sharpen": 0.5,
+            "scaler_flicker_weight": 8.0,
+            "scaler_max_neural_area": 0.08,
+            "scaler_model": "/models/2x/model.ofg",
+            "scaler_gate": "/models/2x/gate.json",
+        }
+        with mock.patch.object(
+                openfg_scaler, "gamescope_backend_status",
+                return_value=(True, "ready")):
+            self.assertEqual(
+                openfg_scaler.resolve_scaler_backend(hybrid), "gamescope")
+        with mock.patch.object(
+                openfg_scaler, "gamescope_backend_status",
+                return_value=(False, "missing gamescope")):
+            self.assertEqual(
+                openfg_scaler.resolve_scaler_backend(hybrid), "standalone")
+            self.assertEqual(
+                openfg_scaler.resolve_scaler_backend(
+                    dict(hybrid, scaler_backend="standalone")),
+                "standalone")
+            self.assertEqual(
+                openfg_scaler.resolve_scaler_backend(
+                    dict(hybrid, scaler_backend="gamescope")),
+                "gamescope")
+        args = openfg_scaler.build_gamescope_args(
+            hybrid, input_size="1280x720", output_size="2560x1440",
+            game_command="vkcube --width 1280 --height 720")
+        for expected in (
+                "--render", "1280x720", "--output", "2560x1440",
+                "--filter", "openfg", "--openfg-model",
+                "/models/2x/model.ofg", "--openfg-gate",
+                "/models/2x/gate.json", "--openfg-preset", "quality",
+                "--openfg-sharpness", "3.5", "--openfg-max-neural-area",
+                "0.08", "--openfg-detail-gain", "1.25",
+                "--openfg-neural-sharpen", "0.5",
+                "--openfg-flicker-weight", "8", "--openfg-tile-size",
+                "16", "--", "vkcube"):
+            self.assertIn(expected, args)
+        baseline = dict(hybrid, scaler_neural_enabled=False,
+                        scaler_filter="easu+rcas")
+        args = openfg_scaler.build_gamescope_args(
+            baseline, input_size="640x360", output_size="1280x720",
+            fullscreen=False)
+        self.assertIn("--openfg-baseline", args)
+        self.assertIn("--windowed", args)
+        self.assertIn("--openfg-sharpness", args)
+        easu = dict(baseline, scaler_filter="easu")
+        self.assertIn(
+            "--openfg-easu-only",
+            openfg_scaler.build_gamescope_args(easu))
+        passthrough = dict(baseline, scaler_filter="passthrough")
+        args = openfg_scaler.build_gamescope_args(passthrough)
+        self.assertIn("linear", args)
+        with self.assertRaises(ValueError):
+            openfg_scaler.build_gamescope_args(
+                dict(hybrid, scaler_filter="plugin:demo"))
 
 
 if __name__ == "__main__":

@@ -1348,8 +1348,9 @@ The companion scaler is not finished:
 - No HDR, VRR or explicit sync-object wait.
 - The Gamescope-style nested compositor is still the recommended long-term
   backend for input, VRR/HDR and capture cost; the PipeWire path is the
-  drop-in preview, and a Gamescope 3.17.4 `--filter openfg` patch prototype
-  lives under `tools/scaler-gamescope/` on the experimental branch.
+  drop-in preview/fallback, and a Gamescope 3.17.4 `--filter openfg` patch
+  prototype with Control/CLI backend selection lives under
+  `tools/scaler-gamescope/` on the experimental branch.
 - Full-board LPIPS re-validation of the newer fine-grid DCT attention path is
   still pending; residual history was rejected on GravityMark and removed.
 
@@ -1514,9 +1515,10 @@ the claim would be most useful. This section separates the two.
   a universal real-game model. Native resolution remains the reference.
 - **Not that the scaler is ready for every game.** Broader real-game capture,
   HUD coverage, HDR/VRR, explicit sync, faster v7 convolution kernels and the
-  Gamescope backend's asynchronous prepare/upstreaming remain open; a patched
-  Gamescope 3.17.4 prototype with `--filter openfg` now exists under
-  `tools/scaler-gamescope/`.
+  Gamescope backend's fully asynchronous gate selection/upstreaming remain
+  open; a patched Gamescope 3.17.4 prototype with `--filter openfg` (baseline,
+  dedicated queue, preemptive upscaling, screenshots/stream, Backend auto
+  selection) now exists under `tools/scaler-gamescope/`.
 
 ---
 
@@ -1545,11 +1547,13 @@ the claim would be most useful. This section separates the two.
    and click-through across several games and window managers. The GravityMark
    results are a synthetic stand-in.
 10. **A Gamescope-style backend.** A Gamescope 3.17.4 patch prototype exists
-    on the experimental branch (`--filter openfg`); asynchronous gate
-    preparation, output-image ringing, Control GUI wiring and an upstreamable
-    generic upscaler hook remain. The nested compositor remains the
-    recommended long-term path for input, VRR/HDR and capture cost; the
-    PipeWire ScreenCast path is the drop-in preview.
+    on the experimental branch (`--filter openfg`, baseline/tuning options,
+    dedicated queue, preemptive upscaling, screenshot/stream path and
+    Control/CLI Backend selection with auto preference). Fully asynchronous
+    gate selection, output-image ringing and an upstreamable generic
+    upscaler hook remain. The nested compositor remains the recommended
+    long-term path for input, VRR/HDR and capture cost; the PipeWire
+    ScreenCast path is the drop-in preview/fallback.
 11. **Explicit PipeWire synchronization.** Wait on `SPA_DATA_SyncObj` rather
     than relying on buffer ownership and implicit ordering.
 12. **A real-game neural quality gate.** The package and fixed test vector

@@ -4,7 +4,7 @@
 #
 # Stock Gamescope uses its built-in FSR1/NIS/SGSR upscalers. A Gamescope build
 # patched with gamescope-3.17.4-openfg.patch also accepts --filter openfg,
-# which runs the OpenFG EASU/RCAS + selective neural hybrid pass inside the
+# which runs the OpenFG EASU/RCAS (+ selective neural hybrid) pass inside the
 # compositor.
 set -euo pipefail
 
@@ -13,21 +13,29 @@ usage() {
 usage: openfg-scaler [options] -- <command...>
 
 Options:
-  --render WxH           internal render size (default: 1280x720)
-  --output WxH           output size; omit to let Gamescope use the display
-  --filter NAME          fsr, nis, sgsr, openfg, linear, nearest or pixel
-                         (default: fsr)
-  --sharpness N          Gamescope built-in sharpness 0..20 (default: 2)
-  --openfg-model PATH    OpenFG .ofg model or package directory
-  --openfg-gate PATH     OpenFG gate JSON
-  --openfg-preset NAME   OpenFG tile budget: balanced, quality or low-cost
-                         (default: balanced)
-  --openfg-sharpness F   OpenFG RCAS sharpness 0..20 (default: 4)
-  --refresh HZ           nested refresh rate
-  --hdr                  enable HDR output
-  --adaptive-sync        enable adaptive sync when available
-  --mangoapp             use Gamescope's MangoHud integration
-  -h, --help             show this help
+  --render WxH                internal render size (default: 1280x720)
+  --output WxH                output size; omit to let Gamescope use the display
+  --filter NAME               fsr, nis, sgsr, openfg, linear, nearest or pixel
+                              (default: fsr)
+  --sharpness N               Gamescope built-in sharpness 0..20 (default: 2)
+  --openfg-model PATH         OpenFG .ofg model or package directory
+  --openfg-gate PATH          OpenFG gate JSON
+  --openfg-preset NAME        OpenFG tile budget: balanced, quality or low-cost
+                              (default: balanced)
+  --openfg-sharpness F        OpenFG RCAS sharpness 0..20 (default: 4)
+  --openfg-max-neural-area F  OpenFG hard neural area cap 0..1 (default: 0.06)
+  --openfg-detail-gain F      OpenFG neural residual gain 0..4 (default: 1)
+  --openfg-neural-sharpen F   OpenFG masked neural unsharp 0..4 (default: 0)
+  --openfg-flicker-weight F   OpenFG flicker penalty weight (default: 0)
+  --openfg-tile-size N        OpenFG fine tile size in pixels (default: 16)
+  --openfg-baseline           OpenFG EASU/RCAS baseline (no model/gate needed)
+  --openfg-easu-only          OpenFG EASU baseline without RCAS
+  --windowed                  windowed output instead of fullscreen
+  --refresh HZ                nested refresh rate
+  --hdr                       enable HDR output
+  --adaptive-sync             enable adaptive sync when available
+  --mangoapp                  use Gamescope's MangoHud integration
+  -h, --help                  show this help
 
 Set OPENFG_GAMESCOPE_BIN to a patched Gamescope binary, and
 OPENFG_GAMESCOPE_LIB to libopenfg_gamescope_upscaler.so when it is not in the
@@ -39,6 +47,8 @@ Examples:
   openfg-scaler --render 1280x720 --output 2560x1440 --filter openfg \
     --openfg-model MODEL/model.ofg --openfg-gate MODEL/gate-synthetic-q0.json \
     -- %command%
+  openfg-scaler --render 1280x720 --output 2560x1440 --filter openfg \
+    --openfg-baseline -- %command%
 EOF
 }
 
@@ -50,6 +60,14 @@ openfg_model=""
 openfg_gate=""
 openfg_preset="balanced"
 openfg_sharpness="4"
+openfg_max_neural_area="0.06"
+openfg_detail_gain="1"
+openfg_neural_sharpen="0"
+openfg_flicker_weight="0"
+openfg_tile_size="16"
+openfg_baseline=0
+openfg_easu_only=0
+fullscreen=1
 refresh=""
 hdr=0
 adaptive=0
@@ -66,6 +84,14 @@ while [ "$#" -gt 0 ]; do
         --openfg-gate) openfg_gate="${2:-}"; shift 2 ;;
         --openfg-preset) openfg_preset="${2:-}"; shift 2 ;;
         --openfg-sharpness) openfg_sharpness="${2:-}"; shift 2 ;;
+        --openfg-max-neural-area) openfg_max_neural_area="${2:-}"; shift 2 ;;
+        --openfg-detail-gain) openfg_detail_gain="${2:-}"; shift 2 ;;
+        --openfg-neural-sharpen) openfg_neural_sharpen="${2:-}"; shift 2 ;;
+        --openfg-flicker-weight) openfg_flicker_weight="${2:-}"; shift 2 ;;
+        --openfg-tile-size) openfg_tile_size="${2:-}"; shift 2 ;;
+        --openfg-baseline) openfg_baseline=1; shift ;;
+        --openfg-easu-only) openfg_easu_only=1; shift ;;
+        --windowed) fullscreen=0; shift ;;
         --refresh) refresh="${2:-}"; shift 2 ;;
         --hdr) hdr=1; shift ;;
         --adaptive-sync) adaptive=1; shift ;;
@@ -91,7 +117,20 @@ if ! [[ "$render" =~ ^[0-9]+x[0-9]+$ ]]; then
     exit 2
 fi
 
-args=(-w "${render%x*}" -h "${render#*x}" -f)
+if [ -z "${OPENFG_GAMESCOPE_LIB:-}" ]; then
+    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+    for candidate in \
+        "$script_dir/../../build/libopenfg_gamescope_upscaler.so" \
+        "$HOME/.local/lib/libopenfg_gamescope_upscaler.so"; do
+        if [ -f "$candidate" ]; then
+            export OPENFG_GAMESCOPE_LIB="$candidate"
+            break
+        fi
+    done
+fi
+
+args=(-w "${render%x*}" -h "${render#*x}")
+[ "$fullscreen" -eq 1 ] && args+=(-f)
 if [ -n "$output" ]; then
     if ! [[ "$output" =~ ^[0-9]+x[0-9]+$ ]]; then
         echo "openfg-scaler: --output must be WIDTHxHEIGHT" >&2
@@ -122,11 +161,22 @@ case "$openfg_preset" in
     balanced|quality|low-cost) ;;
     *) echo "openfg-scaler: --openfg-preset must be balanced, quality or low-cost" >&2; exit 2 ;;
 esac
+if ! [[ "$openfg_tile_size" =~ ^[0-9]+$ ]]; then
+    echo "openfg-scaler: --openfg-tile-size must be a number" >&2
+    exit 2
+fi
 
 if [ "$filter" = "openfg" ]; then
-    args+=(--openfg-preset "$openfg_preset" --openfg-sharpness "$openfg_sharpness")
+    args+=(--openfg-preset "$openfg_preset" --openfg-sharpness "$openfg_sharpness"
+           --openfg-max-neural-area "$openfg_max_neural_area"
+           --openfg-detail-gain "$openfg_detail_gain"
+           --openfg-neural-sharpen "$openfg_neural_sharpen"
+           --openfg-flicker-weight "$openfg_flicker_weight"
+           --openfg-tile-size "$openfg_tile_size")
     [ -n "$openfg_model" ] && args+=(--openfg-model "$openfg_model")
     [ -n "$openfg_gate" ] && args+=(--openfg-gate "$openfg_gate")
+    [ "$openfg_baseline" -eq 1 ] && args+=(--openfg-baseline)
+    [ "$openfg_easu_only" -eq 1 ] && args+=(--openfg-easu-only)
 else
     args+=(--sharpness "$sharpness")
 fi

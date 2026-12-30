@@ -169,6 +169,7 @@ FIELD_LABELS = {
     "hotkey_toggle_overlay": "Hotkey: toggle overlay",
     "hotkey_pause_generation": "Hotkey: pause/resume",
     "hotkey_toggle_osd": "Hotkey: show/hide OSD",
+    "scaler_backend": "Scaler backend",
     "scaler_neural_enabled": "Enable neural upscaling (opt-in)",
     "scaler_filter": "Scaler filter",
     "scaler_preset": "Neural tile preset",
@@ -218,7 +219,7 @@ GROUP_FIELDS = {
         "scaler_gate", "scaler_preset", "scaler_tile_size",
         "scaler_sharpness", "scaler_detail_gain",
         "scaler_neural_sharpen", "scaler_flicker_weight",
-        "scaler_max_neural_area",
+        "scaler_max_neural_area", "scaler_backend",
     ],
 }
 
@@ -246,6 +247,7 @@ FIELD_HINTS = {
     "hotkey_toggle_overlay": "Qt key sequence (e.g. Meta+Shift+O); '-' clears",
     "hotkey_pause_generation": "Qt key sequence; '-' clears",
     "hotkey_toggle_osd": "Qt key sequence; '-' clears",
+    "scaler_backend": "auto, gamescope or standalone",
     "scaler_filter": "easu+rcas, easu, passthrough, hybrid, neural or plugin:<id>",
     "scaler_preset": "low-cost, balanced or quality",
     "scaler_tile_size": "multiple of 8 in 8..256 (default 16)",
@@ -265,6 +267,7 @@ FIELD_CHOICES = {
     "overlay_font": list(OVERLAY_FONTS),
     "overlay_detail": list(OVERLAY_DETAILS),
     "pacing": ["adaptive", "capped"],
+    "scaler_backend": ["auto", "gamescope", "standalone"],
     "scaler_filter": [
         "easu+rcas", "easu", "passthrough", "hybrid", "neural",
     ],
