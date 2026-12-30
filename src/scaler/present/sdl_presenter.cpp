@@ -406,6 +406,7 @@ bool SdlPresenter::submit(
         *available_, readySemaphore
     };
     uint64_t waitValues[2]{ 0, readyValue };
+    uint64_t signalValue = 0;
     vk::TimelineSemaphoreSubmitInfo timelineInfo{};
     vk::SubmitInfo submitInfo{
         .waitSemaphoreCount = 1,
@@ -419,6 +420,8 @@ bool SdlPresenter::submit(
     if (readySemaphore) {
         timelineInfo.waitSemaphoreValueCount = 2;
         timelineInfo.pWaitSemaphoreValues = waitValues;
+        timelineInfo.signalSemaphoreValueCount = 1;
+        timelineInfo.pSignalSemaphoreValues = &signalValue;
         submitInfo.pNext = &timelineInfo;
         submitInfo.waitSemaphoreCount = 2;
     }

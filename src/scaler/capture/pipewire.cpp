@@ -1888,8 +1888,9 @@ struct PipeWireSource::Impl {
         }
         if (loop)
             pw_thread_loop_stop(loop);
-        // Finish any pipelined DMA-BUF copies and signal their release points
-        // before the stream and its buffers are destroyed.
+        // Finish any pipelined DMA-BUF copies and return all checked-out
+        // buffers (signaling their release points) before the stream and its
+        // buffers are destroyed.
         for (int slot = 0; slot < 3; ++slot) {
             if (!copyPending[slot])
                 continue;
@@ -1897,6 +1898,14 @@ struct PipeWireSource::Impl {
             if (!reapSlot(slot, true, releaseError) &&
                 !releaseError.empty())
                 std::cerr << "openfg-scaler: " << releaseError << "\n";
+        }
+        {
+            std::lock_guard lock{mutex};
+            while (!queue.empty()) {
+                const Queued old = queue.front();
+                queue.pop_front();
+                returnBufferNoWait(old.buffer);
+            }
         }
         if (stream) {
             pw_stream_disconnect(stream);
