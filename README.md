@@ -976,8 +976,12 @@ current controls, including the generator and pacing, and copies it with one
 click.
 
 `DISABLE_OPENFG=1` wins over everything. If display detection fails, add
-`OPENFG_REFRESH=165`. The config file is read once, when the application
-starts. The control panel has the same examples behind **Launch options**.
+`OPENFG_REFRESH=165`. Startup settings (GPU, generator, performance mode,
+swapchain options and scaler config) are read when the application starts;
+saving the live generation settings (multiplier, fill target, activation gate
+targets/cap and overlay options) also syncs them to an active game and the
+layer re-reads those fields from `conf.toml` for running processes. The control
+panel has the same examples behind **Launch options**.
 
 ### Pacing, HDR and cross-GPU
 

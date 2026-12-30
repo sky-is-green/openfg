@@ -151,9 +151,14 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path = {}
 /// invalid values (multiplier outside 2..4, empty GPU, bad pattern, ...).
 bool validate(const Config& config, std::string& error);
 
-/// Process-wide cached load, so the layer reads the file once. Errors are
-/// reported through the result, not printed.
+/// Process-wide cached load, so the layer reads startup settings once. Errors
+/// are reported through the result, not printed.
 const LoadResult& processConfig();
+
+/// Reload the effective process config from disk without changing the
+/// process-wide cache. Used by the layer for live-changeable pacing/gate and
+/// overlay fields when the user saves the config.
+LoadResult reloadProcessConfig();
 
 /// Best-effort names for the current process: native executable, argv[0] and
 /// any `.exe` paths mapped by Wine/Proton.

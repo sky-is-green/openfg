@@ -839,7 +839,8 @@ class ProfileDialog(QtWidgets.QDialog):
         self.target_fps.setValue(int(config.get("target_fps", 0)))
         self.max_presented_spin.setVisible(self.max_presented.currentData() == 1)
         self._gate_restore = None
-        gate_on = self.target_fps.value() != 0 or cap != 0
+        gate_on = (self.target_fps.value() != 0 or cap != 0 or
+                   int(config.get("fill_fps", 0)) != 0)
         if gate_on:
             self._gate_restore = (
                 self.target_fps.value(), self.max_presented.currentData(),
@@ -977,6 +978,7 @@ class ProfileDialog(QtWidgets.QDialog):
         else:
             config["target_fps"] = 0
             config["max_presented_fps"] = 0
+            config["fill_fps"] = 0
         config["pacing"] = self.pacing.currentData()
         config["debug"] = self.debug.isChecked()
         return config
@@ -1015,8 +1017,10 @@ class ProfileDialog(QtWidgets.QDialog):
         _set_combo_data(self.pacing, config.get("pacing", "adaptive"))
         target = int(config.get("target_fps", 0))
         cap = int(config.get("max_presented_fps", 0))
+        fill = int(config.get("fill_fps", 0))
+        gate_on = target != 0 or cap != 0 or fill != 0
         self._loading_gate = True
-        self.gate_enabled.setChecked(target != 0 or cap != 0)
+        self.gate_enabled.setChecked(gate_on)
         self._loading_gate = False
         self.target_fps.setValue(target)
         if cap == -1:
@@ -1031,10 +1035,10 @@ class ProfileDialog(QtWidgets.QDialog):
                 max(0, self.max_presented.findData(0)))
         self.max_presented_spin.setVisible(
             self.max_presented.currentData() == 1)
-        self.gate_panel.setVisible(target != 0 or cap != 0)
+        self.gate_panel.setVisible(gate_on)
         self._gate_restore = (
             target, self.max_presented.currentData(),
-            self.max_presented_spin.value()) if (target != 0 or cap != 0) else None
+            self.max_presented_spin.value()) if gate_on else None
 
     def _validate_config(self, config: dict) -> bool:
         if not config.get("overlay_items"):
@@ -1698,7 +1702,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         path_label = QtWidgets.QLabel(
             f"Config: {short_path(config_path())}\n"
-            "Changes apply to newly started apps.")
+            "Changes apply to newly started apps; live gate/multiplier "
+            "settings also sync to an active game.")
         path_label.setWordWrap(True)
         path_label.setToolTip(str(config_path()))
         path_label.setStyleSheet("color:#7f8790; font-size:11px;")
@@ -2549,8 +2554,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "font-size:14px; font-weight:600; padding:2px 0;")
         self.gate_enabled.setToolTip(
             "When on, generation starts only below the gate and these "
-            "settings control it. When off, generation runs on every real "
-            "frame and the gate controls are hidden.")
+            "settings control it. When off, manual target, presented cap and "
+            "fill thresholds are cleared, fill target is disabled, and "
+            "generation runs on every real frame.")
         gate_layout.addWidget(self.gate_enabled)
         self.gate_panel = QtWidgets.QWidget()
         gate_panel_layout = QtWidgets.QVBoxLayout(self.gate_panel)
@@ -2634,16 +2640,19 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._gate_restore = None
         gate_on = (int(self.config["target_fps"]) != 0 or
-                   int(self.config["max_presented_fps"]) != 0)
+                   int(self.config["max_presented_fps"]) != 0 or
+                   int(self.config["fill_fps"]) != 0)
         if gate_on:
             self._gate_restore = (
                 int(self.target_fps.value()),
                 int(self.max_presented.currentData()),
-                int(self.max_presented_spin.value()))
+                int(self.max_presented_spin.value()),
+                int(self.fill_fps.value()))
         self._loading_gate = True
         self.gate_enabled.setChecked(gate_on)
         self._loading_gate = False
         self.gate_panel.setVisible(gate_on)
+        self.fill_fps.setEnabled(gate_on)
         self.gate_enabled.toggled.connect(self._gate_toggled)
 
         # Video profile
@@ -3387,11 +3396,12 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if checked:
             if self._gate_restore:
-                target, mode, spin = self._gate_restore
+                target, mode, spin, fill = self._gate_restore
                 self.target_fps.setValue(int(target))
                 self.max_presented.setCurrentIndex(
                     max(0, self.max_presented.findData(mode)))
                 self.max_presented_spin.setValue(int(spin))
+                self.fill_fps.setValue(int(fill))
             else:
                 self.target_fps.setValue(0)
                 self.max_presented.setCurrentIndex(
@@ -3399,16 +3409,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self._gate_restore = (
                 int(self.target_fps.value()),
                 int(self.max_presented.currentData()),
-                int(self.max_presented_spin.value()))
+                int(self.max_presented_spin.value()),
+                int(self.fill_fps.value()))
             self.gate_panel.setVisible(True)
+            self.fill_fps.setEnabled(True)
         else:
             self._gate_restore = (
                 int(self.target_fps.value()),
                 int(self.max_presented.currentData()),
-                int(self.max_presented_spin.value()))
+                int(self.max_presented_spin.value()),
+                int(self.fill_fps.value()))
             self.target_fps.setValue(0)
             self.max_presented.setCurrentIndex(self.max_presented.findData(0))
+            self.fill_fps.setValue(0)
             self.gate_panel.setVisible(False)
+            self.fill_fps.setEnabled(False)
         self._update_target_note()
         self._update_summary()
 
@@ -3428,11 +3443,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self._gate_restore = (
                 int(self.target_fps.value()),
                 int(self.max_presented.currentData()),
-                int(self.max_presented_spin.value()))
+                int(self.max_presented_spin.value()),
+                int(self.fill_fps.value()))
+            self.fill_fps.setEnabled(True)
         else:
             self._gate_restore = None
             self.target_fps.setValue(0)
             self.max_presented.setCurrentIndex(self.max_presented.findData(0))
+            self.fill_fps.setValue(0)
+            self.fill_fps.setEnabled(False)
         self.gate_panel.setVisible(bool(enabled))
         self._update_target_note()
         self._update_summary()
@@ -3715,7 +3734,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._attach_pending is not None:
             return
         pid = int(pid)
-        ok, snapshot = openfg_games.attach_pid(pid)
+        config = self._collect()
+        ok, snapshot = openfg_games.attach_pid(
+            pid, self._live_generation_overrides(config))
         if not ok:
             self._set_status(
                 f"Cannot write {short_path(openfg_games.control_path())}.", True)
@@ -4110,6 +4131,28 @@ class MainWindow(QtWidgets.QMainWindow):
             return "auto"
         return gpu or "auto"
 
+    def _live_generation_overrides(self, config: dict) -> dict:
+        return {
+            "multiplier": int(config["multiplier"]),
+            "fill_fps": int(config.get("fill_fps", 0)),
+            "target_fps": int(config.get("target_fps", 0)),
+            "max_presented_fps": int(config.get("max_presented_fps", 0)),
+        }
+
+    def _sync_live_generation(self, config: dict):
+        status = read_status()
+        if not status or status_is_stale(status):
+            return None
+        try:
+            pid = int(status.get("pid", 0))
+        except (TypeError, ValueError):
+            return None
+        if pid <= 0:
+            return None
+        if update_control(pid, self._live_generation_overrides(config)):
+            return pid
+        return None
+
     def _update_summary(self) -> None:
         if not self.enabled.isChecked():
             text = ("Frame-generation auto-start is off; Pick game window "
@@ -4170,6 +4213,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return 0.0
 
     def _fill_target(self) -> float:
+        if hasattr(self, "gate_enabled") and not self.gate_enabled.isChecked():
+            return 0.0
         raw = int(self.fill_fps.value())
         refresh = self.display_refresh if self.display_refresh >= 20 else 165.0
         if raw < 0:
@@ -4319,7 +4364,6 @@ class MainWindow(QtWidgets.QMainWindow):
             "gpu": self._selected_gpu(),
             "cross_gpu": self.cross_gpu.isChecked(),
             "multiplier": int(self.multiplier.currentData()),
-            "fill_fps": int(self.fill_fps.value()),
             "overlay": self.overlay.isChecked(),
             "overlay_position": self.overlay_position.currentData(),
             "overlay_margin": int(self.overlay_margin.value()),
@@ -4341,6 +4385,8 @@ class MainWindow(QtWidgets.QMainWindow):
                  if self.max_presented.currentData() == 1
                  else int(self.max_presented.currentData()))
                 if self.gate_enabled.isChecked() else 0),
+            "fill_fps": (int(self.fill_fps.value())
+                         if self.gate_enabled.isChecked() else 0),
             "performance_mode": self.performance.isChecked(),
             "generator": self.generator.currentData(),
             "pacing": self.pacing.currentData(),
@@ -4684,9 +4730,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.config = config
         self._config_stamp = config_stamp()
         self._config_conflict_stamp = None
+        live_pid = self._sync_live_generation(config)
         ok, message = run_cli_validate()
         if ok:
-            self._set_status(f"Saved {short_path(config_path())}. {message}", False)
+            live_note = (f" Applied live to pid {live_pid}."
+                         if live_pid else "")
+            self._set_status(
+                f"Saved {short_path(config_path())}. {message}{live_note}",
+                False)
         else:
             self._set_status(message, True)
 
@@ -5018,15 +5069,18 @@ If display detection fails, add OPENFG_REFRESH=165.
         else:
             self.max_presented.setCurrentIndex(0)
         gate_on = (int(self.config["target_fps"]) != 0 or
-                   int(self.config["max_presented_fps"]) != 0)
+                   int(self.config["max_presented_fps"]) != 0 or
+                   int(self.config["fill_fps"]) != 0)
         self._loading_gate = True
         self.gate_enabled.setChecked(gate_on)
         self._loading_gate = False
         self._gate_restore = (
             int(self.target_fps.value()),
             int(self.max_presented.currentData()),
-            int(self.max_presented_spin.value())) if gate_on else None
+            int(self.max_presented_spin.value()),
+            int(self.fill_fps.value())) if gate_on else None
         self.gate_panel.setVisible(gate_on)
+        self.fill_fps.setEnabled(gate_on)
         self.video_processes = list(self.config["video_processes"])
         self.video_multiplier.setCurrentIndex(
             max(0, self.video_multiplier.findData(

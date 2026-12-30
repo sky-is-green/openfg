@@ -527,6 +527,15 @@ Do not commit game captures, portal frames or raw dumps. The scaler is a
 screen-capture tool: only run the capture tests when you intend to grant the
 permission, and delete any dumps after checking them.
 
+Activation gate check: enabling the gate with a manual target or presented cap
+and then clicking **Save** while a game is running should clear the live gate
+(`target_fps = 0`, `fill_fps = 0`, `max_presented_fps = 0` in the control file
+and layer log), stop applying a gate after a live reattach, and remain off in
+`conf.toml` after a game restart. Turning the gate off must also clear/disable
+Fill target; a legacy config with only `fill_fps` set should show the gate as
+enabled. A per-game profile saved with the gate off must write all three
+threshold fields as zero.
+
 Neural upscaling is opt-in. To test the baseline guard, put a
 `filter = "hybrid"` in a temporary `[scaler]` section without `neural_enabled`
 and run a headless static test: `openfg-scaler` should warn and print

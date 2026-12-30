@@ -1008,20 +1008,24 @@ namespace {
     std::filesystem::path profilePath(const std::vector<std::string>& names);
 }
 
-const LoadResult& processConfig() {
-    static const LoadResult result = [] {
-        // An explicit config path wins over the per-game profile directory.
-        if (const char* explicitConfig = std::getenv("OPENFG_CONFIG");
-            explicitConfig && *explicitConfig)
-            return load();
+LoadResult reloadProcessConfig() {
+    // An explicit config path wins over the per-game profile directory.
+    if (const char* explicitConfig = std::getenv("OPENFG_CONFIG");
+        explicitConfig && *explicitConfig)
+        return load();
+    static const auto profile = [] {
         const auto names = processNames();
-        const auto profile = profilePath(names);
-        if (profile.empty())
-            return load();
-        auto loaded = load(profile);
-        loaded.profile = true;
-        return loaded;
+        return profilePath(names);
     }();
+    if (profile.empty())
+        return load();
+    auto loaded = load(profile);
+    loaded.profile = true;
+    return loaded;
+}
+
+const LoadResult& processConfig() {
+    static const LoadResult result = reloadProcessConfig();
     return result;
 }
 

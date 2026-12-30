@@ -440,10 +440,13 @@ def restore_control_snapshot(text):
         return False
 
 
-def attach_pid(pid: int):
+def attach_pid(pid: int, live_overrides: dict | None = None):
     """Attach live to pid. Returns (ok, previous_control_snapshot)."""
     snapshot = control_snapshot()
-    ok = update_control(pid, {"attached": True})
+    updates = {"attached": True}
+    if live_overrides:
+        updates.update(live_overrides)
+    ok = update_control(pid, updates)
     return ok, snapshot
 
 

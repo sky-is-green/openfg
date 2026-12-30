@@ -199,6 +199,7 @@ namespace {
         double fillFps{0.0};
         unsigned targetFps{0};
         int maxPresentedFps{0};
+        bool capped{false};
         openfg::config::OverlayOptions overlayOptions;
         bool controlMatches{false};
         bool attachedSet{false};
@@ -215,7 +216,19 @@ namespace {
             return cached;
         lastCheck = now;
 
-        const auto& config = activeConfig();
+        static openfg::config::Config liveConfig = activeConfig();
+        static auto lastConfigReload = std::chrono::steady_clock::time_point{};
+        if (lastConfigReload == std::chrono::steady_clock::time_point{} ||
+            now - lastConfigReload >= std::chrono::milliseconds(500)) {
+            lastConfigReload = now;
+            const auto reloaded = openfg::config::reloadProcessConfig();
+            if (reloaded.error.empty()) {
+                static const auto names = openfg::config::processNames();
+                liveConfig = openfg::config::withVideoProfile(
+                    reloaded.config, names);
+            }
+        }
+        const auto& config = liveConfig;
         LiveSettings next;
         next.overlay = config.overlay;
         next.paused = false;
@@ -224,6 +237,7 @@ namespace {
         next.fillFps = config.fillFps;
         next.targetFps = config.targetFps;
         next.maxPresentedFps = config.maxPresentedFps;
+        next.capped = config.pacing == "capped";
         next.overlayOptions = config.overlayOptions;
 
         openfg::control::State control;
@@ -328,7 +342,7 @@ namespace {
         info.maxPresentedFps = live.maxPresentedFps;
         info.overheadMs = overheadMs;
         info.generator = config.generator;
-        info.pacing = config.pacing;
+        info.pacing = live.capped ? "capped" : "adaptive";
         return info;
     }
 
@@ -882,7 +896,7 @@ namespace {
             return false;
         }
 
-        const bool capped = config.pacing == "capped";
+        const bool capped = live.capped;
         const openfg_layer::PacingPlan plan = openfg_layer::resolvePacing(
             state.displayRefresh, live.fillFps, live.maxPresentedFps,
             live.multiplier, live.targetFps, capped);
@@ -2223,7 +2237,7 @@ VkResult present(
             fns.getFenceStatus(fns.device, state->fence) == VK_NOT_READY) {
             const auto plan = openfg_layer::resolvePacing(
                 state->displayRefresh, live.fillFps, live.maxPresentedFps,
-                live.multiplier, live.targetFps, config.pacing == "capped");
+                live.multiplier, live.targetFps, live.capped);
             if (plan.fillTargetFps <= 0.0)
                 resetFill(state->adaptive);
             state->afterSkip = true;
@@ -2247,7 +2261,7 @@ VkResult present(
         state->multiplier - 1, openfg::kMaxInterpolatedFrames);
     const openfg_layer::PacingPlan pacing = openfg_layer::resolvePacing(
         state->displayRefresh, live.fillFps, live.maxPresentedFps,
-        live.multiplier, live.targetFps, config.pacing == "capped");
+        live.multiplier, live.targetFps, live.capped);
     const double fillTarget = pacing.fillTargetFps;
     const bool afterSkip = std::exchange(state->afterSkip, false);
     uint32_t requestedCount = 0;

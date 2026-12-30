@@ -202,6 +202,33 @@ class PluginAndImportTest(unittest.TestCase):
                     openfg_shared.import_model_package(source)
 
 
+class LiveGateControlTest(unittest.TestCase):
+    def test_attach_pid_writes_gate_and_multiplier_overrides(self):
+        import openfg_games
+        with tempfile.TemporaryDirectory() as temp:
+            env = {
+                "XDG_STATE_HOME": temp,
+                "OPENFG_CONTROL": "",
+            }
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("OPENFG_CONTROL", None)
+                ok, snapshot = openfg_games.attach_pid(5555, {
+                    "multiplier": 3,
+                    "fill_fps": 0,
+                    "target_fps": 0,
+                    "max_presented_fps": 0,
+                })
+                self.assertTrue(ok)
+                self.assertIsNone(snapshot)
+                state = openfg_shared.read_control()
+                self.assertEqual(state["pid"], 5555)
+                self.assertTrue(state["attached"])
+                self.assertEqual(state["multiplier"], 3)
+                self.assertEqual(state["fill_fps"], 0)
+                self.assertEqual(state["target_fps"], 0)
+                self.assertEqual(state["max_presented_fps"], 0)
+
+
 class ScalerHelperTest(unittest.TestCase):
     def test_geometry_parsing(self):
         self.assertEqual(openfg_scaler.parse_size("640x350"), (640, 350))

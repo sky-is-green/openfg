@@ -349,6 +349,27 @@ int main() {
     const auto invalid = parse(broken, "invalid.toml");
     expect(!invalid.error.empty(), "an invalid video multiplier is rejected");
 
+    const auto reloadPath = std::filesystem::temp_directory_path() /
+        ("openfg-reload-test-" + std::to_string(::getpid()) + ".toml");
+    {
+        std::ofstream file{reloadPath};
+        file << "[openfg]\nenabled = true\ntarget_fps = 120\n";
+    }
+    setenv("OPENFG_CONFIG", reloadPath.c_str(), 1);
+    const auto firstReload = reloadProcessConfig();
+    expect(firstReload.error.empty() && firstReload.config.targetFps == 120,
+        "reloadProcessConfig reads the current config");
+    {
+        std::ofstream file{reloadPath};
+        file << "[openfg]\nenabled = true\ntarget_fps = 0\nfill_fps = 0\n";
+    }
+    const auto secondReload = reloadProcessConfig();
+    expect(secondReload.error.empty() && secondReload.config.targetFps == 0 &&
+        secondReload.config.fillFps == 0.0,
+        "reloadProcessConfig sees a saved gate-off update");
+    unsetenv("OPENFG_CONFIG");
+    std::filesystem::remove(reloadPath);
+
     const auto names = processNames();
     if (!names.empty()) {
         const auto directory = std::filesystem::temp_directory_path() /

@@ -891,7 +891,9 @@ costs about 2% at 1440p in the harness. Alpha is forced to 1.0.
 ### 9.1 Configuration
 
 The layer reads `$XDG_CONFIG_HOME/openfg/conf.toml` (or
-`~/.config/openfg/conf.toml`) once per process; changes apply to newly started
+`~/.config/openfg/conf.toml`) at startup; live generation fields (multiplier,
+fill target, gate targets/cap, overlay options) reload from the file while
+running, while startup-only fields apply to newly started
 applications. `OPENFG_CONFIG` overrides the path; `OPENFG_*` variables
 override individual values.
 
