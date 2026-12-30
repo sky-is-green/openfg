@@ -26,9 +26,12 @@ cd openfg
 scripts/install-local.sh
 ```
 
-This builds with CMake/Ninja and installs under `~/.local`. It creates
+This checks the build dependencies, reports optional feature availability,
+builds with CMake/Ninja and installs under `~/.local`, including GUI files and
+desktop entries when PySide6 is present. It creates
 `~/.config/openfg/conf.toml` if missing; frame generation stays disabled until
-you set `enabled = true`. `scripts/uninstall-local.sh` removes the per-user
+you set `enabled = true`. Use `--no-gui` to skip GUI files or `--prefix DIR`
+to install elsewhere. `scripts/uninstall-local.sh` removes the per-user
 layer, CLI/tool binaries, docs/licenses and GUI files while preserving your
 config, saved games, profiles, themes and state; pass `--purge` to remove
 those user-data directories too. Restart running Vulkan applications after

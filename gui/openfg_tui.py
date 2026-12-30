@@ -4459,7 +4459,7 @@ class TuiApp:
             return
         self.set_message(
             "Cannot launch openfg-gui; install the GUI helpers "
-            "(scripts/install-gui.sh).", "error")
+            "(scripts/install-local.sh).", "error")
 
     # ---- event handling ----
 

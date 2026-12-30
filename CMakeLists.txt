@@ -6,6 +6,9 @@ project(openfg
 
 set(OPENFG_VERSION "0.1.0-preview1")
 
+option(OPENFG_INSTALL_GUI
+  "Install the optional Python GUI files, launchers and desktop entries" ON)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -402,3 +405,54 @@ install(FILES
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders/fsr1/LICENSE.txt"
   DESTINATION share/licenses/openfg/fsr1)
+
+if(OPENFG_INSTALL_GUI)
+  set(OPENFG_GUI_DESTINATION "share/openfg/gui")
+  set(OPENFG_LAUNCHER_DIR "${CMAKE_CURRENT_BINARY_DIR}/gui-launchers")
+  file(MAKE_DIRECTORY "${OPENFG_LAUNCHER_DIR}")
+  set(OPENFG_LAUNCHER_TEMPLATE [=[#!/usr/bin/env bash
+set -euo pipefail
+prefix="$(cd "$(dirname "$0")/.." && pwd)"
+exec python3 "$prefix/share/openfg/gui/@SCRIPT@" "$@"
+]=])
+  foreach(launcher IN ITEMS openfg-gui openfg-tray openfg-osd openfg-cli-ui)
+    string(REPLACE "@SCRIPT@" "${launcher}.py" launcher_content
+      "${OPENFG_LAUNCHER_TEMPLATE}")
+    file(WRITE "${OPENFG_LAUNCHER_DIR}/${launcher}" "${launcher_content}")
+  endforeach()
+  install(PROGRAMS
+    "${OPENFG_LAUNCHER_DIR}/openfg-gui"
+    "${OPENFG_LAUNCHER_DIR}/openfg-tray"
+    "${OPENFG_LAUNCHER_DIR}/openfg-osd"
+    "${OPENFG_LAUNCHER_DIR}/openfg-cli-ui"
+    DESTINATION bin)
+  install(PROGRAMS
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-gui.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-tray.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-osd.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-cli-ui.py"
+    DESTINATION "${OPENFG_GUI_DESTINATION}")
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_cli_common.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_cli_plain.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_config.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_diagnostics.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_games.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_profiles.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_scaler.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_shared.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_steam.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_tui.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/chevron-down.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/chevron-up.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/check.svg"
+    DESTINATION "${OPENFG_GUI_DESTINATION}")
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/openfg-gui.desktop"
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/openfg-tray.desktop"
+    DESTINATION share/applications)
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg.svg"
+    DESTINATION share/icons/hicolor/scalable/apps)
+endif()

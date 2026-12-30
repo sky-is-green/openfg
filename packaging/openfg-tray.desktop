@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=openfg Status
+GenericName=Frame Generation Status
+Comment=Live OpenFG overlay controls, OSD and global hotkeys
+Exec=openfg-tray
+Icon=openfg
+Terminal=false
+Categories=Utility;
+Keywords=openfg;frame;generation;status;tray;hotkeys;
+StartupNotify=false

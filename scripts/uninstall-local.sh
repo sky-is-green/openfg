@@ -10,9 +10,9 @@ usage() {
 usage: scripts/uninstall-local.sh [--purge]
 
 Removes the per-user OpenFG binaries, Vulkan layer manifest, docs/licenses
-and desktop GUI files from the prefix (OPENFG_PREFIX or ~/.local) and the
-XDG data directories. Running Vulkan applications should be restarted to
-unload the layer.
+and desktop GUI files from the prefix (OPENFG_PREFIX or ~/.local), including
+CMake-installed GUI files, plus legacy XDG data installs. Running Vulkan
+applications should be restarted to unload the layer.
 
   --purge   also remove ~/.config/openfg, the OpenFG state directory
             (benchmark files, support bundles, logs, status/control) and
@@ -72,12 +72,22 @@ remove_empty_dir "$prefix/share/vulkan/implicit_layer.d"
 remove_tree "$prefix/share/doc/openfg"
 remove_tree "$prefix/share/licenses/openfg"
 
+# CMake-installed GUI files, launchers, desktop entries and icon.
+remove_tree "$prefix/share/openfg/gui"
+remove_tree "$prefix/share/openfg/include"
+remove_empty_dir "$prefix/share/openfg"
+remove_file "$prefix/share/applications/openfg-gui.desktop"
+remove_file "$prefix/share/applications/openfg-tray.desktop"
+remove_empty_dir "$prefix/share/applications"
+remove_file "$prefix/share/icons/hicolor/scalable/apps/openfg.svg"
+
+# Legacy install-gui.sh paths under XDG_DATA_HOME (normally ~/.local/share).
 for name in openfg-gui.py openfg-tray.py openfg-osd.py \
             openfg-cli-ui.py openfg_cli_plain.py openfg_tui.py \
             openfg_cli_common.py openfg_shared.py openfg_config.py \
-            openfg_games.py openfg_profiles.py openfg_diagnostics.py \
-            openfg_steam.py openfg.svg chevron-down.svg chevron-up.svg \
-            check.svg; do
+            openfg_scaler.py openfg_games.py openfg_profiles.py \
+            openfg_diagnostics.py openfg_steam.py openfg.svg \
+            chevron-down.svg chevron-up.svg check.svg; do
     remove_file "$data_home/openfg/gui/$name"
 done
 remove_empty_dir "$data_home/openfg/gui"
@@ -87,9 +97,11 @@ remove_file "$data_home/applications/openfg-tray.desktop"
 remove_file "$data_home/icons/hicolor/scalable/apps/openfg.svg"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
     update-desktop-database "$data_home/applications" >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
     gtk-update-icon-cache -q "$data_home/icons/hicolor" >/dev/null 2>&1 || true
 fi
 for k in kbuildsycoca6 kbuildsycoca5; do

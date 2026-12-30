@@ -1306,7 +1306,7 @@ def switch_to_gui() -> bool:
         print("Opening OpenFG Control...")
         return True
     print(error_text("Cannot launch openfg-gui; install the GUI helpers "
-                     "(scripts/install-gui.sh)."))
+                     "(scripts/install-local.sh)."))
     pause()
     return False
 

@@ -661,7 +661,7 @@ namespace {
         tryExec(wrapper);
         std::fprintf(stderr,
             "error: CLI UI helper not found; install the GUI helpers "
-            "(scripts/install-gui.sh) or set OPENFG_CLI_UI\n");
+            "(scripts/install-local.sh) or set OPENFG_CLI_UI\n");
         return 1;
     }
 

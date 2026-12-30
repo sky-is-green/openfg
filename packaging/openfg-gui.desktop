@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=openfg Control
+GenericName=Frame Generation Control
+Comment=Configure openfg frame generation (GPU, multiplier, processes)
+Exec=openfg-gui
+Icon=openfg
+Terminal=false
+Categories=Settings;
+Keywords=openfg;frame;generation;gpu;vulkan;
+StartupNotify=true
+StartupWMClass=openfg-gui

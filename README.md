@@ -45,20 +45,25 @@ design.
 
 ## Quick start
 
-Build and install for the current user:
+Build and install for the current user with one command:
 
 ```sh
 git clone https://github.com/sky-is-green/openfg
 cd openfg
 scripts/install-local.sh        # builds and installs under ~/.local
-scripts/install-gui.sh          # optional; needs PySide6
-scripts/install-gui.sh --dev    # symlink the repo copy for UI work
+```
 
-openfg-cli init                 # writes ~/.config/openfg/conf.toml if missing
-$EDITOR ~/.config/openfg/conf.toml
-openfg-cli validate
-openfg-gpu-probe
-openfg-tray &                   # optional status indicator
+The installer checks the build dependencies, reports which optional features
+are available (SDL3, PipeWire, Wayland, X11, libdrm, PySide6), builds and
+installs the layer, CLI, probe, scaler, docs, GUI helpers and desktop entries,
+creates `~/.config/openfg/conf.toml` if missing, and runs `openfg-cli validate`
+and `openfg-gpu-probe`. Use `--no-gui` to skip GUI files, `--dev` to symlink the
+GUI helpers to this checkout for UI work, or `--prefix DIR` to install
+elsewhere. `scripts/install-gui.sh` remains available for GUI-only installs.
+
+```sh
+openfg-gui                      # or: openfg-cli ui (terminal UI)
+openfg-cli show
 ```
 
 A minimal config:
@@ -94,8 +99,9 @@ instance: reopening `openfg-gui`, the tray's **Open Control Panel**, or the
 OSD's panel/pick buttons brings up the existing window instead of starting
 another OpenFG process.
 
-For UI work, `scripts/install-gui.sh --dev` symlinks the installed launchers to
-the repo copies; edits appear on the next launch without reinstalling.
+For UI work, `scripts/install-local.sh --dev` (or `scripts/install-gui.sh --dev`)
+symlinks the installed GUI helpers to the repo copies; edits appear on the next
+launch without reinstalling.
 
 ### Terminal UI (CLI)
 
@@ -1352,9 +1358,12 @@ needs only Vulkan; ncnn is required only for `.param` models.
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# per-user, no root
+# per-user, no root; builds, installs and runs the basic checks
 scripts/install-local.sh
-scripts/install-gui.sh
+# skip GUI files/desktop entries:
+scripts/install-local.sh --no-gui
+# custom prefix or build directory:
+scripts/install-local.sh --prefix "$HOME/.local" --build-dir build
 
 # remove the per-user install (keeps config/state; --purge removes them too)
 scripts/uninstall-local.sh
@@ -1373,8 +1382,9 @@ The build produces:
 - optional `openfg-gui`, `openfg-tray` and `openfg-osd` (PySide6; global
   shortcuts also use `python-dbus` and `python-gobject` when available)
 
-Arch/CachyOS users can build `packaging/PKGBUILD` with `makepkg -si`. AUR and
-Flatpak packages are not published yet.
+Arch/CachyOS users can build `packaging/PKGBUILD` with `makepkg -si`; the
+package installs the layer, tools, scaler, GUI helpers and desktop entries via
+CMake. AUR and Flatpak packages are not published yet.
 
 ## Limitations
 
