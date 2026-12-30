@@ -360,8 +360,18 @@ inside the compositor.
   fence before reuse; buffers without explicit sync still use the one-block
   layout. Acquire waiting is currently CPU-side because Vulkan has no standard
   DRM syncobj timeline import; the copy/present pipeline itself is GPU-timelined.
-- Still missing: live portal/real-game focus and click-through validation
-  (user-driven) and an automated PipeWire test without a portal picker.
+  The DRM syncobj timeline wait uses an absolute `CLOCK_MONOTONIC` deadline.
+- Live validation (KWin 6.8.4 Wayland/XWayland, RX 7900 XT, Spyro window at
+  2560x1440): the portal restored the window capture, the producer negotiated
+  the three-block SyncTimeline layout (`planes=3`, two syncobj fds), acquire
+  and release points on KWin's shared syncobj timeline worked, headless capture
+  ran 60 frames at ~161 fps, and a fullscreen click-through overlay on DP-1 ran
+  300 frames at ~163 fps (EASU+RCAS GPU p50 ~0.25 ms). `--present-timing`
+  completed 120 frames at ~58 fps with capture-to-display p50 ~42 ms; that mode
+  serializes the loop and is diagnostic only.
+- Still missing: user-driven keyboard focus and click-through click validation
+  in a real game, non-KWin portal producers, and an automated PipeWire test
+  without a portal picker.
 - The scaler window is created hidden and shown only after capture starts, so
   it does not appear in the portal's window picker.
 

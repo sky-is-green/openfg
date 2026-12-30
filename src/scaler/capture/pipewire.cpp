@@ -24,9 +24,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -36,6 +38,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <unordered_map>
@@ -730,6 +733,23 @@ struct PipeWireSource::Impl {
                 sizeof(spa_meta_sync_timeline)));
     }
 
+#ifdef OPENFG_SCALER_HAVE_DRM_SYNCOBJ
+    static int importSyncobjFd(
+        int drmFd,
+        int objFd,
+        uint32_t* handle,
+        uint32_t flags
+    ) {
+        drm_syncobj_handle request{};
+        request.fd = objFd;
+        request.flags = flags;
+        if (::ioctl(drmFd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &request) != 0)
+            return -1;
+        *handle = request.handle;
+        return 0;
+    }
+#endif
+
     bool waitExplicitAcquire(
         const spa_buffer* buffer,
         std::string& error
@@ -753,18 +773,34 @@ struct PipeWireSource::Impl {
             return false;
         }
         uint32_t handle = 0;
-        if (drmSyncobjFDToHandle(drmFd, acquire.fd, &handle) != 0 ||
+        if (importSyncobjFd(drmFd, acquire.fd, &handle,
+                DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_TIMELINE) != 0 ||
             handle == 0) {
-            error = "cannot import the PipeWire acquire syncobj";
+            const int savedErrno = errno;
+            error = "cannot import the PipeWire acquire syncobj: ";
+            error += std::strerror(savedErrno);
             return false;
         }
         uint64_t point = timeline->acquire_point;
+        // DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT takes an absolute CLOCK_MONOTONIC
+        // deadline, not a relative timeout.
+        struct timespec now{};
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+            drmSyncobjDestroy(drmFd, handle);
+            error = "cannot read the monotonic clock for PipeWire sync";
+            return false;
+        }
+        const int64_t deadlineNs =
+            static_cast<int64_t>(now.tv_sec) * 1'000'000'000LL +
+            now.tv_nsec + 5'000'000'000LL;
         const int result = drmSyncobjTimelineWait(
-            drmFd, &handle, &point, 1, 5'000'000'000LL,
+            drmFd, &handle, &point, 1, deadlineNs,
             DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, nullptr);
+        const int savedErrno = errno;
         drmSyncobjDestroy(drmFd, handle);
         if (result != 0) {
-            error = "PipeWire acquire timeline wait failed";
+            error = "PipeWire acquire timeline wait failed: ";
+            error += std::strerror(savedErrno);
             return false;
         }
         return true;
@@ -808,17 +844,21 @@ struct PipeWireSource::Impl {
             return false;
         }
         uint32_t handle = 0;
-        if (drmSyncobjFDToHandle(drmFd, release.fd, &handle) != 0 ||
+        if (importSyncobjFd(drmFd, release.fd, &handle,
+                DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_TIMELINE) != 0 ||
             handle == 0) {
-            error = "cannot import the PipeWire release syncobj";
+            error = "cannot import the PipeWire release syncobj: ";
+            error += std::strerror(errno);
             return false;
         }
         uint64_t point = timeline->release_point;
         const int result = drmSyncobjTimelineSignal(
             drmFd, &handle, &point, 1);
+        const int savedErrno = errno;
         drmSyncobjDestroy(drmFd, handle);
         if (result != 0) {
-            error = "PipeWire release timeline signal failed";
+            error = "PipeWire release timeline signal failed: ";
+            error += std::strerror(savedErrno);
             return false;
         }
         return true;
