@@ -1116,8 +1116,9 @@ Companion scaler:
 - [x] Click-through, non-focusable Wayland and X11 overlay, plus fullscreen
       `--monitor` selection (X11 and Wayland).
 - [x] Native `--filter passthrough` reference.
-- [ ] Real-game window validation, focus/keyboard check and capture overhead
-      comparison (user-driven).
+- [x] Real-game window validation and focus/keyboard/click-through check
+      (user-verified on Spyro/KWin Wayland; 164.8 fps over 197 s); broader
+      capture-overhead comparisons remain.
 - [x] Gamescope-style nested-compositor backend prototype (parked,
       developer-only, not installed by default): Gamescope 3.17.4 patch
       (`tools/scaler-gamescope/gamescope-3.17.4-openfg.patch`) and
@@ -1402,7 +1403,9 @@ Flatpak packages are not published yet.
   window capture adds compositor overhead; 1080p is a performance mode, not a
   quality mode, and 720p is visibly soft on high-detail content.
 - Click-through and non-focusable overlay behavior are implemented on both
-  Wayland and X11; a real-game focus/keyboard check remains user-driven.
+  Wayland and X11; Wayland click-through and game focus were verified by the
+  user in a live Spyro session, while X11 was verified via the input-shape
+  inspection.
 - The scaler supports pipelined DMA-BUF capture with explicit
   `SPA_DATA_SyncObj` timeline acquire/release sync (with fallback) and
   `--monitor` fullscreen selection, but does not support HDR/VRR yet.

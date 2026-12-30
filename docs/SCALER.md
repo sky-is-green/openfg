@@ -366,11 +366,13 @@ inside the compositor.
   the three-block SyncTimeline layout (`planes=3`, two syncobj fds), acquire
   and release points on KWin's shared syncobj timeline worked, headless capture
   ran 60 frames at ~161 fps, and a fullscreen click-through overlay on DP-1 ran
-  300 frames at ~163 fps (EASU+RCAS GPU p50 ~0.25 ms). `--present-timing`
-  completed 120 frames at ~58 fps with capture-to-display p50 ~42 ms; that mode
-  serializes the loop and is diagnostic only.
-- Still missing: user-driven keyboard focus and click-through click validation
-  in a real game, non-KWin portal producers, and an automated PipeWire test
+  300 frames at ~163 fps (EASU+RCAS GPU p50 ~0.25 ms). A longer interactive
+  session ran 32,529 frames over 197 s at 164.8 fps; the user verified that
+  mouse input passed through the empty Wayland input region and keyboard focus
+  stayed with Spyro. `--present-timing` completed 120 frames at ~58 fps with
+  capture-to-display p50 ~42 ms; that mode serializes the loop and is
+  diagnostic only.
+- Still missing: non-KWin portal producers and an automated PipeWire test
   without a portal picker.
 - The scaler window is created hidden and shown only after capture starts, so
   it does not appear in the portal's window picker.
