@@ -27,9 +27,11 @@ outside the MIT/public-weights boundary.
   history. They do not fit a window-capture spatial scaler and the implicit
   layer cannot see those render targets.
 - **FSR 4.1.2 Upscaling, FSR 4.0.2 Frame Generation and FSR 4.0.0 Swapchain**
-  are ML effects distributed as signed binaries/weights, not MIT source and
-  not usable here. FSR Ray Regeneration and Radiance Caching are unrelated
-  ML rendering effects.
+  are ML effects distributed as Windows signed binaries/weights, not MIT
+  source and not usable from a native Linux layer/scaler. FSR 4.1.2 upscaling
+  supports RDNA2/3/4 on Windows, while FSR 4.0.2 frame generation requires
+  Windows 11 and RDNA4. FSR Ray Regeneration and Radiance Caching are
+  unrelated ML rendering effects.
 - **Best small win found and landed:** the vendored FidelityFX optical-flow
   luma shader already supports PQ and scRGB decode. OpenFG previously
   hard-coded the LDR transfer function and `{1, 1}` luminance; it now passes
@@ -127,9 +129,11 @@ vendored v1.1.4 optical flow was already richer than what the old
   so neither the window-capture scaler nor an implicit colour-only layer can
   use them directly.
 - **FSR 4.1.2 Upscaling / FSR 4.0.2 Frame Generation / FSR 4.0.0 Swapchain**
-  — ML, signed binary distribution, RDNA4/driver-dependent; out of boundary
-  and not a spatial scaler. **FSR Ray Regeneration / Radiance Caching** are
-  separate rendering/ML denoising techniques, also out of scope.
+  — ML, Windows signed binary distribution; FSR 4.1.2 upscaling supports
+  RDNA2/3/4, while FSR 4.0.2 frame generation requires Windows 11 and RDNA4
+  and FSR 4.0.0 swapchain is RDNA4. Out of boundary and not a spatial scaler.
+  **FSR Ray Regeneration / Radiance Caching** are separate rendering/ML
+  denoising techniques, also out of scope.
 - **FSR 1 EASU/RCAS** is still the applicable MIT spatial scaler; the
   copy inside the SDK is the same FSR1 family as the standalone repository.
 
@@ -161,6 +165,92 @@ smaller, reusable pieces are:
    `vkQueuePresentKHR`, so FSR3's presenter-thread busy-wait design is not a
    direct transplant.
 
+### Linux and Vulkan portability
+
+What is blocked by the OS/API versus what is simply missing inputs:
+
+- **FSR 4 ML (upscaler and frame generation)** is not a Linux/Vulkan porting
+  problem in the usual sense. Both effects have Vulkan support at feature
+  parity on Windows (`amd_fidelityfx_upscaler_vk.dll` and
+  `amd_fidelityfx_framegeneration_vk.dll` are Windows PE signed binaries in
+  `Kits/FidelityFX/signedbin`), and RDNA2/RDNA3 use INT8 models on Windows.
+  Native Linux OpenFG cannot load those DLLs; only a Windows game under
+  Wine/Proton using its own FSR4 integration could. FSR 4.0.2 frame
+  generation additionally requires Windows 11 and RX 9000 (RDNA4), so it
+  would not run on the RX 7900 XT even on Windows. There is no Linux `.so`,
+  no source and no public weights; reverse engineering or model extraction is
+  outside this project's MIT/public-weights boundary. Learning from this
+  suite has to come from public documentation/API behaviour, not porting code.
+- **Driver-assisted frame pacing** (FSR 4.0.0 swapchain) is a Windows
+  Adrenalin 26.10.1+ driver feature for RDNA4. There is no public Linux/RADV
+  implementation to port; a Linux equivalent would be an independent pacing
+  design in the layer/compositor (or Gamescope), not an AMD code port.
+- **FSR 3.1.6 Frame Generation / Swapchain and FSR 3.1.6 Upscaling** are MIT
+  source with Vulkan backends, so they are portable in principle. The SDK as
+  shipped is Visual Studio/Windows-10-SDK only, its samples are Windows
+  projects, and the host sources still contain Win32-isms (`CreateThread`,
+  `CRITICAL_SECTION`, `QueryPerformanceCounter`, `wcscpy_s`/`wstring_convert`,
+  DLL loading paths); the core effect shaders are HLSL and the source tree
+  references generated shader-blob permutation tables rather than a Linux
+  shader build path. A Linux port would need a CMake/POSIX wrapper and
+  HLSL-to-SPIR-V (DXC on Linux) or GLSL porting. That is real but bounded;
+  for OpenFG the blocker is still integration (depth/MVs/jitter for FG and
+  temporal upscaling inputs for the upscaler), not Linux.
+- **FSR Ray Regeneration and Radiance Caching** are DX12-only in the SDK
+  (known-issues list) and signed ML binaries; unrelated to frame generation
+  and not worth porting.
+- **`FidelityFX-CLI`** is Windows/Direct3D 11; `scaler-gpu`/`scaler-lab`
+  already replace its relevant EASU/CAS workflow on Linux, so no port needed.
+- **Portable pieces already usable on Linux:** FSR1 EASU/RCAS, SPD, LPM
+  (`ffx_lpm.h` is plain HLSL/GLSL header code), CAS, FFX optical flow and the
+  FSR2/FSR3 shader headers are not Linux-blocked; only the Windows build
+  glue/samples are.
+- **AMD tools:** RGA supports Ubuntu 24.04 Linux, including offline Vulkan
+  GLSL/SPIR-V compilation. RGP and RMV also support Ubuntu 24.04 Vulkan, but
+  Radeon Developer Panel capture requires amdgpu-pro/AMDVLK-era drivers
+  (25.10 or older); with newer RADV, use RADV's `MESA_VK_TRACE_*` capture and
+  import the trace (not integrated with RDP). This is a tooling/driver
+  caveat, not a reason to port them. `frame_latency_meter` and OCAT are
+  Windows-only; FLM measures mouse-to-photon latency by generating mouse
+  input, which conflicts with OpenFG's no-input-to-games rule, and would
+  need a new Linux capture backend. Its methodology is useful, but a port is
+  not a near-term win. AntiLag2, AGS, ADLX, display-library and AMF target
+  Windows/driver ecosystems; Linux already has DRM/VA-API/PipeWire paths for
+  what OpenFG needs.
+
+### What the public FSR4 material suggests for OpenFG neural work
+
+FSR4 is a temporal upscaler that uses engine depth/MVs/jitter/history, so it
+is not directly comparable to the capture scaler or usable in an implicit
+colour-only layer. The public docs/API still offer useful engineering cues:
+
+- **Hardware-targeted quantized model tiers.** FSR4 documents Full FP8 for
+  RDNA4, Full INT8 for RDNA2/RDNA3, and a separate lightweight INT8 model for
+  constrained Ryzen iGPUs, selected automatically by hardware. OpenFG's v7
+  hybrid currently has FP16/FP32 variants only; INT8 dot-product
+  (`VK_KHR_shader_integer_dot_product` where available), cooperative-matrix
+  experiments, and smaller quantized models for weaker GPUs are the natural
+  direction. FSR4's published INT8 performance (about 3.07 ms for 4K on
+  RX 7900 XTX, no sharpening) is not apples-to-apples with our sparse 6%
+  1440p residual pass, but it shows how much headroom integer/quantized
+  kernels can have over our FP16 tiled convolution.
+- **Color/exposure discipline.** FSR4 requires linear input (or an explicit
+  non-linear flag), supports auto exposure, and returns results in the input
+  domain. Even for our SDR neural residual, exposure/luma-normalised inputs
+  and a well-defined input/output colour contract are worth testing in the
+  training lane.
+- **Minimal inputs and resource queries.** FSR4 dropped the reactive and
+  T&C mask requirements and lets callers query required versus optional
+  resources. Our six-channel residual already keeps inputs lean; keep any new
+  temporal signal optional and measurable rather than adding a G-buffer-sized
+  input set we cannot obtain from capture.
+- **Model selection/versioning is product design.** FSR4's automatic
+  hardware model selection and quality ratios (NativeAA 1.0x through Ultra
+  Performance 3.0x) mirror what our package contract should do for v7/x2-x3-x4
+  and future lightweight variants. There is no source or weights to copy:
+  architecture and training details remain AMD's; only the API/data contract
+  and measurable strategy are public.
+
 ## GPUOpen-LibrariesAndSDKs: other relevant repositories
 
 | Repository | Licence | Verdict |
@@ -180,20 +270,24 @@ smaller, reusable pieces are:
 
 Useful during optimisation/validation, not as runtime code:
 
-- **Radeon GPU Analyzer (RGA)** (MIT): offline GLSL/SPIR-V compile and RDNA
-  ISA/resource analysis. Good next tool for the v7 tiled-convolution and
-  hybrid-composite kernels (register pressure, VGPR/SGPR usage, occupancy).
-- **RenderDoc** (MIT): frame capture/debug of the layer and scaler.
-- **Radeon Memory Visualizer** (MIT): inspect layer/FFX/scaler allocations
-  (including the half-float HDR path and any future inpainting pyramid).
+- **Radeon GPU Analyzer (RGA)** (MIT): Linux (Ubuntu 24.04) and Windows;
+  offline Vulkan GLSL/SPIR-V compile and RDNA ISA/resource analysis. Good next
+  tool for the v7 tiled-convolution and hybrid-composite kernels (register
+  pressure, VGPR/SGPR usage, occupancy).
+- **RenderDoc** (MIT): frame capture/debug of the layer and scaler; Linux
+  supported.
+- **Radeon Memory Visualizer** (MIT): Linux/Windows, Vulkan memory inspection
+  with the RDP/AMDVLK-era or RADV trace caveat above; useful for layer/FFX
+  allocations and any future inpainting pyramid.
 - **GPU Performance API** (MIT): hardware counters where exposed on Linux.
 - **GPU Reshape** (MIT per `License.md`): API instrumentation/validation.
 - **Fossilize** (MIT): Vulkan pipeline serialization; not needed unless
   startup pipeline compilation becomes a measured problem.
-- **Radeon GPU Profiler / OCAT / frame_latency_meter**: RGP's repository has
-  no licence text (treat as a separately licensed downloaded tool);
-  `frame_latency_meter` and OCAT are Windows capture tools. They do not
-  provide a Linux input-to-photon measurement path here.
+- **Radeon GPU Profiler**: Linux/Windows with the RDP/AMDVLK-era capture
+  caveat above; its repository has no licence text (treat as a separately
+  licensed downloaded tool). **OCAT** and **frame_latency_meter** are Windows
+  capture tools. They do not provide a Linux input-to-photon measurement path
+  here.
 
 `frame_latency_meter` is interesting methodologically (it measures mouse-to-
 photon latency from captured frames), but its DXGI/AMF codecs are Windows
