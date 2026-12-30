@@ -145,6 +145,10 @@ python3 tools/hud_alpha_bench.py --gpu auto
 python3 tools/hud_alpha_bench.py --gpu auto \
     --width 2560 --height 1440 --font-size 40 --text-x 1120 --text-y 140
 
+# Experimental FSR3-style inpainting A/B (off by default)
+OPENFG_INPAINT=1 python3 tools/ghost_bench.py --scene ghost --generator ffx
+OPENFG_INPAINT=1 python3 tools/bench.py --generator ffx --iterations 30
+
 # Real game
 #   ~/.config/openfg/conf.toml
 #   [openfg]
@@ -154,6 +158,58 @@ python3 tools/hud_alpha_bench.py --gpu auto \
 
 The backend is selected per process; do not run it together with `afmf-linux`
 or `lsfg-vk` on the same swapchain.
+
+## Experimental FSR3-style inpainting
+
+`OPENFG_INPAINT=1` enables an opt-in post-interpolation pass inspired by FSR3
+Frame Generation's weighted inpainting pyramid (MIT source). It is not enabled
+by default and currently only allocates its scratch images when the variable is
+set.
+
+The interpolation pass emits a per-pixel hole weight in the destination alpha:
+the photo-consistency confidence (`max(confA, confB)`) is low **and** the two
+warped estimates disagree (`length(ca - cb)` is high). The disagreement gate
+is essential: low confidence alone marks moving textured detail during pans
+and zooms, and smoothing that detail costs several dB. Warped samples outside
+the frame are treated as invalid. Static-UI-masked, cut-guard and static-detail
+pixels are excluded from inpainting; alpha is restored to 1.0 by the final
+pass.
+
+A three-layer RGBA16F scratch pyramid (8 mips) stores premultiplied colour and
+validity coverage. A seed pass copies the interpolated output into mip 0,
+downsample passes build the weighted coverage pyramid, and an apply pass fills
+holes from the finer-to-coarser coverage-weighted average before blending with
+the original by the hole weight. At 1440p the three-layer RGBA16F scratch is
+about 118 MB (about 265 MB at 4K).
+
+Tuning variables, in thousandths: `OPENFG_INPAINT_LO` (default `80`),
+`OPENFG_INPAINT_HI` (`450`) and `OPENFG_INPAINT_EC` (`300`). The first two
+shape the confidence ramp; `EC` is the warped-sample disagreement threshold.
+They are experimental controls for A/B sweeps, not stable configuration keys.
+
+Measured on the RX 7900 XT, 30 `fg-lab` iterations (2560x1440; base → inpaint):
+
+| Backend | Scene | Base dB | Inpaint dB | Base ms | Inpaint ms |
+|---|---|---:|---:|---:|---:|
+| `flow` quality | pan | 33.872 | 33.852 (-0.02) | 2.19 | 2.37 |
+| `flow` quality | zoom | 31.142 | 31.275 (+0.13) | 2.16 | 2.35 |
+| `flow` quality | occlude | 21.333 | 21.947 (+0.61) | 2.18 | 2.37 |
+| `flow` quality | static | 45.431 | 45.541 (+0.11) | 0.71 | 0.85 |
+| `flow` quality | ghost | 26.561 | 26.578 (+0.02) | 2.18 | 2.38 |
+| `ffx` quality | pan | 33.168 | 33.258 (+0.09) | 1.27 | 1.46 |
+| `ffx` quality | zoom | 31.940 | 31.851 (-0.09) | 1.26 | 1.45 |
+| `ffx` quality | occlude | 21.184 | 22.031 (+0.85) | 1.26 | 1.46 |
+| `ffx` quality | static | 45.710 | 45.915 (+0.20) | 1.30 | 1.49 |
+| `ffx` quality | ghost | 26.593 | 26.688 (+0.09) | 1.27 | 1.46 |
+
+The performance-mode 1440p deltas are similar: occlude gains +0.66 dB
+(`flow`) and +0.86 dB (`ffx`) while the pass costs about 0.15–0.21 ms.
+At 720p `ghost_bench.py` ghost excess drops from 6.484 to 5.831 (`flow`) and
+6.631 to 5.493 (`ffx`), with full/edge/moving PSNR all improving slightly.
+`hud_bench.py` and `hud_alpha_bench.py` still PASS with the static-UI mask on
+(mask-on ghost excess unchanged), and the HDR/RGBA16F path works and also
+gains on occlude. Real-game A/B validation is still needed before deciding
+whether to expose a config key or enable it by default.
 
 ## Licensing
 

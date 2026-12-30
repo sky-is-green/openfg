@@ -49,8 +49,11 @@ void main() {
         ivec2 ts = textureSize(sampler2D(uTex3, uSampler), 0);
         ivec2 tile = clamp(p / 16, ivec2(0), ts - 1);
         if (texelFetch(sampler2D(uTex3, uSampler), tile, 0).r < 0.5) {
-            imageStore(uOut, ivec3(p, int(pc.dstLayer)), texture(sampler2DArray(uTexArray0, uSampler),
-                vec3(uv, float(pc.layerB))));
+            vec4 current = texture(sampler2DArray(uTexArray0, uSampler),
+                vec3(uv, float(pc.layerB)));
+            if ((pc.flags & 1048576) != 0)
+                current.a = 0.0;
+            imageStore(uOut, ivec3(p, int(pc.dstLayer)), current);
             return;
         }
     }
@@ -67,19 +70,26 @@ void main() {
         flow = vec2(0.0);
     vec2 duv = flow / vec2(size);
     float t = pc.t;
+    bool inpaintOn = (pc.flags & 1048576) != 0;
 
     // Reverse flow B -> A. When enabled, bidirectional mode refines to half
     // resolution and occlusion mode stops at quarter resolution. Either way it
     // is only used for the consistency test, never to warp.
     bool hasReverse = (pc.flags & (64 | 128)) != 0;
     float reverseScale = ((pc.flags & 64) != 0) ? 2.0 : 4.0;
-    vec2 bpos = clamp(uv + (1.0 - t) * duv, vec2(0.0), vec2(1.0));
+    vec2 uvaRaw = uv - t * duv;
+    vec2 uvbRaw = uv + (1.0 - t) * duv;
+    bool oobA = any(lessThan(uvaRaw, vec2(0.0))) ||
+        any(greaterThan(uvaRaw, vec2(1.0)));
+    bool oobB = any(lessThan(uvbRaw, vec2(0.0))) ||
+        any(greaterThan(uvbRaw, vec2(1.0)));
+    vec2 bpos = clamp(uvbRaw, vec2(0.0), vec2(1.0));
     vec2 flowBA = hasReverse
         ? texture(sampler2D(uTex0, uSampler), bpos).xy * reverseScale
         : vec2(0.0);
     float consistency = hasReverse ? length(flow + flowBA) : 0.0;
 
-    vec2 uva = clamp(uv - t * duv, vec2(0.0), vec2(1.0));
+    vec2 uva = clamp(uvaRaw, vec2(0.0), vec2(1.0));
     vec2 uvb = bpos;
 
     vec4 ca = texture(sampler2DArray(uTexArray0, uSampler), vec3(uva, float(pc.layerA)));
@@ -114,7 +124,10 @@ void main() {
         return;
     }
     if ((pc.flags & 4096) != 0 && cutScore > 0.08) {
-        imageStore(uOut, ivec3(p, int(pc.dstLayer)), b0);
+        vec4 cut = b0;
+        if (inpaintOn)
+            cut.a = 0.0;
+        imageStore(uOut, ivec3(p, int(pc.dstLayer)), cut);
         return;
     }
 
@@ -131,6 +144,24 @@ void main() {
     float flowConf = hasReverse ? 1.0 - smoothstep(2.0, 10.0, consistency) : 1.0;
     float confA = flowConf * (1.0 - smoothstep(0.03, 0.25, ea));
     float confB = flowConf * (1.0 - smoothstep(0.03, 0.25, eb));
+    if (inpaintOn) {
+        if (oobA)
+            confA = 0.0;
+        if (oobB)
+            confB = 0.0;
+    }
+
+    float hole = 0.0;
+    if (inpaintOn) {
+        float lo = float(pc.pad0) / 1000.0;
+        float hi = float(pc.pad2) / 1000.0;
+        float ec = float(pc.radius) / 1000.0;
+        float disagreement = length(ca.rgb - cb.rgb);
+        float ambiguous = ec > 0.0
+            ? smoothstep(ec * 0.5, ec, disagreement)
+            : 1.0;
+        hole = (1.0 - smoothstep(lo, hi, max(confA, confB))) * ambiguous;
+    }
 
     float wa = (1.0 - t) / (ea + 0.02) * (0.05 + confA);
     float wb = t / (eb + 0.02) * (0.05 + confB);
@@ -154,6 +185,7 @@ void main() {
     // while the background under them moves. Warping drags copies of the
     // glyphs into the surrounding background, so fall back to the unwarped
     // pair over the whole masked area. The mask is block-dilated upstream.
+    float uiMask = 0.0;
     if ((pc.flags & 262144) != 0) {
         // The mask at the output position covers the glyphs and a small halo.
         // The warped samples can come from further away when the pan is fast,
@@ -168,8 +200,11 @@ void main() {
             imageStore(uOut, ivec3(p, int(pc.dstLayer)), vec4(vec3(ui), 1.0));
             return;
         }
-        c = mix(c, mix(a0, b0, t), clamp(ui, 0.0, 1.0));
+        uiMask = clamp(ui, 0.0, 1.0);
+        c = mix(c, mix(a0, b0, t), uiMask);
     }
+    if (inpaintOn)
+        hole *= 1.0 - uiMask;
 
     float err = min(ea, eb);
     if ((pc.flags & 32) != 0) {
@@ -187,9 +222,11 @@ void main() {
 
     // Static detail (HUD, text, flat UI) is copied from the current frame so it
     // cannot shimmer from tiny flow errors.
-    if (length(a0.rgb - b0.rgb) < 0.004)
+    if (length(a0.rgb - b0.rgb) < 0.004) {
         c = b0;
+        hole = 0.0;
+    }
 
-    c.a = 1.0;
+    c.a = inpaintOn ? clamp(hole, 0.0, 1.0) : 1.0;
     imageStore(uOut, ivec3(p, int(pc.dstLayer)), c);
 }

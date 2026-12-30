@@ -300,10 +300,12 @@ latency as unmeasured until a Linux capture or hardware method is chosen.
    PQ/scRGB luma output and validate on an HDR10 swapchain. Do not enable a
    neural HDR path: HDR/10-bit remains EASU/RCAS in the scaler, and layer
    interpolation stays code-value/luma-transfer only.
-2. Prototype FSR3-inspired inpainting on the existing `flow`/`ffx` output
-   (optional flag first), measure `fg-lab` occlusion/ghost and HUD benches,
-   and keep it only if it improves both synthetic and real-game checks at
-   acceptable cost. This does not require game MVs/depth.
+2. FSR3-inspired inpainting prototype is implemented behind
+   `OPENFG_INPAINT=1` (see [FFX.md](FFX.md)): it builds a weighted
+   coverage colour pyramid and fills low-confidence/high-disagreement holes.
+   Synthetic 1440p occlude gains +0.61/+0.85 dB (`flow`/`ffx`) for ~0.2 ms;
+   ghost excess and HUD benches improve or hold. Real-game A/B validation and
+   a decision on exposure/default remain open.
 3. For a future HDR scaler path, evaluate FidelityFX LPM plus FSR1's
    SRTM/TEPD utilities; keep FSR1 EASU/RCAS as the HDR fallback.
 4. Use RGA/RenderDoc/RMV/GPU PerfAPI for the v7 neural kernel optimisation
