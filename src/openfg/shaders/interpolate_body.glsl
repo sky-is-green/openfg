@@ -66,6 +66,7 @@ void main() {
     }
 
     float t = pc.t;
+    const float flowLimit = (pc.flags & 4194304) != 0 ? 512.0 : 192.0;
     vec2 flowRaw = texture(sampler2D(uTex2, uSampler), uv).xy;
     vec2 flow = flowRaw * pc.flowScale;
     if ((pc.flags & 2097152) != 0) {
@@ -89,7 +90,7 @@ void main() {
                 vec2(0.0), vec2(1.0));
             vec2 raw = texture(sampler2D(uTex2, uSampler), suv).xy;
             vec2 f = raw * pc.flowScale;
-            if (length(f) > 192.0)
+            if (length(f) > flowLimit)
                 continue;
             vec2 d = f / vec2(size);
             vec2 ta = clamp(uv - t * d, vec2(0.0), vec2(1.0));
@@ -108,7 +109,7 @@ void main() {
         }
         flow = bestRaw * pc.flowScale;
     }
-    if (length(flow) > 192.0)
+    if (length(flow) > flowLimit)
         flow = vec2(0.0);
     vec2 duv = flow / vec2(size);
     bool inpaintOn = (pc.flags & 1048576) != 0;
@@ -220,6 +221,8 @@ void main() {
     float ratioL = clamp(waL / max(wbL, 1e-6), 0.5, 2.0);
 
     float blend = 0.5 * (1.0 / (1.0 + ratio) + 1.0 / (1.0 + ratioL));
+    if ((pc.flags & 4194304) != 0 && oobA != oobB)
+        blend = oobA ? 1.0 : 0.0;
     vec4 c = mix(ca, cb, blend);
 
     // Static-UI mask: HUD text and its anti-aliased halo are screen-locked

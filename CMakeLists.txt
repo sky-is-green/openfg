@@ -340,11 +340,22 @@ if(OPENFG_VULKAN_LOADER)
             "${CMAKE_CURRENT_BINARY_DIR}"
             "$<TARGET_FILE:openfg-layer-headless-test>"
             --srgb 1 --generator flow --performance 0 --frames 16)
+  add_test(NAME layer_headless_flow_wide
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator flow --performance 0 --frames 16)
+  add_test(NAME layer_headless_flow_wide_perf
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator flow --performance 1 --frames 16)
   set_tests_properties(layer_headless_srgb layer_headless_unorm
     layer_headless_mailbox layer_headless_governor layer_headless_ffx_fast
     layer_headless_inpaint layer_headless_paced layer_headless_paced_3x
     layer_headless_paced_4x layer_headless_multihyp_ffx
-    layer_headless_multihyp_flow PROPERTIES SKIP_RETURN_CODE 77)
+    layer_headless_multihyp_flow layer_headless_flow_wide
+    layer_headless_flow_wide_perf PROPERTIES SKIP_RETURN_CODE 77)
   set_tests_properties(layer_headless_ffx_fast PROPERTIES
     ENVIRONMENT "OPENFG_SAD_INT16=1;OPENFG_STATIC_BLOCK_SAD=16")
   set_tests_properties(layer_headless_inpaint PROPERTIES
@@ -356,6 +367,9 @@ if(OPENFG_VULKAN_LOADER)
   set_tests_properties(layer_headless_multihyp_ffx
     layer_headless_multihyp_flow PROPERTIES
     ENVIRONMENT "OPENFG_FLOW_MULTIHYP=1")
+  set_tests_properties(layer_headless_flow_wide
+    layer_headless_flow_wide_perf PROPERTIES
+    ENVIRONMENT "OPENFG_FLOW_WIDE=1")
 endif()
 
 install(TARGETS fg-lab scaler-gpu openfg-cli openfg-gpu-probe

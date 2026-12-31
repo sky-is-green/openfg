@@ -67,6 +67,11 @@ Near term (layer and control panel):
       (`OPENFG_FLOW_MULTIHYP=1`): +0.13 dB on doubled-motion pan, +0.14-0.16 dB
       on pan/ghost, ~+0.06 ms; headless-validated for `flow` and `ffx`, off by
       default pending live camera-pan A/B.
+- [x] Opt-in wide-motion flow search (`OPENFG_FLOW_WIDE=1`): wider 2-stage
+      block match, ±512 px flow clamp and out-of-bounds source selection;
+      160 px synthetic pan improves 17.55 → 23.19 dB and standard pan 28.65 →
+      28.92 dB at ~+0.10 ms. Headless-validated (quality + performance); off by
+      default pending live low-fps camera-pan A/B.
 - [x] Low-fps multiplier experiment on Spyro at 30 fps: FFX 3x ghosts on camera
       pans (paced and unpaced, half/full-res); full-res `flow` 3x improves it
       substantially but leaves residual pan ghosting; inpainting/occlusion

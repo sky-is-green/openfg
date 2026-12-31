@@ -151,6 +151,10 @@ Interpolator::Interpolator(
         multi && *multi && std::strcmp(multi, "0") != 0) {
         this->m_flowMultiHyp = true;
     }
+    if (const char* wide = std::getenv("OPENFG_FLOW_WIDE");
+        wide && *wide && std::strcmp(wide, "0") != 0) {
+        this->m_flowWide = true;
+    }
     this->m_tileMaskEnabled = std::getenv("OPENFG_NO_TILE_MASK") == nullptr;
     this->m_uiMaskEnabled = std::getenv("OPENFG_NO_UI_MASK") == nullptr;
     this->m_flowUiMask = this->m_uiMaskEnabled &&
@@ -1618,6 +1622,8 @@ void Interpolator::analyze(const vk::CommandBuffer& cmdbuf, uint32_t layerA, uin
     pc.pad2 = static_cast<uint32_t>(this->m_smoothRadius);
     if (this->m_tileMaskEnabled)
         pc.flags |= 256;
+    if (this->m_flowWide)
+        pc.flags |= 4194304;
 
     this->dispatch(cmdbuf, "blockmatch", this->m_setBlock, this->m_levels.at(4), pc);
     this->barrier(cmdbuf);
@@ -1681,6 +1687,8 @@ void Interpolator::analyze(const vk::CommandBuffer& cmdbuf, uint32_t layerA, uin
     pc.pad2 = static_cast<uint32_t>(this->m_smoothRadius);
     if (this->m_tileMaskEnabled)
         pc.flags |= 256;
+    if (this->m_flowWide)
+        pc.flags |= 4194304;
     this->dispatch(cmdbuf, "blockmatch", this->m_setBlockBA, this->m_levels.at(4), pc);
     this->barrier(cmdbuf);
     this->dispatch(cmdbuf, "median", this->m_setMedianBA.at(4), this->m_levels.at(4), pc);
@@ -1798,6 +1806,8 @@ void Interpolator::generate(
         this->m_generator != Generator::Hold) {
         pc.flags |= 2097152;
     }
+    if (this->m_flowWide)
+        pc.flags |= 4194304;
 
     this->dispatch(cmdbuf,
         this->m_hdr ? "interpolate_hdr" : "interpolate",

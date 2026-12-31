@@ -301,6 +301,37 @@ At 1280x720 (20 `fg-lab` iterations, quality mode):
 Khronos-validation smoke test with the flag. The gain is consistent but
 modest, so it stays off by default pending live camera-pan A/B.
 
+## Experimental wide-motion flow search
+
+`OPENFG_FLOW_WIDE=1` extends the built-in `flow` backend for fast camera
+motion. The existing coarse block match has a strong quadratic distance prior
+and a ±128 px flow clamp, so content moving more than ~100 px between source
+frames falls back toward the local prior. The experimental path keeps the
+strict local winner, then searches a wider ±16 level-4 grid (2-pixel steps,
+±256 full-resolution pixels) with no prior and only accepts a distant match
+when its raw SAD is below 35% of the local winner's. It also raises the flow
+clamp to ±512 px and, when one warp side is outside the source frame, selects
+the valid side instead of blending a clamped edge texel.
+
+At 1280x720 (20 `fg-lab` iterations, quality mode, `flow` backend):
+
+| Scene | Default dB | Multi-hyp dB | Wide dB | Wide + multi-hyp dB |
+|---|---:|---:|---:|---:|
+| doubled-motion pan t=1/3 | 25.843 | 25.974 | 25.912 | 26.064 |
+| doubled-motion pan t=2/3 | 25.903 | 26.030 | 25.806 | 25.956 |
+| pan | 28.651 | 28.790 | 28.922 | 29.083 |
+| zoom | 29.282 | 29.254 | 29.341 | 29.341 |
+| occlude | 15.376 | 15.397 | 15.374 | 15.397 |
+| static | 38.751 | 38.873 | 38.759 | 38.880 |
+| ghost | 21.442 | 21.606 | 21.449 | 21.613 |
+| 160 px pan (stress) | 17.550 | 17.627 | 23.194 | 23.320 |
+
+The wide path costs about +0.10 ms at 720p (0.82 → 0.92 ms) and is a no-op for
+`ffx`. It targets large camera pans at low source frame rates, so it remains
+opt-in (`OPENFG_FLOW_WIDE=1`) pending live A/B. `layer_headless_flow_wide` and
+`layer_headless_flow_wide_perf` run Khronos validation with the flag in both
+quality and performance modes.
+
 ## Low-frame-rate live observations
 
 Spyro at a 30 fps source cap was used to test 3x/4x quality:
