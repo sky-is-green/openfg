@@ -221,7 +221,8 @@ between them:
     cadence, smoothness, latency and frame pacing with the default inline
     path; watch for dropped/black frames, swapchain teardown hangs and VRR
     behavior. This is an opt-in experiment and falls back to inline present
-    when the app supplies a `pNext`/`pResults` present chain or present timing.
+    for present timing or unknown `pNext` structures; a debug log line
+    `paced present fallback` reports when that happens.
 12e. **FFX kernel experiments** — compare `fg-lab` synthetic or real frame pairs
     with `OPENFG_STATIC_BLOCK_SAD=16` and `OPENFG_SAD_INT16=1` against the
     baseline on a shaderInt16-capable GPU. Check GPU average and PSNR; then

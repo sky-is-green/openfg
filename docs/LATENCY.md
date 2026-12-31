@@ -102,10 +102,14 @@ The app and worker serialize all queue/swapchain host calls through a layer
 mutex; the next present, `vkQueueWaitIdle`, `vkDeviceWaitIdle`, swapchain
 destruction and device destruction drain or flush the worker before touching
 swapchain state. The prototype only engages for a single swapchain with a
-non-null generated frame, no application `pNext`/`pResults` chain, no present
-timing, and no enabled generator failure; otherwise it falls back to the
-inline path. Generated frames beyond 2x are still presented together, so 2x is
-the only mode where the half-frame spacing is fully realized.
+non-null generated frame, no present timing, and no enabled generator failure.
+Common DXVK/Proton present chains are carried into the deferred call:
+incremental-present regions are treated as full-frame damage hints, while
+present IDs, per-present modes and present fences are copied, and `pResults`
+is filled with success. Unknown `pNext` structures fall back to the inline
+path and log a one-time `paced present fallback` diagnostic in debug mode.
+Generated frames beyond 2x are still presented together, so 2x is the only
+mode where the half-frame spacing is fully realized.
 
 `layer_headless_paced` runs the headless Khronos-validation smoke test with
 `OPENFG_PACED_PRESENT=1`, a 2 ms hold and 20 frames; it passes with zero

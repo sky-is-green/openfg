@@ -47,6 +47,71 @@
 
 namespace openfg_layer {
 
+struct PacedPresentExtras {
+    bool havePresentId{false};
+    uint64_t presentId{};
+    bool havePresentMode{false};
+    VkPresentModeKHR presentMode{VK_PRESENT_MODE_FIFO_KHR};
+    bool havePresentFence{false};
+    VkFence presentFence{VK_NULL_HANDLE};
+};
+
+/// Copy the common optional present-chain structures into a self-contained
+/// job. Present regions are hints and can be dropped (full-frame damage);
+/// present IDs, per-present modes and present fences must be preserved.
+inline bool parsePacedPresentExtras(
+    const VkPresentInfoKHR* info,
+    PacedPresentExtras& extras
+) {
+    if (!info)
+        return false;
+    for (const auto* base =
+             static_cast<const VkBaseInStructure*>(info->pNext);
+         base; base = base->pNext) {
+        switch (base->sType) {
+            case VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR: {
+                const auto* regions =
+                    reinterpret_cast<const VkPresentRegionsKHR*>(base);
+                if (regions->swapchainCount != 1)
+                    return false;
+                // Incremental-present damage is an optimization hint; a
+                // deferred full-frame present is still valid.
+                break;
+            }
+            case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT: {
+                const auto* mode =
+                    reinterpret_cast<const VkSwapchainPresentModeInfoEXT*>(base);
+                if (mode->swapchainCount != 1 || !mode->pPresentModes)
+                    return false;
+                extras.havePresentMode = true;
+                extras.presentMode = mode->pPresentModes[0];
+                break;
+            }
+            case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT: {
+                const auto* fence =
+                    reinterpret_cast<const VkSwapchainPresentFenceInfoEXT*>(base);
+                if (fence->swapchainCount != 1 || !fence->pFences)
+                    return false;
+                extras.havePresentFence = true;
+                extras.presentFence = fence->pFences[0];
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PRESENT_ID_KHR: {
+                const auto* id =
+                    reinterpret_cast<const VkPresentIdKHR*>(base);
+                if (id->swapchainCount != 1 || !id->pPresentIds)
+                    return false;
+                extras.havePresentId = true;
+                extras.presentId = id->pPresentIds[0];
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
 /// Experimental half-frame presentation worker. It owns only the final
 /// real-frame vkQueuePresentKHR call; all GPU work and generated presents
 /// still happen on the application's present call. One job is pending at a
@@ -68,12 +133,18 @@ public:
     PacedPresenter(const PacedPresenter&) = delete;
     PacedPresenter& operator=(const PacedPresenter&) = delete;
 
-    void submit(VkSemaphore wait, uint32_t imageIndex, double holdMs) {
+    void submit(
+        VkSemaphore wait,
+        uint32_t imageIndex,
+        double holdMs,
+        const PacedPresentExtras& extras
+    ) {
         (void)waitIdle();
         {
             std::lock_guard lock(m_mutex);
             m_wait = wait;
             m_imageIndex = imageIndex;
+            m_extras = extras;
             m_readyAt = std::chrono::steady_clock::now() +
                 std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                     std::chrono::duration<double, std::milli>(holdMs));
@@ -106,10 +177,26 @@ private:
     struct Job {
         VkSemaphore wait{};
         uint32_t imageIndex{};
+        PacedPresentExtras extras;
         std::chrono::steady_clock::time_point readyAt{};
     };
 
     VkResult presentJob(const Job& job) {
+        VkPresentIdKHR presentId{};
+        presentId.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+        presentId.swapchainCount = 1;
+        presentId.pPresentIds = &job.extras.presentId;
+        VkSwapchainPresentModeInfoEXT presentMode{};
+        presentMode.sType =
+            VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT;
+        presentMode.swapchainCount = 1;
+        presentMode.pPresentModes = &job.extras.presentMode;
+        VkSwapchainPresentFenceInfoEXT presentFence{};
+        presentFence.sType =
+            VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT;
+        presentFence.swapchainCount = 1;
+        presentFence.pFences = &job.extras.presentFence;
+
         VkPresentInfoKHR info{};
         info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         info.waitSemaphoreCount = 1;
@@ -117,6 +204,20 @@ private:
         info.swapchainCount = 1;
         info.pSwapchains = &m_swapchain;
         info.pImageIndices = &job.imageIndex;
+        const void* tail = nullptr;
+        if (job.extras.havePresentId) {
+            presentId.pNext = tail;
+            tail = &presentId;
+        }
+        if (job.extras.havePresentMode) {
+            presentMode.pNext = tail;
+            tail = &presentMode;
+        }
+        if (job.extras.havePresentFence) {
+            presentFence.pNext = tail;
+            tail = &presentFence;
+        }
+        info.pNext = tail;
         OptionalQueueLock queueLock;
         return m_nextPresent(m_queue, &info);
     }
@@ -130,7 +231,7 @@ private:
                     break;
                 continue;
             }
-            const Job job{m_wait, m_imageIndex, m_readyAt};
+            const Job job{m_wait, m_imageIndex, m_extras, m_readyAt};
             m_hasJob = false;
             m_busy = true;
             if (!m_stop) {
@@ -161,6 +262,7 @@ private:
     bool m_busy{false};
     VkSemaphore m_wait{};
     uint32_t m_imageIndex{};
+    PacedPresentExtras m_extras;
     std::chrono::steady_clock::time_point m_readyAt{};
     VkResult m_result{VK_SUCCESS};
 };
@@ -704,6 +806,7 @@ namespace {
 
         // Experimental deferred real-frame presentation worker.
         std::unique_ptr<openfg_layer::PacedPresenter> paced;
+        bool pacedFallbackLogged{};
 
         // Last live values applied to this swapchain state.
         bool appliedLive{false};
@@ -2871,12 +2974,24 @@ VkResult present(
     uint64_t appPresentId{};
     const auto copyEnd = std::chrono::steady_clock::now();
     VkResult originalResult = VK_SUCCESS;
+    openfg_layer::PacedPresentExtras pacedExtras;
+    const bool pacedInfoSupported = openfg_layer::pacedPresentRequested() &&
+        openfg_layer::parsePacedPresentExtras(presentInfo, pacedExtras);
     const bool paceRealFrame = openfg_layer::pacedPresentRequested() &&
         generatedCount > 0 &&
-        presentInfo->pNext == nullptr &&
-        presentInfo->pResults == nullptr &&
+        pacedInfoSupported &&
         !config.presentTiming && !fns.presentId &&
         !state->failed;
+    if (openfg_layer::pacedPresentRequested() && generatedCount > 0 &&
+        !paceRealFrame && !state->paced && !state->pacedFallbackLogged &&
+        config.debug) {
+        state->pacedFallbackLogged = true;
+        logLine("%s paced present fallback: pNext=%p pResults=%p "
+            "infoSupported=%d timing=%d presentId=%d failed=%d\n", TAG,
+            presentInfo->pNext, reinterpret_cast<void*>(presentInfo->pResults),
+            pacedInfoSupported, config.presentTiming, fns.presentId,
+            state->failed);
+    }
     if (paceRealFrame) {
         double holdMs = pacedHoldOverrideMs();
         if (!(holdMs > 0.0)) {
@@ -2894,7 +3009,9 @@ VkResult present(
             }
         }
         state->paced->submit(imageSync.sourceDone,
-            presentInfo->pImageIndices[0], holdMs);
+            presentInfo->pImageIndices[0], holdMs, pacedExtras);
+        if (presentInfo->pResults)
+            presentInfo->pResults[0] = VK_SUCCESS;
         originalResult = VK_SUCCESS;
     } else {
         originalResult = presentNext(
