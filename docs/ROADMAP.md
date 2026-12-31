@@ -59,6 +59,10 @@ Near term (layer and control panel):
       live cadence comparison on a FIFO workload still pending).
 - [x] Opt-in minimum-source-fps floor and fence-driven latency governor
       experiment (unit and headless tested; live threshold tuning pending).
+- [x] Opt-in FSR3-style inpainting experiment (`OPENFG_INPAINT=1`): synthetic
+      occlusion gains and headless validation pass; live Spyro at 60 fps is
+      stable with no obvious artifacts, but the visible benefit is subtle, so
+      it remains off by default and needs occlusion-heavy game comparisons.
 - [x] Opt-in FFX search experiments: static-block early-out (`16` is lossless
       on synthetic scenes, `128` is too aggressive) and packed int16 SAD
       (`OPENFG_SAD_INT16=1`, no PSNR change, ~20% faster at 720p synthetic).

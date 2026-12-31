@@ -380,8 +380,9 @@ Observations for the layer design:
    `OPENFG_INPAINT=1` (see [FFX.md](FFX.md)): it builds a weighted
    coverage colour pyramid and fills low-confidence/high-disagreement holes.
    Synthetic 1440p occlude gains +0.61/+0.85 dB (`flow`/`ffx`) for ~0.2 ms;
-   ghost excess and HUD benches improve or hold. Real-game A/B validation and
-   a decision on exposure/default remain open.
+   ghost excess and HUD benches improve or hold. Live Spyro at 60 fps showed
+   no obvious artifacts but a subtle difference, so it remains opt-in/off by
+   default while more occlusion-heavy real-game comparisons are collected.
 3. For a future HDR scaler path, evaluate FidelityFX LPM plus FSR1's
    SRTM/TEPD utilities; keep FSR1 EASU/RCAS as the HDR fallback.
 4. Use RGA/RenderDoc/RMV/GPU PerfAPI for the v7 neural kernel optimisation

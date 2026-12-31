@@ -261,8 +261,18 @@ At 720p `ghost_bench.py` ghost excess drops from 6.484 to 5.831 (`flow`) and
 6.631 to 5.493 (`ffx`), with full/edge/moving PSNR all improving slightly.
 `hud_bench.py` and `hud_alpha_bench.py` still PASS with the static-UI mask on
 (mask-on ghost excess unchanged), and the HDR/RGBA16F path works and also
-gains on occlude. Real-game A/B validation is still needed before deciding
-whether to expose a config key or enable it by default.
+gains on occlude.
+
+Revalidation on the `test` branch at 720p (100 iterations) also improved all
+five synthetic scenes: `flow` occlude +0.62 dB and `ffx` occlude +0.68 dB at
+about +0.05 ms per frame.
+
+Live A/B on Spyro at the 60 fps cap (165 Hz, RX 7900 XT, Wayland): the pass
+was stable at 60.0 → 120.0 with ~0.17–0.18 ms steady overhead and no obvious
+artifacts, but the tester could not clearly see a difference in normal play.
+Given the localized synthetic gains, the extra ~118 MB scratch at 1440p and
+the small frame cost, it stays opt-in (`OPENFG_INPAINT=1`) and off by default
+pending a clearer real-game benefit.
 
 ## Licensing
 

@@ -78,6 +78,16 @@ Both are implemented and covered by unit/headless checks, but live cadence and
 quality thresholds still need game testing across GPUs before any default
 changes. See [CONFIG.md](CONFIG.md) for the keys and environment overrides.
 
+A brief controlled GPU-stress check on Spyro (six parallel 720p `fg-lab`
+processes with `latency_governor = true`) saturated the GPU enough that Spyro
+dropped to ~1.4 app fps, then recovered to 60 → 120 after the load stopped.
+The governor did **not** change level during that test: once the source frame
+interval became hundreds of milliseconds, the generated fence still finished
+before the next source present. The governor targets late generated work
+relative to source cadence (for example a slow GPU or 4K/8K/high-multiplier
+cases), not total GPU starvation of the game itself. That late-fence scenario
+still needs a slower-device or heavier-workload live check.
+
 ### Live layer observations
 
 Real-game runs on the 165 Hz / RX 7900 XT / Wayland setup on 2026-12-31:
