@@ -45,6 +45,9 @@ config, not a partial override, so copy the settings you want it to use.
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
 | `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds visible extra images on non-sRGB swapchains and hidden extra images on sRGB swapchains (the app-visible count and acquire indices stay unchanged, fixing native games such as Path of Exile 2); `always` exposes extra images on every swapchain; `never` leaves the app's count everywhere. |
+| `present_mode` | `"keep"` | `keep` leaves the application's swapchain present mode untouched. `mailbox` replaces a FIFO swapchain with MAILBOX when the surface supports it; opt-in experiment for doubled-present throttling, measure tearing/latency and VRR behavior before relying on it. |
+| `min_source_fps` | `0` | Minimum source fps floor: generation stops and stays off below this measured source rate (`0` = off, `1`–`240`). Useful for loading screens and heavily GPU-bound scenes. |
+| `latency_governor` | `false` | Opt-in adaptive throttle: after three late generated-frame fences it reduces inserted frames (down to zero for 2x), then restores one step after 60 calm frames. Off while live behavior is tuned. |
 | `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. Live via OSD/control. |
 | `max_presented_fps` | `0` | Presented-frame cap; clamps a fill target, otherwise sets the automatic activation threshold = cap / multiplier. `-1` = detected display refresh; `0` = off. Live via control. |
 | `present_timing` | `false` | Present-id/wait latency instrumentation. |
@@ -75,9 +78,11 @@ config, not a partial override, so copy the settings you want it to use.
 Environment overrides: `OPENFG_ENABLE`, `OPENFG_GPU`, `OPENFG_CROSS_GPU`,
 `OPENFG_MULTIPLIER`, `OPENFG_FILL_FPS`, `OPENFG_TARGET_FPS`, `OPENFG_MAX_PRESENTED_FPS`,
 `OPENFG_PERFORMANCE_MODE`, `OPENFG_GENERATOR`, `OPENFG_PACING`,
-`OPENFG_EXTRA_SWAPCHAIN_IMAGES`, `OPENFG_PRESENT_TIMING`, `OPENFG_BENCHMARK`,
-`OPENFG_BENCHMARK_PATH`, `OPENFG_DEBUG`, `OPENFG_REFRESH`,
-`OPENFG_NO_UI_MASK` and `OPENFG_OVERLAY`.
+`OPENFG_EXTRA_SWAPCHAIN_IMAGES`, `OPENFG_PRESENT_MODE`,
+`OPENFG_MIN_SOURCE_FPS`, `OPENFG_LATENCY_GOVERNOR`, `OPENFG_PRESENT_TIMING`,
+`OPENFG_BENCHMARK`, `OPENFG_BENCHMARK_PATH`, `OPENFG_DEBUG`, `OPENFG_REFRESH`,
+`OPENFG_NO_UI_MASK`, `OPENFG_STATIC_BLOCK_SAD`, `OPENFG_SAD_INT16` and
+`OPENFG_OVERLAY`.
 
 ### Launch options
 
@@ -168,6 +173,18 @@ panel has the same examples behind **Launch options**.
 - Extra swapchain images are acquired with a zero timeout; a frame is shown
   without interpolation when no image is free. This avoids blocking the
   application's event loop on Wayland.
+- `present_mode = "mailbox"` is an opt-in experiment: FIFO throttles inserted
+  presents to one per refresh interval, while MAILBOX keeps the latest image.
+  It changes the mode the application requested and is skipped when MAILBOX is
+  not offered. Keep the default `"keep"` unless comparing cadence, tearing,
+  latency and VRR behavior on the target compositor.
+- `min_source_fps` disables generation below the configured source rate and
+  re-enables it through the normal activation gate/hysteresis when the rate
+  recovers. `latency_governor` watches the fence of the previous generated
+  frame: three late observations remove one inserted frame step (to zero at
+  2x), and 60 calm frames restore one step. Both are off by default while
+  real-game tuning is collected; debug logs report floor stops and governor
+  level changes.
 - The present queue and the layer's blit commands must share a queue family;
   separate present queue families fall back to passthrough.
 - The backend's Vulkan device/instance is intentionally leaked at process exit:

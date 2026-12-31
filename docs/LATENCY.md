@@ -58,6 +58,26 @@ For lower latency, raise the source rate (30→60, 60→120, or ~82→164 on
 165 Hz) rather than raising the threshold; a higher threshold only decides
 when generation engages.
 
+### Experimental floor and latency governor
+
+Two opt-in settings target overload and very slow scenes without changing the
+default behavior:
+
+- `min_source_fps = 24` (or another `1`–`240` value) keeps generation off while
+  the measured source rate is below the floor. It stops generation immediately
+  when the floor is crossed and returns through the normal gate when the source
+  recovers; debug logs say `below min source floor`.
+- `latency_governor = true` watches the fence from the previous generated
+  frame. Each present where that fence is still busy counts as late; three
+  late observations reduce the allowed generated-frame budget by one (2x drops
+  to zero, 4x steps from three to two to one to zero), and 60 calm frames
+  restore one step. The governor is a conservative backpressure heuristic for
+  tuning; debug logs report `governor: level ...`.
+
+Both are implemented and covered by unit/headless checks, but live cadence and
+quality thresholds still need game testing across GPUs before any default
+changes. See [CONFIG.md](CONFIG.md) for the keys and environment overrides.
+
 ### Activation gate controls
 
 | Display | 2x | 3x | 4x |

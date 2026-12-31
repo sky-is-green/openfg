@@ -39,6 +39,9 @@ namespace {
     struct Settings {
         bool srgb{true};
         std::string generator{"ffx"};
+        std::string presentMode{"keep"};
+        unsigned minSourceFps{0};
+        bool latencyGovernor{false};
         bool performance{true};
         uint32_t frames{24};
         uint32_t width{160};
@@ -162,6 +165,10 @@ namespace {
             << "generator = \"" << settings.generator << "\"\n"
             << "pacing = \"adaptive\"\n"
             << "extra_swapchain_images = \"auto\"\n"
+            << "present_mode = \"" << settings.presentMode << "\"\n"
+            << "min_source_fps = " << settings.minSourceFps << "\n"
+            << "latency_governor = "
+            << (settings.latencyGovernor ? "true" : "false") << "\n"
             << "present_timing = false\n"
             << "benchmark = false\n"
             << "debug = true\n";
@@ -374,6 +381,22 @@ namespace {
         if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
                 physical, surface, &capabilities) != VK_SUCCESS)
             return fail("no surface capabilities");
+
+        bool mailboxSupported{false};
+        {
+            uint32_t modeCount{};
+            if (vkGetPhysicalDeviceSurfacePresentModesKHR(
+                    physical, surface, &modeCount, nullptr) == VK_SUCCESS &&
+                modeCount > 0) {
+                std::vector<VkPresentModeKHR> modes(modeCount);
+                if (vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface,
+                        &modeCount, modes.data()) == VK_SUCCESS) {
+                    mailboxSupported =
+                        std::find(modes.begin(), modes.end(),
+                            VK_PRESENT_MODE_MAILBOX_KHR) != modes.end();
+                }
+            }
+        }
 
         VkExtent2D extent{settings.width, settings.height};
         if (capabilities.currentExtent.width != UINT32_MAX) {
@@ -691,6 +714,10 @@ namespace {
                 layerLog.c_str());
             return fail("layer did not initialize its generator");
         }
+        if (settings.presentMode == "mailbox" && mailboxSupported &&
+            layerLog.find("present mode: MAILBOX") == std::string::npos) {
+            return fail("mailbox present mode was not applied");
+        }
 
         if (messenger && destroyMessenger)
             destroyMessenger(instance, messenger, nullptr);
@@ -723,6 +750,14 @@ namespace {
                 settings.generator = argv[++i];
             } else if (arg == "--performance" && i + 1 < argc) {
                 settings.performance = std::string_view(argv[++i]) != "0";
+            } else if (arg == "--present-mode" && i + 1 < argc) {
+                settings.presentMode = argv[++i];
+            } else if (arg == "--min-source-fps" && i + 1 < argc) {
+                settings.minSourceFps = static_cast<unsigned>(
+                    std::max(0, std::atoi(argv[++i])));
+            } else if (arg == "--latency-governor" && i + 1 < argc) {
+                settings.latencyGovernor =
+                    std::string_view(argv[++i]) != "0";
             } else if (arg == "--frames" && i + 1 < argc) {
                 settings.frames = static_cast<uint32_t>(
                     std::max(1, std::atoi(argv[++i])));
@@ -748,7 +783,9 @@ int main(int argc, char** argv) {
     if (!parseArgs(argc, argv, settings)) {
         std::fprintf(stderr,
             "usage: %s [--srgb 0|1] [--generator NAME] [--performance 0|1] "
-            "[--frames N] [--size W H]\n", argv[0]);
+            "[--present-mode keep|mailbox] [--min-source-fps N] "
+            "[--latency-governor 0|1] [--frames N] [--size W H]\n",
+            argv[0]);
         return 2;
     }
     return run(settings);

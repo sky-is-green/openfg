@@ -486,6 +486,8 @@ namespace {
             nextGipa(instance, "vkGetPhysicalDeviceSurfaceSupportKHR"));
         fns.getSurfaceCapabilities = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
             nextGipa(instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
+        fns.getSurfacePresentModes = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(
+            nextGipa(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR"));
 
         const auto getDeviceProc = [&](const char* name) {
             return nextGdpa(*device, name);
@@ -662,6 +664,28 @@ namespace {
                 haveCaps = true;
         }
 
+        // Opt-in experiment: FIFO throttles inserted presents to one per
+        // refresh interval, so a doubled present stream loses source frames.
+        // MAILBOX keeps the latest image and avoids that throttle when the
+        // surface supports it. Leave the application's mode untouched unless
+        // explicitly requested.
+        if (openfg_layer::presentMode() == "mailbox" &&
+            modified.presentMode == VK_PRESENT_MODE_FIFO_KHR &&
+            data->fns.getSurfacePresentModes) {
+            uint32_t modeCount{0};
+            if (data->fns.getSurfacePresentModes(data->fns.physdev,
+                    modified.surface, &modeCount, nullptr) == VK_SUCCESS &&
+                modeCount > 0) {
+                std::vector<VkPresentModeKHR> modes(modeCount);
+                if (data->fns.getSurfacePresentModes(data->fns.physdev,
+                        modified.surface, &modeCount, modes.data()) == VK_SUCCESS &&
+                    std::find(modes.begin(), modes.end(),
+                        VK_PRESENT_MODE_MAILBOX_KHR) != modes.end()) {
+                    modified.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+                }
+            }
+        }
+
         if (addImages) {
             uint32_t images = modified.minImageCount + multiplier;
             if (haveCaps && caps.maxImageCount > 0)
@@ -789,6 +813,7 @@ namespace {
         info.swapchain = *swapchain;
         info.format = modified.imageFormat;
         info.colorSpace = modified.imageColorSpace;
+        info.presentMode = modified.presentMode;
         info.extent = modified.imageExtent;
         info.queueFamily = presentFamily;
         info.images = std::move(images);

@@ -138,6 +138,48 @@ int main() {
     expect(pacer.update(0.6, 165.0, 3) == 0 && pacer.owed() == 0.0,
         "a long stall resets instead of bursting");
 
+    expect(!sourceBelowFloor(24.0, 0), "min source floor off");
+    expect(sourceBelowFloor(18.0, 24), "source below the floor");
+    expect(!sourceBelowFloor(24.0, 24), "source at the floor generates");
+    expect(!sourceBelowFloor(0.0, 24), "unmeasured source does not trip floor");
+
+    LatencyGovernor governor;
+    expect(governor.limit(1) == 1, "governor starts at full budget");
+    expect(!governor.observe(false, 1), "calm frame keeps level zero");
+    expect(!governor.observe(true, 1) && !governor.observe(true, 1) &&
+        governor.level() == 0, "one or two late frames do not throttle yet");
+    expect(governor.observe(true, 1) && governor.level() == 1,
+        "three late frames throttle one step");
+    expect(governor.limit(1) == 0, "throttled 2x skips generated frames");
+    uint32_t recoverySteps{0};
+    for (uint32_t i = 0; i < 60; i++)
+        recoverySteps += governor.observe(false, 1) ? 1 : 0;
+    expect(governor.level() == 0 && recoverySteps == 1,
+        "sixty calm frames restore one step");
+    expect(governor.limit(1) == 1, "full budget returns after recovery");
+
+    governor.reset();
+    for (int i = 0; i < 3; i++)
+        governor.observe(true, 3);
+    expect(governor.level() == 1 && governor.limit(3) == 2,
+        "4x drops from three to two inserted frames first");
+    for (int i = 0; i < 6; i++)
+        governor.observe(true, 3);
+    expect(governor.level() == 3 && governor.limit(3) == 0,
+        "sustained lateness reaches zero inserted frames");
+    expect(governor.limit(2) == 0, "limit clamps when multiplier shrinks");
+    governor.observe(false, 2);
+    expect(governor.limit(2) == 0 && governor.level() <= 2,
+        "level clamps to the current multiplier budget");
+
+    governor.reset();
+    governor.observe(true, 1);
+    governor.observe(true, 1);
+    governor.observe(false, 1);
+    governor.observe(false, 1);
+    expect(!governor.observe(true, 1),
+        "calm frames decay partial late pressure");
+
     if (failures == 0)
         std::printf("pacing checks passed\n");
     return failures == 0 ? 0 : 1;

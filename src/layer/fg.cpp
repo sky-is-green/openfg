@@ -200,6 +200,8 @@ namespace {
         unsigned targetFps{0};
         int maxPresentedFps{0};
         bool capped{false};
+        unsigned minSourceFps{0};
+        bool latencyGovernor{false};
         openfg::config::OverlayOptions overlayOptions;
         bool controlMatches{false};
         bool attachedSet{false};
@@ -238,6 +240,8 @@ namespace {
         next.targetFps = config.targetFps;
         next.maxPresentedFps = config.maxPresentedFps;
         next.capped = config.pacing == "capped";
+        next.minSourceFps = config.minSourceFps;
+        next.latencyGovernor = config.latencyGovernor;
         next.overlayOptions = config.overlayOptions;
 
         openfg::control::State control;
@@ -290,20 +294,24 @@ namespace {
              cached.fillFps != next.fillFps ||
              cached.targetFps != next.targetFps ||
              cached.maxPresentedFps != next.maxPresentedFps ||
+             cached.minSourceFps != next.minSourceFps ||
+             cached.latencyGovernor != next.latencyGovernor ||
              cached.overlayOptions != next.overlayOptions ||
              cached.controlMatches != next.controlMatches ||
              cached.attachedSet != next.attachedSet ||
              cached.attached != next.attached);
         if (changed && config.debug) {
             logLine("%s control: attached=%s overlay=%s paused=%s benchmark=%s "
-                "multiplier=%ux fill=%u target=%u max_presented=%d\n", TAG,
+                "multiplier=%ux fill=%u target=%u max_presented=%d "
+                "min_source=%u governor=%s\n", TAG,
                 next.controlMatches && next.attachedSet
                     ? (next.attached ? "on" : "off") : "config",
                 next.overlay ? "on" : "off",
                 next.paused ? "yes" : "no",
                 next.benchmark ? "on" : "off", next.multiplier,
                 static_cast<int>(next.fillFps), next.targetFps,
-                next.maxPresentedFps);
+                next.maxPresentedFps, next.minSourceFps,
+                next.latencyGovernor ? "on" : "off");
         }
         cached = next;
         haveCached = true;
@@ -491,6 +499,8 @@ namespace {
         openfg_layer::FractionalPacer fillPacer;
         std::chrono::steady_clock::time_point fillLast{};
         bool pausedReset{false};
+        openfg_layer::LatencyGovernor governor;
+        uint32_t lastGenerated{};
 
         // Lightweight live status counters, independent of debug logging.
         std::chrono::steady_clock::time_point statusStart{};
@@ -683,6 +693,8 @@ namespace {
     /// g_instances and survives for the lifetime of the application device.
     void resetState(FgState& state) {
         auto adaptive = std::move(state.adaptive);
+        adaptive.governor.reset();
+        adaptive.lastGenerated = 0;
         destroyState(state);
         // Keep the overlay's rate window and last FPS text across generator
         // start/stop and live-setting resets so the HUD does not blink back to
@@ -896,6 +908,38 @@ namespace {
             return false;
         }
 
+        // Estimate the application's native rate once per frame. While
+        // generation is active, the measured interval includes the layer's
+        // copy/generate/present work, so subtract the previous frame's
+        // overhead.
+        double measuredFps = 0.0;
+        if (adaptive.intervalMs > 0.0) {
+            double sampleMs = adaptive.intervalMs;
+            if (adaptive.generating && adaptive.overheadMs > 0.0 &&
+                adaptive.overheadMs < sampleMs * 0.9)
+                sampleMs -= adaptive.overheadMs;
+            if (sampleMs < 1.0)
+                sampleMs = 1.0;
+            measuredFps = 1000.0 / sampleMs;
+        }
+
+        if (openfg_layer::sourceBelowFloor(measuredFps, live.minSourceFps)) {
+            if (adaptive.generating) {
+                adaptive.generating = false;
+                adaptive.firstFramePending = false;
+                adaptive.resetPending = true;
+                adaptive.aboveSince = {};
+                adaptive.belowSince = {};
+                resetFill(adaptive);
+                if (config.debug) {
+                    logLine("%s adaptive: stop generating (%.1f fps below "
+                        "min source floor %u)\n", TAG, measuredFps,
+                        live.minSourceFps);
+                }
+            }
+            return false;
+        }
+
         const bool capped = live.capped;
         const openfg_layer::PacingPlan plan = openfg_layer::resolvePacing(
             state.displayRefresh, live.fillFps, live.maxPresentedFps,
@@ -941,17 +985,7 @@ namespace {
             return adaptive.generating;
         }
 
-        // When generation is active, the measured interval includes the
-        // layer's own copy/generate/present work. Subtract the previous
-        // frame's overhead to estimate the application's native frame rate.
-        double sampleMs = adaptive.intervalMs;
-        if (adaptive.generating && adaptive.overheadMs > 0.0 &&
-            adaptive.overheadMs < sampleMs * 0.9)
-            sampleMs -= adaptive.overheadMs;
-        if (sampleMs < 1.0)
-            sampleMs = 1.0;
-
-        const double fps = 1000.0 / sampleMs;
+        const double fps = measuredFps;
 
         if (adaptive.generating) {
             // Ignore the first few presents after a start: decoder/engine
@@ -1713,8 +1747,22 @@ std::string extraSwapchainImages() {
     return activeConfig().extraSwapchainImages;
 }
 
+std::string presentMode() {
+    return activeConfig().presentMode;
+}
+
 void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
     SwapchainInfo stored = info;
+    if (activeConfig().debug) {
+        const char* mode = info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR
+            ? "MAILBOX"
+            : info.presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR
+                ? "IMMEDIATE"
+                : info.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR
+                    ? "FIFO_RELAXED"
+                    : "FIFO/other";
+        logLine("%s present mode: %s\n", TAG, mode);
+    }
     if (info.extent.width && info.extent.height) {
         const auto display = queryDisplayRefresh(
             devicePciAddress(fns), info.extent.width, info.extent.height);
@@ -2342,14 +2390,30 @@ VkResult present(
     }
     maybeWriteStatus(*state, config, live);
 
+    const uint32_t mostFrames = std::min(
+        state->multiplier - 1, openfg::kMaxInterpolatedFrames);
+    if (!live.latencyGovernor)
+        state->adaptive.governor.reset();
     if (state->fencePending) {
+        const bool fenceReady = !fns.getFenceStatus ||
+            fns.getFenceStatus(fns.device, state->fence) != VK_NOT_READY;
+        if (live.latencyGovernor &&
+            (state->adaptive.lastGenerated > 0 || fenceReady)) {
+            const bool changed = state->adaptive.governor.observe(
+                !fenceReady, mostFrames);
+            if (changed && config.debug) {
+                logLine("%s governor: level %u, max generated %u%s\n", TAG,
+                    state->adaptive.governor.level(),
+                    state->adaptive.governor.limit(mostFrames),
+                    fenceReady ? "" : " (late fence)");
+            }
+        }
         // Real frames come first: while the GPU is still on the last frame's
         // work, this one is shown as it is, and the next generates nothing,
         // since it would interpolate across a frame the layer never saw.
         // The overlay is drawn in the copy path below, so keep waiting while
         // it is visible; otherwise skipped frames would make it flash.
-        if (!live.overlay &&
-            fns.getFenceStatus(fns.device, state->fence) == VK_NOT_READY) {
+        if (!live.overlay && !fenceReady) {
             const auto plan = openfg_layer::resolvePacing(
                 state->displayRefresh, live.fillFps, live.maxPresentedFps,
                 live.multiplier, live.targetFps, live.capped);
@@ -2372,8 +2436,8 @@ VkResult present(
             state->overlayFencePending))
         return presentNext(fns, queue, presentInfo, nextPresent);
 
-    const uint32_t mostFrames = std::min(
-        state->multiplier - 1, openfg::kMaxInterpolatedFrames);
+    const uint32_t allowedFrames = live.latencyGovernor
+        ? state->adaptive.governor.limit(mostFrames) : mostFrames;
     const openfg_layer::PacingPlan pacing = openfg_layer::resolvePacing(
         state->displayRefresh, live.fillFps, live.maxPresentedFps,
         live.multiplier, live.targetFps, live.capped);
@@ -2382,7 +2446,7 @@ VkResult present(
     uint32_t requestedCount = 0;
     if (fillTarget > 0.0) {
         const uint32_t desired = fillCount(
-            state->adaptive, fillTarget, mostFrames);
+            state->adaptive, fillTarget, allowedFrames);
         if (afterSkip) {
             // The skipped pair cannot be interpolated; carry a bounded amount
             // of the missed target into the next pair instead of losing it.
@@ -2391,7 +2455,7 @@ VkResult present(
             requestedCount = desired;
         }
     } else {
-        requestedCount = afterSkip ? 0 : mostFrames;
+        requestedCount = afterSkip ? 0 : allowedFrames;
     }
     const uint32_t appImage = presentInfo->pImageIndices[0];
     if (appImage >= state->imageSync.size())
@@ -2430,6 +2494,7 @@ VkResult present(
     }
     if (generatedCount < requestedCount && fillTarget > 0.0)
         state->adaptive.fillPacer.returnCredit(requestedCount - generatedCount);
+    state->adaptive.lastGenerated = generatedCount;
     // With none to insert the frame is still copied: the next one is
     // interpolated from it.
     state->adaptive.statusGenerated += generatedCount;

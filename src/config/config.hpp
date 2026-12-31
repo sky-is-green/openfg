@@ -91,6 +91,16 @@ struct Config {
     /// (for example Path of Exile 2) that crash when their swapchain count
     /// or acquire indices change.
     std::string extraSwapchainImages{"auto"};
+    /// "keep" leaves the application's present mode unchanged. "mailbox"
+    /// replaces a FIFO swapchain with MAILBOX when the surface supports it,
+    /// so doubled presents are not throttled to every second refresh.
+    std::string presentMode{"keep"};
+    /// Do not generate while the measured source rate is below this floor.
+    /// 0 = off. Useful for loading screens and heavily GPU-bound scenes.
+    unsigned minSourceFps{0};
+    /// Reduce inserted frames when generated work misses its fence more often
+    /// than the display cadence allows, then recover after a calm period.
+    bool latencyGovernor{false};
     /// Manual source-rate threshold generation starts below. 0 = off. The
     /// fill target or max_presented_fps / multiplier also gates when set.
     unsigned targetFps{0};

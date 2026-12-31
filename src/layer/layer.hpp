@@ -23,6 +23,7 @@ struct LayerDeviceFns {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties getQueueFamilyProperties{};
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR getSurfaceSupport{};
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR getSurfaceCapabilities{};
+    PFN_vkGetPhysicalDeviceSurfacePresentModesKHR getSurfacePresentModes{};
 
     PFN_vkCreateSwapchainKHR createSwapchain{};
     PFN_vkDestroySwapchainKHR destroySwapchain{};
@@ -84,6 +85,7 @@ struct SwapchainInfo {
     VkSwapchainKHR swapchain{};
     VkFormat format{VK_FORMAT_UNDEFINED};
     VkColorSpaceKHR colorSpace{VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    VkPresentModeKHR presentMode{VK_PRESENT_MODE_FIFO_KHR};
     /// Last VkHdrMetadataEXT values, in nits, when the application set them.
     bool hasHdrMetadata{};
     float minLuminance{};
@@ -109,6 +111,7 @@ unsigned multiplier();
 bool crossGpu();
 bool presentTiming();
 std::string extraSwapchainImages();
+std::string presentMode();
 
 /// A hidden swapchain image the application's acquire path had to hand to
 /// the layer, paired with the semaphore that signals when it is ready.

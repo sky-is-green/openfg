@@ -155,6 +155,23 @@ Interpolator::Interpolator(
     this->m_hdr = colorFormat != vk::Format::eR8G8B8A8Unorm;
     this->m_generator = generator;
     this->m_hdrTransfer = hdrTransfer;
+    // Experimental FFX block-search early-out: a 64-pixel block whose SAD at
+    // rest is at or below this threshold stores zero motion and skips its
+    // search. 0 keeps the SDK's full search; 16 keeps the synthetic scenes
+    // lossless while cutting most of the search time. 128 was too aggressive
+    // in fg-lab (4.4 dB on the static scene).
+    this->m_ffxStaticBlockSad = 0;
+    if (const char* text = std::getenv("OPENFG_STATIC_BLOCK_SAD");
+        text && *text) {
+        char* end = nullptr;
+        const long value = std::strtol(text, &end, 10);
+        if (end != text && *end == '\0' && value >= 0 && value <= 16320)
+            this->m_ffxStaticBlockSad = static_cast<uint32_t>(value);
+    }
+    const char* int16Text = std::getenv("OPENFG_SAD_INT16");
+    this->m_ffxSadInt16 = int16Text && *int16Text &&
+        std::strcmp(int16Text, "0") != 0 &&
+        physdev.getFeatures(dld).shaderInt16 == vk::True;
 
     constexpr vk::ImageUsageFlags INTERNAL_USAGE{
         vk::ImageUsageFlagBits::eStorage |
@@ -447,7 +464,8 @@ void Interpolator::createPipelines() {
 void Interpolator::createFfxPipelines() {
     const auto makePass = [this](
         std::string_view name,
-        const std::vector<vk::DescriptorType>& types
+        const std::vector<vk::DescriptorType>& types,
+        uint32_t staticBlockSad = 0
     ) {
         FfxPass pass{};
 
@@ -479,11 +497,23 @@ void Interpolator::createFfxPipelines() {
         this->m_modules.push_back(vkutil::createShaderModule(
             this->m_dld, this->m_device, std::span<const uint32_t>(code)));
 
+        const vk::SpecializationMapEntry staticSadEntry{
+            .constantID = 0,
+            .offset = 0,
+            .size = sizeof(uint32_t)
+        };
+        const vk::SpecializationInfo staticSadInfo{
+            .mapEntryCount = 1,
+            .pMapEntries = &staticSadEntry,
+            .dataSize = sizeof(uint32_t),
+            .pData = &staticBlockSad
+        };
         const vk::ComputePipelineCreateInfo info{
             .stage = {
                 .stage = vk::ShaderStageFlagBits::eCompute,
                 .module = *this->m_modules.back(),
-                .pName = "main"
+                .pName = "main",
+                .pSpecializationInfo = staticBlockSad != 0 ? &staticSadInfo : nullptr
             },
             .layout = *pass.pipelineLayout
         };
@@ -505,7 +535,9 @@ void Interpolator::createFfxPipelines() {
     this->m_ffxPyramid = makePass("ffx_luminance_pyramid", {
         U, U, U, U, U, U, U, B, B
     });
-    this->m_ffxSearch = makePass("ffx_search", { S, S, U, U, B });
+    this->m_ffxSearch = makePass(
+        this->m_ffxSadInt16 ? "ffx_search_int16" : "ffx_search",
+        { S, S, U, U, B }, this->m_ffxStaticBlockSad);
     this->m_ffxFilter = makePass("ffx_filter", { S, U, B });
     this->m_ffxScale = makePass("ffx_scale", { S, S, S, U, U, B });
     this->m_ffxScdHistogramPass =

@@ -49,6 +49,7 @@ set(FFX_PASSES
   "ffx_prepare_luma:${FFX_SRC}/passes/ffx_opticalflow_prepare_luma_pass.glsl"
   "ffx_luminance_pyramid:${FFX_SRC}/passes/ffx_opticalflow_compute_luminance_pyramid_pass.glsl"
   "ffx_search:${FFX_SRC}/passes/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl"
+  "ffx_search_int16:${FFX_SRC}/passes/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl:-DAFMF_SAD_INT16=1"
   "ffx_filter:${FFX_SRC}/passes/ffx_opticalflow_filter_optical_flow_pass_v5.glsl"
   "ffx_scale:${FFX_SRC}/passes/ffx_opticalflow_scale_optical_flow_advanced_pass_v5.glsl"
   "ffx_scd_histogram:${FFX_SRC}/passes/ffx_opticalflow_generate_scd_histogram_pass.glsl"
@@ -57,11 +58,17 @@ foreach(pass ${FFX_PASSES})
   string(REPLACE ":" ";" fields "${pass}")
   list(GET fields 0 name)
   list(GET fields 1 source)
+  list(LENGTH fields field_count)
+  set(extra_define "")
+  if(field_count GREATER 2)
+    list(GET fields 2 extra_define)
+  endif()
   set(spv "${SHADER_BIN}/${name}.spv")
   add_custom_command(OUTPUT "${spv}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_BIN}"
     COMMAND "${GLSLANG_EXECUTABLE}" -V --target-env vulkan1.1 -S comp
             -DFFX_GPU=1 -DFFX_GLSL=1 -DFFX_OPTICALFLOW_OPTION_HDR_COLOR_INPUT=0
+            ${extra_define}
             "-I${FFX_SRC}" -o "${spv}" "${source}"
     DEPENDS "${source}" ${FFX_HEADERS}
     COMMENT "glslang ${name}")
@@ -279,8 +286,28 @@ if(OPENFG_VULKAN_LOADER)
             "${CMAKE_CURRENT_BINARY_DIR}"
             "$<TARGET_FILE:openfg-layer-headless-test>"
             --srgb 0 --generator ffx --performance 1 --frames 24)
+  add_test(NAME layer_headless_mailbox
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --present-mode mailbox --generator blend
+            --performance 1 --frames 12)
+  add_test(NAME layer_headless_governor
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --min-source-fps 1 --latency-governor 1
+            --generator blend --performance 1 --frames 24)
+  add_test(NAME layer_headless_ffx_fast
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 16)
   set_tests_properties(layer_headless_srgb layer_headless_unorm
-    PROPERTIES SKIP_RETURN_CODE 77)
+    layer_headless_mailbox layer_headless_governor
+    layer_headless_ffx_fast PROPERTIES SKIP_RETURN_CODE 77)
+  set_tests_properties(layer_headless_ffx_fast PROPERTIES
+    ENVIRONMENT "OPENFG_SAD_INT16=1;OPENFG_STATIC_BLOCK_SAD=16")
 endif()
 
 install(TARGETS fg-lab scaler-gpu openfg-cli openfg-gpu-probe

@@ -198,6 +198,26 @@ between them:
     the debug log line reports `images=... visible=...`. Try `"never"` if a
     game still crashes and `"always"` to compare direct extra-image exposure
     on a game that tolerates it.
+12b. **Present mode experiment** — set `present_mode = "mailbox"` (or
+    `OPENFG_PRESENT_MODE=mailbox`) on a compositor/surface that offers MAILBOX.
+    The debug log should print `present mode: MAILBOX`; compare app/presented
+    fps, frame cadence, tearing, input latency and VRR behavior against
+    `present_mode = "keep"` on the same workload. On compositors without
+    MAILBOX the layer must leave the app's swapchain mode working unchanged.
+12c. **Minimum source floor and latency governor** — set
+    `min_source_fps = 24` and confirm generation stops with a debug log line
+    `below min source floor` when the source drops below 24 fps (loading
+    screen or GPU-bound scene) and resumes after recovery. Set
+    `latency_governor = true` under a heavy GPU load and confirm debug log
+    lines `governor: level ...` reduce inserted frames under repeated late
+    fences and recover after calm frames; compare latency and presented
+    cadence with the governor off. Both default off; use a per-game profile
+    for experiments.
+12d. **FFX kernel experiments** — compare `fg-lab` synthetic or real frame pairs
+    with `OPENFG_STATIC_BLOCK_SAD=16` and `OPENFG_SAD_INT16=1` against the
+    baseline on a shaderInt16-capable GPU. Check GPU average and PSNR; then
+    test the same knobs in a real game for motion and HUD artifacts. Defaults
+    stay off until those results are available.
 13. **Dormant start, saved-game auto-start and live attach** — run a Vulkan
     game that is not yet saved/profile-matched (or with `enabled = false`).
     Confirm the game starts normally and no `status.json` is written while

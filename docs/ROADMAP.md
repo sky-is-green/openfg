@@ -54,8 +54,15 @@ Near term (layer and control panel):
       swapchain-count crash while keeping steady generated frames.
 - [x] Read-only DRM VRR capability/enabled detection in status, benchmark
       metadata and UI; fixed-refresh cadence hint is suppressed under VRR.
+- [x] Opt-in minimum-source-fps floor and fence-driven latency governor
+      experiment (unit and headless tested; live threshold tuning pending).
+- [x] Opt-in FFX search experiments: static-block early-out (`16` is lossless
+      on synthetic scenes, `128` is too aggressive) and packed int16 SAD
+      (`OPENFG_SAD_INT16=1`, no PSNR change, ~20% faster at 720p synthetic).
+      Defaults remain off pending real-game A/B and broader hardware checks.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
-- [ ] Reduce start/stop churn and improve frame pacing.
+- [ ] Reduce start/stop churn and improve frame pacing (threaded paced
+      presentation prototype and live cadence measurements remain open).
 - [ ] HDR and automatic VRR-aware pacing policies.
 - [ ] Compatibility profiles: community-tested per-game recommendations.
 

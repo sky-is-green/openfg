@@ -145,6 +145,9 @@ FIELD_LABELS = {
     "generator": "Generator",
     "performance_mode": "Performance mode",
     "extra_swapchain_images": "Extra swapchain images",
+    "present_mode": "Present mode policy",
+    "min_source_fps": "Minimum source fps floor",
+    "latency_governor": "Adaptive latency governor",
     "overlay_position": "Overlay position",
     "overlay_margin": "Overlay margin (0=auto)",
     "overlay_opacity": "Overlay opacity %",
@@ -196,6 +199,7 @@ GROUP_FIELDS = {
     "frame": [
         "enabled", "gpu", "cross_gpu", "multiplier", "fill_fps", "overlay",
         "generator", "performance_mode", "extra_swapchain_images",
+        "present_mode", "min_source_fps", "latency_governor",
     ],
     "overlay": [
         "overlay_position", "overlay_margin", "overlay_opacity",
@@ -229,6 +233,9 @@ FIELD_HINTS = {
     "fill_fps": "-1 = display refresh, 0 = off, 1..1000 fps",
     "generator": "ffx, flow, blend, hold, off or plugin:<id>",
     "extra_swapchain_images": "auto, always or never",
+    "present_mode": "keep or mailbox (FIFO -> MAILBOX opt-in experiment)",
+    "min_source_fps": "0 = off, or 1..240 source fps",
+    "latency_governor": "on/off; reduce generated frames on late fences",
     "overlay_position": ", ".join(OVERLAY_POSITIONS),
     "overlay_margin": "0..512; 0 = auto",
     "overlay_opacity": "0..100",
@@ -263,6 +270,7 @@ FIELD_HINTS = {
 FIELD_CHOICES = {
     "generator": ["ffx", "flow", "blend", "hold", "off"],
     "extra_swapchain_images": ["auto", "always", "never"],
+    "present_mode": ["keep", "mailbox"],
     "overlay_position": list(OVERLAY_POSITIONS),
     "overlay_font": list(OVERLAY_FONTS),
     "overlay_detail": list(OVERLAY_DETAILS),

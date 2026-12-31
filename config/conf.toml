@@ -61,6 +61,23 @@ pacing = "adaptive"
 # on every swapchain, "never" leaves the application's count everywhere.
 extra_swapchain_images = "auto"
 
+# Present mode policy. "keep" leaves the application's mode untouched.
+# "mailbox" requests MAILBOX instead of FIFO when the surface supports it, so
+# inserted frames are not throttled to every second refresh. This changes the
+# application's requested mode; use it for experiments and test tearing and
+# latency on your display/compositor before making it a default.
+present_mode = "keep"
+
+# Minimum source fps floor. Generation stays off while the measured source
+# rate is below this value (0 = off), avoiding interpolation on loading
+# screens and heavily GPU-bound scenes.
+min_source_fps = 0
+
+# Adaptive latency governor. When generated work misses its fence more often
+# than the display cadence allows, insert fewer frames (down to zero) and
+# recover after a calm period. Off by default while the heuristic is tuned.
+latency_governor = false
+
 # Enable present-id/wait instrumentation. This can make the compositor pace
 # presents, so leave it off for normal use.
 present_timing = false

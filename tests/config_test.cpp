@@ -31,6 +31,9 @@ multiplier = 2
 fill_fps = 165
 overlay = true
 extra_swapchain_images = "auto"
+present_mode = "mailbox"
+min_source_fps = 20
+latency_governor = true
 target_fps = 120
 max_presented_fps = -1
 performance_mode = false
@@ -107,6 +110,12 @@ int main() {
     expect(parsed.config.overlay, "overlay parsed");
     expect(parsed.config.extraSwapchainImages == "auto",
         "extra swapchain image mode parsed");
+    expect(parsed.config.presentMode == "mailbox",
+        "present mode policy parsed");
+    expect(parsed.config.minSourceFps == 20,
+        "minimum source fps floor parsed");
+    expect(parsed.config.latencyGovernor,
+        "latency governor parsed");
     expect(parsed.config.hotkeys.toggleOverlay == "Meta+Shift+O",
         "overlay hotkey parsed");
     expect(parsed.config.hotkeys.pauseGeneration.empty(),
@@ -252,6 +261,11 @@ int main() {
     expect(roundTrip.config.overlay, "round-trip keeps overlay");
     expect(roundTrip.config.extraSwapchainImages == "auto",
         "round-trip keeps extra swapchain image mode");
+    expect(roundTrip.config.presentMode == "mailbox",
+        "round-trip keeps present mode policy");
+    expect(roundTrip.config.minSourceFps == 20 &&
+        roundTrip.config.latencyGovernor,
+        "round-trip keeps source floor and latency governor");
     expect(roundTrip.config.hotkeys.toggleOverlay == "Meta+Shift+O",
         "round-trip keeps the overlay hotkey");
     expect(roundTrip.config.hotkeys.pauseGeneration.empty(),
@@ -310,6 +324,21 @@ int main() {
         "extra_swapchain_images = \"sometimes\"");
     expect(!parse(badImages, "bad-images.toml").error.empty(),
         "an invalid swapchain image mode is rejected");
+
+    std::string badPresentMode{CONFIG};
+    const auto presentModePosition = badPresentMode.find("present_mode = \"mailbox\"");
+    badPresentMode.replace(presentModePosition,
+        std::string("present_mode = \"mailbox\"").size(),
+        "present_mode = \"immediate\"");
+    expect(!parse(badPresentMode, "bad-present-mode.toml").error.empty(),
+        "an invalid present mode policy is rejected");
+
+    std::string badFloor{CONFIG};
+    const auto floorPosition = badFloor.find("min_source_fps = 20");
+    badFloor.replace(floorPosition, std::string("min_source_fps = 20").size(),
+        "min_source_fps = 500");
+    expect(!parse(badFloor, "bad-floor.toml").error.empty(),
+        "an out-of-range minimum source fps is rejected");
 
     std::string badPacing{CONFIG};
     const auto pacingPosition = badPacing.find("pacing = \"capped\"");

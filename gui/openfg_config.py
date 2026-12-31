@@ -26,6 +26,9 @@ def default_config() -> dict:
         "overlay_single_line": False,
         "overlay_items": ["fps", "mode", "state"],
         "extra_swapchain_images": "auto",
+        "present_mode": "keep",
+        "min_source_fps": 0,
+        "latency_governor": False,
         "target_fps": 0,
         "max_presented_fps": 0,
         "performance_mode": False,
@@ -77,7 +80,7 @@ def load_config(path: Path | None = None) -> dict:
         config["gpu"] = str(section.get("gpu", config["gpu"]))
         config["cross_gpu"] = bool(section.get("cross_gpu", config["cross_gpu"]))
         for key in ("multiplier", "fill_fps", "target_fps",
-                    "max_presented_fps"):
+                    "max_presented_fps", "min_source_fps"):
             try:
                 config[key] = int(section.get(key, config[key]))
             except (TypeError, ValueError):
@@ -85,6 +88,10 @@ def load_config(path: Path | None = None) -> dict:
         config["overlay"] = bool(section.get("overlay", config["overlay"]))
         config["extra_swapchain_images"] = str(section.get(
             "extra_swapchain_images", config["extra_swapchain_images"]))
+        config["present_mode"] = str(section.get(
+            "present_mode", config["present_mode"]))
+        config["latency_governor"] = bool(section.get(
+            "latency_governor", config["latency_governor"]))
         config["performance_mode"] = bool(
             section.get("performance_mode", config["performance_mode"]))
         config["generator"] = str(section.get("generator", config["generator"]))
@@ -201,6 +208,9 @@ performance_mode = {'true' if config['performance_mode'] else 'false'}
 generator = {quote(config['generator'])}
 pacing = {quote(config['pacing'])}
 extra_swapchain_images = {quote(config['extra_swapchain_images'])}
+present_mode = {quote(config.get('present_mode', 'keep'))}
+min_source_fps = {int(config.get('min_source_fps', 0))}
+latency_governor = {'true' if config.get('latency_governor', False) else 'false'}
 present_timing = {'true' if config['present_timing'] else 'false'}
 benchmark = {'true' if config['benchmark'] else 'false'}
 benchmark_path = {quote(config['benchmark_path'])}

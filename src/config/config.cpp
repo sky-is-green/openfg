@@ -529,6 +529,14 @@ bool validate(const Config& config, std::string& error) {
         error = "openfg.extra_swapchain_images must be auto, always or never";
         return false;
     }
+    if (config.presentMode != "keep" && config.presentMode != "mailbox") {
+        error = "openfg.present_mode must be keep or mailbox";
+        return false;
+    }
+    if (config.minSourceFps > 240) {
+        error = "openfg.min_source_fps must be 0 (off) or between 1 and 240";
+        return false;
+    }
     if (config.gpu.empty()) {
         error = "openfg.gpu must not be empty (use \"auto\" for the default device)";
         return false;
@@ -805,7 +813,8 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             "openfg.multiplier", "openfg.fill_fps", "openfg.overlay",
             "openfg.target_fps", "openfg.max_presented_fps",
             "openfg.performance_mode", "openfg.generator", "openfg.pacing",
-            "openfg.extra_swapchain_images",
+            "openfg.extra_swapchain_images", "openfg.present_mode",
+            "openfg.min_source_fps", "openfg.latency_governor",
             "openfg.present_timing", "openfg.benchmark",
             "openfg.benchmark_path", "openfg.debug",
             "overlay.position", "overlay.margin", "overlay.opacity",
@@ -843,6 +852,12 @@ LoadResult parse(const std::string& text, const std::filesystem::path& path) {
             !getString(values, "openfg", "pacing", config.pacing, error) ||
             !getString(values, "openfg", "extra_swapchain_images",
                 config.extraSwapchainImages, error) ||
+            !getString(values, "openfg", "present_mode",
+                config.presentMode, error) ||
+            !getUnsigned(values, "openfg", "min_source_fps",
+                config.minSourceFps, error) ||
+            !getBool(values, "openfg", "latency_governor",
+                config.latencyGovernor, error) ||
             !getBool(values, "openfg", "present_timing", config.presentTiming, error) ||
             !getBool(values, "openfg", "benchmark", config.benchmark, error) ||
             !getString(values, "openfg", "benchmark_path",
@@ -987,6 +1002,24 @@ LoadResult load(const std::filesystem::path& path) {
             result.warnings.push_back(
                 "OPENFG_EXTRA_SWAPCHAIN_IMAGES must be auto, always or never; ignored");
     }
+    if (const char* presentMode = std::getenv("OPENFG_PRESENT_MODE");
+        presentMode && *presentMode) {
+        const std::string value{presentMode};
+        if (value == "keep" || value == "mailbox")
+            config.presentMode = value;
+        else
+            result.warnings.push_back(
+                "OPENFG_PRESENT_MODE must be keep or mailbox; ignored");
+    }
+    if (const auto value = envInt("OPENFG_MIN_SOURCE_FPS"); value) {
+        if (*value >= 0 && *value <= 240)
+            config.minSourceFps = static_cast<unsigned>(*value);
+        else
+            result.warnings.push_back(
+                "OPENFG_MIN_SOURCE_FPS must be between 0 and 240; ignored");
+    }
+    if (const auto value = envBool("OPENFG_LATENCY_GOVERNOR"); value)
+        config.latencyGovernor = *value;
     if (const auto value = envBool("OPENFG_PRESENT_TIMING"); value)
         config.presentTiming = *value;
     if (const auto value = envBool("OPENFG_BENCHMARK"); value)
@@ -1355,6 +1388,23 @@ pacing = "adaptive"
 # on every swapchain, "never" leaves the application's count everywhere.
 extra_swapchain_images = "auto"
 
+# Present mode policy. "keep" leaves the application's mode untouched.
+# "mailbox" requests MAILBOX instead of FIFO when the surface supports it, so
+# inserted frames are not throttled to every second refresh. This changes the
+# application's requested mode; use it for experiments and test tearing and
+# latency on your display/compositor before making it a default.
+present_mode = "keep"
+
+# Minimum source fps floor. Generation stays off while the measured source
+# rate is below this value (0 = off), avoiding interpolation on loading
+# screens and heavily GPU-bound scenes.
+min_source_fps = 0
+
+# Adaptive latency governor. When generated work misses its fence more often
+# than the display cadence allows, insert fewer frames (down to zero) and
+# recover after a calm period. Off by default while the heuristic is tuned.
+latency_governor = false
+
 # Enable present-id/wait instrumentation. This can make the compositor pace
 # presents, so leave it off for normal use.
 present_timing = false
@@ -1491,6 +1541,10 @@ std::string toToml(const Config& config) {
     result += "generator = " + quote(config.generator) + "\n";
     result += "pacing = " + quote(config.pacing) + "\n";
     result += "extra_swapchain_images = " + quote(config.extraSwapchainImages) + "\n";
+    result += "present_mode = " + quote(config.presentMode) + "\n";
+    result += "min_source_fps = " + std::to_string(config.minSourceFps) + "\n";
+    result += std::string("latency_governor = ") +
+        (config.latencyGovernor ? "true" : "false") + "\n";
     result += std::string("present_timing = ") +
         (config.presentTiming ? "true" : "false") + "\n";
     result += std::string("benchmark = ") +

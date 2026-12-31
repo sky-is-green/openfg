@@ -178,6 +178,36 @@ python3 tools/hud_alpha_bench.py --gpu auto \
 The backend is selected per process; do not run it together with `afmf-linux`
 or `lsfg-vk` on the same swapchain.
 
+### Search-kernel experiments
+
+Two opt-in environment knobs exercise the MIT-era `afmf-linux` search
+optimizations that are already vendored under `src/openfg/shaders/ffx/`:
+
+```sh
+# Static-block search early-out: 0 = off (default), 16 = suggested start,
+# 128 is too aggressive for our synthetic static scene
+OPENFG_STATIC_BLOCK_SAD=16 ./build/fg-lab ... --generator ffx
+
+# Packed int16 SAD on devices with shaderInt16 (the backend enables it when
+# the knob is truthy and the physical device supports it)
+OPENFG_SAD_INT16=1 ./build/fg-lab ... --generator ffx
+```
+
+1280x720 synthetic `fg-lab`, 100 iterations, RX 7900 XT, ffx quality mode:
+
+| variant | pan | zoom | occlude | static | ghost |
+|---|---:|---:|---:|---:|---:|
+| baseline | 0.449 ms / 28.213 dB | 0.445 / 29.745 | 0.444 / 15.365 | 0.453 / 39.845 | 0.444 / 21.387 |
+| `OPENFG_SAD_INT16=1` | 0.355 / 28.213 | 0.352 / 29.745 | 0.352 / 15.365 | 0.362 / 39.845 | 0.354 / 21.387 |
+| `OPENFG_STATIC_BLOCK_SAD=16` | 0.328 / 28.213 | 0.451 / 29.747 | 0.335 / 15.365 | 0.271 / 39.845 | 0.355 / 21.387 |
+| both | 0.279 / 28.213 | 0.359 / 29.747 | 0.286 / 15.365 | 0.251 / 39.845 | 0.298 / 21.387 |
+
+The packed SAD changes no pixel on these scenes. A static-block threshold of
+32 starts losing quality (0.17 dB on `static`), and 128 loses 4.48 dB there,
+so keep the conservative threshold and collect real-game A/B results before
+changing any default. `layer_headless_ffx_fast` runs both knobs together under
+the validation smoke test.
+
 ## Licensing
 
 The project remains MIT. FidelityFX OF is AMD MIT code and is not clean-room

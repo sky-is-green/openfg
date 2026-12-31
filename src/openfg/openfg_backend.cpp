@@ -8,6 +8,8 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -101,6 +103,15 @@ namespace {
             .pNext = &sync2Info,
             .timelineSemaphore = vk::True
         };
+        const char* int16Env = std::getenv("OPENFG_SAD_INT16");
+        const bool wantInt16 = int16Env && *int16Env &&
+            std::strcmp(int16Env, "0") != 0;
+        vk::PhysicalDeviceFeatures enabledFeatures{};
+        if (wantInt16 && physdev.getFeatures(dld).shaderInt16 == vk::True)
+            enabledFeatures.shaderInt16 = vk::True;
+        const bool hasEnabledFeatures =
+            enabledFeatures.shaderInt16 == vk::True;
+
         const float queuePriority{1.0F};
         const vk::DeviceQueueCreateInfo queueInfo{
             .queueFamilyIndex = qfi,
@@ -112,7 +123,8 @@ namespace {
             .queueCreateInfoCount = 1,
             .pQueueCreateInfos = &queueInfo,
             .enabledExtensionCount = static_cast<uint32_t>(extensions.size()),
-            .ppEnabledExtensionNames = extensions.data()
+            .ppEnabledExtensionNames = extensions.data(),
+            .pEnabledFeatures = hasEnabledFeatures ? &enabledFeatures : nullptr
         };
         auto device{physdev.createDeviceUnique(deviceInfo, nullptr, dld)};
         dld.init(*device);
