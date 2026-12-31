@@ -734,6 +734,11 @@ namespace {
             layerLog.find("present mode: MAILBOX") == std::string::npos) {
             return fail("mailbox present mode was not applied");
         }
+        if (const char* paced = std::getenv("OPENFG_PACED_PRESENT");
+            paced && *paced && std::strcmp(paced, "0") != 0 &&
+            layerLog.find("paced presentation enabled") == std::string::npos) {
+            return fail("paced presentation was not enabled");
+        }
 
         if (messenger && destroyMessenger)
             destroyMessenger(instance, messenger, nullptr);

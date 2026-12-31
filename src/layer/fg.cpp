@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <atomic>
+#include <condition_variable>
 #include <ctime>
 #include <deque>
 #include <cstdio>
@@ -39,9 +40,132 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
+
+namespace openfg_layer {
+
+/// Experimental half-frame presentation worker. It owns only the final
+/// real-frame vkQueuePresentKHR call; all GPU work and generated presents
+/// still happen on the application's present call. One job is pending at a
+/// time, and the next present/device wait drains it before touching queue or
+/// swapchain state again.
+class PacedPresenter {
+public:
+    PacedPresenter(
+        PFN_vkQueuePresentKHR nextPresent,
+        VkQueue queue,
+        VkSwapchainKHR swapchain
+    ) : m_nextPresent(nextPresent), m_queue(queue),
+        m_swapchain(swapchain), m_thread(&PacedPresenter::run, this) {}
+
+    ~PacedPresenter() {
+        stop();
+    }
+
+    PacedPresenter(const PacedPresenter&) = delete;
+    PacedPresenter& operator=(const PacedPresenter&) = delete;
+
+    void submit(VkSemaphore wait, uint32_t imageIndex, double holdMs) {
+        (void)waitIdle();
+        {
+            std::lock_guard lock(m_mutex);
+            m_wait = wait;
+            m_imageIndex = imageIndex;
+            m_readyAt = std::chrono::steady_clock::now() +
+                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double, std::milli>(holdMs));
+            m_result = VK_SUCCESS;
+            m_hasJob = true;
+        }
+        m_cv.notify_all();
+    }
+
+    VkResult waitIdle() {
+        std::unique_lock lock(m_mutex);
+        m_cv.wait(lock, [&] { return !m_hasJob && !m_busy; });
+        const VkResult result = m_result;
+        m_result = VK_SUCCESS;
+        return result;
+    }
+
+    void stop() {
+        {
+            std::lock_guard lock(m_mutex);
+            if (!m_thread.joinable())
+                return;
+            m_stop = true;
+        }
+        m_cv.notify_all();
+        m_thread.join();
+    }
+
+private:
+    struct Job {
+        VkSemaphore wait{};
+        uint32_t imageIndex{};
+        std::chrono::steady_clock::time_point readyAt{};
+    };
+
+    VkResult presentJob(const Job& job) {
+        VkPresentInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        info.waitSemaphoreCount = 1;
+        info.pWaitSemaphores = &job.wait;
+        info.swapchainCount = 1;
+        info.pSwapchains = &m_swapchain;
+        info.pImageIndices = &job.imageIndex;
+        OptionalQueueLock queueLock;
+        return m_nextPresent(m_queue, &info);
+    }
+
+    void run() {
+        std::unique_lock lock(m_mutex);
+        for (;;) {
+            m_cv.wait(lock, [&] { return m_stop || m_hasJob; });
+            if (!m_hasJob) {
+                if (m_stop)
+                    break;
+                continue;
+            }
+            const Job job{m_wait, m_imageIndex, m_readyAt};
+            m_hasJob = false;
+            m_busy = true;
+            if (!m_stop) {
+                while (!m_stop &&
+                    std::chrono::steady_clock::now() < job.readyAt) {
+                    m_cv.wait_until(lock, job.readyAt);
+                }
+            }
+            lock.unlock();
+            const VkResult result = presentJob(job);
+            lock.lock();
+            m_result = result;
+            m_busy = false;
+            m_cv.notify_all();
+            if (m_stop && !m_hasJob)
+                break;
+        }
+    }
+
+    PFN_vkQueuePresentKHR m_nextPresent{};
+    VkQueue m_queue{};
+    VkSwapchainKHR m_swapchain{};
+    std::thread m_thread;
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    bool m_stop{false};
+    bool m_hasJob{false};
+    bool m_busy{false};
+    VkSemaphore m_wait{};
+    uint32_t m_imageIndex{};
+    std::chrono::steady_clock::time_point m_readyAt{};
+    VkResult m_result{VK_SUCCESS};
+};
+
+} // namespace openfg_layer
 
 namespace {
 
@@ -116,6 +240,21 @@ namespace {
         static const bool value = [] {
             const char* text = std::getenv("OPENFG_TRACE");
             return text && *text && std::strcmp(text, "0") != 0;
+        }();
+        return value;
+    }
+
+    double pacedHoldOverrideMs() {
+        static const double value = [] {
+            const char* text = std::getenv("OPENFG_PACED_HOLD_MS");
+            if (!text || !*text)
+                return 0.0;
+            char* end = nullptr;
+            const double parsed = std::strtod(text, &end);
+            if (end == text || *end != '\0' || !(parsed > 0.0) ||
+                parsed > 100.0)
+                return 0.0;
+            return parsed;
         }();
         return value;
     }
@@ -563,6 +702,9 @@ namespace {
         bool overlayFencePending{};
         std::vector<VkSemaphore> overlayDone;
 
+        // Experimental deferred real-frame presentation worker.
+        std::unique_ptr<openfg_layer::PacedPresenter> paced;
+
         // Last live values applied to this swapchain state.
         bool appliedLive{false};
         unsigned appliedMultiplier{2};
@@ -629,6 +771,10 @@ namespace {
     }
 
     void destroyState(FgState& state) {
+        if (state.paced) {
+            state.paced->stop();
+            state.paced.reset();
+        }
         if (!state.fns)
             return;
         const auto& fns = *state.fns;
@@ -1423,6 +1569,10 @@ namespace {
             logLine("%s experimental inpainting enabled (OPENFG_INPAINT)\n",
                 TAG);
         }
+        if (openfg_layer::pacedPresentRequested()) {
+            logLine("%s experimental paced presentation enabled "
+                "(OPENFG_PACED_PRESENT)\n", TAG);
+        }
 
         const std::string generatorName = activeConfig().generator;
         auto& generatorInstances = g_instances[fns.device];
@@ -1568,7 +1718,12 @@ namespace {
         setupSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         setupSubmit.commandBufferCount = 1;
         setupSubmit.pCommandBuffers = &state.sourceCmd;
-        if (fns.queueSubmit(queue, 1, &setupSubmit, state.fence) != VK_SUCCESS) {
+        VkResult setupResult{};
+        {
+            openfg_layer::OptionalQueueLock queueLock;
+            setupResult = fns.queueSubmit(queue, 1, &setupSubmit, state.fence);
+        }
+        if (setupResult != VK_SUCCESS) {
             setError(state, "failed to submit image setup");
             return false;
         }
@@ -1736,6 +1891,21 @@ bool debug() {
     return layerConfig().error.empty() && activeConfig().debug;
 }
 
+void drainDevicePacing(VkDevice device) {
+    std::lock_guard lock(g_mutex);
+    for (auto& [swapchain, state] : g_states) {
+        (void)swapchain;
+        if (state->device != device || !state->paced)
+            continue;
+        const VkResult result = state->paced->waitIdle();
+        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
+            activeConfig().debug) {
+            logLine("%s paced present failed: %d\n", TAG,
+                static_cast<int>(result));
+        }
+    }
+}
+
 unsigned multiplier() {
     return std::clamp(activeConfig().multiplier, 2u, 4u);
 }
@@ -1866,14 +2036,18 @@ VkResult presentNext(
 ) {
     if (appPresentId)
         *appPresentId = 0;
+    const auto forward = [&](const VkPresentInfoKHR* presentInfo) {
+        openfg_layer::OptionalQueueLock queueLock;
+        return next(queue, presentInfo);
+    };
     if (!fns.presentId || !info || info->swapchainCount == 0)
-        return next(queue, info);
+        return forward(info);
 
     // If the application already supplies present IDs, leave them alone.
     for (const auto* p = static_cast<const VkBaseInStructure*>(info->pNext);
          p; p = p->pNext) {
         if (p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR)
-            return next(queue, info);
+            return forward(info);
     }
 
     uint64_t singleId{};
@@ -1896,7 +2070,7 @@ VkResult presentNext(
     copy.pNext = &idInfo;
     if (appPresentId)
         *appPresentId = idData[0];
-    return next(queue, &copy);
+    return forward(&copy);
 }
 
 void pollPresentLatency(FgState& state, const LayerDeviceFns& fns) {
@@ -2048,7 +2222,13 @@ VkResult presentOverlayOnly(
     submit.pCommandBuffers = &cmd;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &done;
-    if (fns.queueSubmit(queue, 1, &submit, state.overlayFence) != VK_SUCCESS)
+    VkResult overlaySubmitResult{};
+    {
+        openfg_layer::OptionalQueueLock queueLock;
+        overlaySubmitResult = fns.queueSubmit(
+            queue, 1, &submit, state.overlayFence);
+    }
+    if (overlaySubmitResult != VK_SUCCESS)
         return presentNext(fns, queue, presentInfo, nextPresent);
     state.overlayFencePending = true;
 
@@ -2255,6 +2435,15 @@ VkResult present(
         state = stateIt->second.get();
     }
     state->wasActive = true;
+
+    if (state->paced) {
+        const VkResult pacedResult = state->paced->waitIdle();
+        if (pacedResult != VK_SUCCESS && pacedResult != VK_SUBOPTIMAL_KHR &&
+            activeConfig().debug) {
+            logLine("%s paced present failed: %d\n", TAG,
+                static_cast<int>(pacedResult));
+        }
+    }
 
     state->device = fns.device;
     state->fns = &fns;
@@ -2487,9 +2676,13 @@ VkResult present(
         generatedCount++;
     }
     for (uint32_t slot = generatedCount; slot < requestedCount; slot++) {
-        const VkResult acquireResult = fns.acquireNextImage(
-            fns.device, swapchain, 0, imageSync.acquire[slot], VK_NULL_HANDLE,
-            &generatedIndices[slot]);
+        VkResult acquireResult{};
+        {
+            openfg_layer::OptionalQueueLock queueLock;
+            acquireResult = fns.acquireNextImage(
+                fns.device, swapchain, 0, imageSync.acquire[slot], VK_NULL_HANDLE,
+                &generatedIndices[slot]);
+        }
         if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR)
             break;
         if (generatedIndices[slot] >= swapInfo.images.size())
@@ -2559,8 +2752,13 @@ VkResult present(
     sourceSubmit.pCommandBuffers = &state->sourceCmd;
     sourceSubmit.signalSemaphoreCount = 2;
     sourceSubmit.pSignalSemaphores = sourceSignals;
-    if (fns.queueSubmit(queue, 1, &sourceSubmit,
-            generatedCount == 0 ? state->fence : VK_NULL_HANDLE) != VK_SUCCESS) {
+    VkResult sourceSubmitResult{};
+    {
+        openfg_layer::OptionalQueueLock queueLock;
+        sourceSubmitResult = fns.queueSubmit(queue, 1, &sourceSubmit,
+            generatedCount == 0 ? state->fence : VK_NULL_HANDLE);
+    }
+    if (sourceSubmitResult != VK_SUCCESS) {
         setError(*state, "failed to submit source copy");
         return presentNext(fns, queue, presentInfo, nextPresent);
     }
@@ -2619,8 +2817,13 @@ VkResult present(
             copySubmit.signalSemaphoreCount = 1;
             copySubmit.pSignalSemaphores = &generatedSyncState.copyDone[0];
             const bool last = (i + 1 == generatedCount);
-            if (fns.queueSubmit(queue, 1, &copySubmit, last ? state->fence : VK_NULL_HANDLE)
-                    != VK_SUCCESS) {
+            VkResult copySubmitResult{};
+            {
+                openfg_layer::OptionalQueueLock queueLock;
+                copySubmitResult = fns.queueSubmit(queue, 1, &copySubmit,
+                    last ? state->fence : VK_NULL_HANDLE);
+            }
+            if (copySubmitResult != VK_SUCCESS) {
                 setError(*state, "failed to submit generated frame copy");
                 break;
             }
@@ -2667,10 +2870,38 @@ VkResult present(
     originalPresent.pWaitSemaphores = &imageSync.sourceDone;
     uint64_t appPresentId{};
     const auto copyEnd = std::chrono::steady_clock::now();
-    const VkResult originalResult = presentNext(
-        fns, queue, &originalPresent, nextPresent, &appPresentId);
-    if (appPresentId)
-        state->adaptive.pendingPresents.emplace_back(appPresentId, layerStart);
+    VkResult originalResult = VK_SUCCESS;
+    const bool paceRealFrame = openfg_layer::pacedPresentRequested() &&
+        generatedCount > 0 &&
+        presentInfo->pNext == nullptr &&
+        presentInfo->pResults == nullptr &&
+        !config.presentTiming && !fns.presentId &&
+        !state->failed;
+    if (paceRealFrame) {
+        double holdMs = pacedHoldOverrideMs();
+        if (!(holdMs > 0.0)) {
+            const double frameMs = state->adaptive.intervalMs > 0.0
+                ? state->adaptive.intervalMs : 16.67;
+            holdMs = frameMs / static_cast<double>(generatedCount + 1);
+        }
+        holdMs = std::clamp(holdMs, 0.5, 25.0);
+        if (!state->paced) {
+            state->paced = std::make_unique<openfg_layer::PacedPresenter>(
+                nextPresent, queue, swapchain);
+            if (config.debug) {
+                logLine("%s paced present: first deferred real frame, "
+                    "hold %.2f ms\n", TAG, holdMs);
+            }
+        }
+        state->paced->submit(imageSync.sourceDone,
+            presentInfo->pImageIndices[0], holdMs);
+        originalResult = VK_SUCCESS;
+    } else {
+        originalResult = presentNext(
+            fns, queue, &originalPresent, nextPresent, &appPresentId);
+        if (appPresentId)
+            state->adaptive.pendingPresents.emplace_back(appPresentId, layerStart);
+    }
     const auto presentEnd = std::chrono::steady_clock::now();
 
     auto& path = state->adaptive;

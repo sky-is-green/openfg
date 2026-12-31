@@ -6,6 +6,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,9 @@ struct LayerDeviceFns {
     PFN_vkWaitSemaphores waitSemaphores{};
 
     PFN_vkQueueSubmit queueSubmit{};
+    PFN_vkQueueSubmit2 queueSubmit2{};
+    PFN_vkQueueSubmit2KHR queueSubmit2KHR{};
+    PFN_vkQueueWaitIdle queueWaitIdle{};
     PFN_vkCreateCommandPool createCommandPool{};
     PFN_vkDestroyCommandPool destroyCommandPool{};
     PFN_vkAllocateCommandBuffers allocateCommandBuffers{};
@@ -112,6 +116,25 @@ bool crossGpu();
 bool presentTiming();
 std::string extraSwapchainImages();
 std::string presentMode();
+bool pacedPresentRequested();
+
+/// Serializes queue/swapchain host calls between the application and the
+/// experimental paced-present worker. A no-op when paced presentation is off.
+std::mutex& forwardQueueMutex();
+
+class OptionalQueueLock {
+public:
+    OptionalQueueLock();
+    ~OptionalQueueLock();
+    OptionalQueueLock(const OptionalQueueLock&) = delete;
+    OptionalQueueLock& operator=(const OptionalQueueLock&) = delete;
+
+private:
+    std::unique_lock<std::mutex> m_lock;
+};
+
+/// Wait for any deferred real-frame presents on the device's swapchains.
+void drainDevicePacing(VkDevice device);
 
 /// A hidden swapchain image the application's acquire path had to hand to
 /// the layer, paired with the semaphore that signals when it is ready.

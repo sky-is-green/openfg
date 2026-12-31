@@ -532,6 +532,14 @@ namespace {
         fns.setLoaderData = setLoaderData;
         fns.queueSubmit = reinterpret_cast<PFN_vkQueueSubmit>(
             getDeviceProc("vkQueueSubmit"));
+        fns.queueSubmit2 = reinterpret_cast<PFN_vkQueueSubmit2>(
+            getDeviceProc("vkQueueSubmit2"));
+        fns.queueSubmit2KHR = reinterpret_cast<PFN_vkQueueSubmit2KHR>(
+            getDeviceProc("vkQueueSubmit2KHR"));
+        if (!fns.queueSubmit2KHR)
+            fns.queueSubmit2KHR = fns.queueSubmit2;
+        fns.queueWaitIdle = reinterpret_cast<PFN_vkQueueWaitIdle>(
+            getDeviceProc("vkQueueWaitIdle"));
         fns.createCommandPool = reinterpret_cast<PFN_vkCreateCommandPool>(
             getDeviceProc("vkCreateCommandPool"));
         fns.destroyCommandPool = reinterpret_cast<PFN_vkDestroyCommandPool>(
@@ -902,19 +910,22 @@ namespace {
 
             uint32_t index{};
             VkResult result{};
-            if (useAcquire2 && fns.acquireNextImage2) {
-                VkAcquireNextImageInfoKHR info{};
-                info.sType = VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR;
-                info.swapchain = hidden.swapchain;
-                info.timeout = remaining;
-                info.semaphore = hidden.probes[probeIndex].semaphore;
-                info.fence = VK_NULL_HANDLE;
-                info.deviceMask = deviceMask;
-                result = fns.acquireNextImage2(fns.device, &info, &index);
-            } else {
-                result = fns.acquireNextImage(fns.device, hidden.swapchain,
-                    remaining, hidden.probes[probeIndex].semaphore,
-                    VK_NULL_HANDLE, &index);
+            {
+                openfg_layer::OptionalQueueLock queueLock;
+                if (useAcquire2 && fns.acquireNextImage2) {
+                    VkAcquireNextImageInfoKHR info{};
+                    info.sType = VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR;
+                    info.swapchain = hidden.swapchain;
+                    info.timeout = remaining;
+                    info.semaphore = hidden.probes[probeIndex].semaphore;
+                    info.fence = VK_NULL_HANDLE;
+                    info.deviceMask = deviceMask;
+                    result = fns.acquireNextImage2(fns.device, &info, &index);
+                } else {
+                    result = fns.acquireNextImage(fns.device, hidden.swapchain,
+                        remaining, hidden.probes[probeIndex].semaphore,
+                        VK_NULL_HANDLE, &index);
+                }
             }
             if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
                 std::lock_guard lock(g_mutex);
@@ -977,8 +988,13 @@ namespace {
 
             const VkFence submitFence =
                 hiddenImage ? VK_NULL_HANDLE : fence;
-            if (fns.queueSubmit(hidden.queue, 1, &submit,
-                    submitFence) != VK_SUCCESS) {
+            VkResult submitResult{};
+            {
+                openfg_layer::OptionalQueueLock queueLock;
+                submitResult = fns.queueSubmit(hidden.queue, 1, &submit,
+                    submitFence);
+            }
+            if (submitResult != VK_SUCCESS) {
                 probe.busy = false;
                 return VK_ERROR_DEVICE_LOST;
             }
@@ -1009,6 +1025,7 @@ namespace {
                 hidden = it->second;
         }
         if (!hidden) {
+            openfg_layer::OptionalQueueLock queueLock;
             return data->fns.getSwapchainImages(device, swapchain,
                 pSwapchainImageCount, pSwapchainImages);
         }
@@ -1045,6 +1062,7 @@ namespace {
             auto* data = getDeviceData(device);
             if (!data || !data->fns.acquireNextImage)
                 return VK_ERROR_INITIALIZATION_FAILED;
+            openfg_layer::OptionalQueueLock queueLock;
             return data->fns.acquireNextImage(device, swapchain, timeout,
                 semaphore, fence, pImageIndex);
         }
@@ -1070,6 +1088,7 @@ namespace {
             auto* data = getDeviceData(device);
             if (!data || !data->fns.acquireNextImage2)
                 return VK_ERROR_INITIALIZATION_FAILED;
+            openfg_layer::OptionalQueueLock queueLock;
             return data->fns.acquireNextImage2(device, info, pImageIndex);
         }
         return proxyAcquire(*hidden, info->timeout, info->semaphore,
@@ -1140,6 +1159,12 @@ namespace {
         }
     }
 
+    VkDevice deviceForQueue(VkQueue queue) {
+        std::lock_guard lock(g_mutex);
+        auto it = g_queues.find(queue);
+        return it == g_queues.end() ? VK_NULL_HANDLE : it->second;
+    }
+
     VKAPI_ATTR VkResult VKAPI_CALL hookQueuePresent(
         VkQueue queue,
         const VkPresentInfoKHR* presentInfo
@@ -1161,6 +1186,64 @@ namespace {
 
         return openfg_layer::present(
             data->fns, queue, queueFamily, presentInfo, data->fns.queuePresent);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookQueueSubmit(
+        VkQueue queue,
+        uint32_t submitCount,
+        const VkSubmitInfo* submits,
+        VkFence fence
+    ) {
+        auto* data = getDeviceData(deviceForQueue(queue));
+        if (!data || !data->fns.queueSubmit)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        openfg_layer::OptionalQueueLock queueLock;
+        return data->fns.queueSubmit(queue, submitCount, submits, fence);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookQueueSubmit2(
+        VkQueue queue,
+        uint32_t submitCount,
+        const VkSubmitInfo2* submits,
+        VkFence fence
+    ) {
+        auto* data = getDeviceData(deviceForQueue(queue));
+        if (!data || !data->fns.queueSubmit2)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        openfg_layer::OptionalQueueLock queueLock;
+        return data->fns.queueSubmit2(queue, submitCount, submits, fence);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookQueueSubmit2KHR(
+        VkQueue queue,
+        uint32_t submitCount,
+        const VkSubmitInfo2* submits,
+        VkFence fence
+    ) {
+        auto* data = getDeviceData(deviceForQueue(queue));
+        if (!data || !data->fns.queueSubmit2KHR)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        openfg_layer::OptionalQueueLock queueLock;
+        return data->fns.queueSubmit2KHR(queue, submitCount, submits, fence);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookQueueWaitIdle(VkQueue queue) {
+        const VkDevice device = deviceForQueue(queue);
+        auto* data = getDeviceData(device);
+        if (!data || !data->fns.queueWaitIdle)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        openfg_layer::drainDevicePacing(device);
+        openfg_layer::OptionalQueueLock queueLock;
+        return data->fns.queueWaitIdle(queue);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookDeviceWaitIdle(VkDevice device) {
+        auto* data = getDeviceData(device);
+        if (!data || !data->fns.deviceWaitIdle)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        openfg_layer::drainDevicePacing(device);
+        openfg_layer::OptionalQueueLock queueLock;
+        return data->fns.deviceWaitIdle(device);
     }
 
     void destroyHiddenDevice(VkDevice device) {
@@ -1294,7 +1377,24 @@ namespace {
             return reinterpret_cast<PFN_vkVoidFunction>(hookDestroyDevice);
 
         auto* data = getDeviceData(device);
-        if (!data || !data->fns.gdpa)
+        if (!data)
+            return nullptr;
+        if (std::strcmp(name, "vkQueueSubmit") == 0)
+            return data->fns.queueSubmit
+                ? reinterpret_cast<PFN_vkVoidFunction>(hookQueueSubmit) : nullptr;
+        if (std::strcmp(name, "vkQueueSubmit2") == 0)
+            return data->fns.queueSubmit2
+                ? reinterpret_cast<PFN_vkVoidFunction>(hookQueueSubmit2) : nullptr;
+        if (std::strcmp(name, "vkQueueSubmit2KHR") == 0)
+            return data->fns.queueSubmit2KHR
+                ? reinterpret_cast<PFN_vkVoidFunction>(hookQueueSubmit2KHR) : nullptr;
+        if (std::strcmp(name, "vkQueueWaitIdle") == 0)
+            return data->fns.queueWaitIdle
+                ? reinterpret_cast<PFN_vkVoidFunction>(hookQueueWaitIdle) : nullptr;
+        if (std::strcmp(name, "vkDeviceWaitIdle") == 0)
+            return data->fns.deviceWaitIdle
+                ? reinterpret_cast<PFN_vkVoidFunction>(hookDeviceWaitIdle) : nullptr;
+        if (!data->fns.gdpa)
             return nullptr;
         return data->fns.gdpa(device, name);
     }
@@ -1302,6 +1402,27 @@ namespace {
 }
 
 namespace openfg_layer {
+
+bool pacedPresentRequested() {
+    static const bool value = [] {
+        const char* text = std::getenv("OPENFG_PACED_PRESENT");
+        return text && *text && std::strcmp(text, "0") != 0;
+    }();
+    return value;
+}
+
+std::mutex& forwardQueueMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+OptionalQueueLock::OptionalQueueLock()
+    : m_lock(forwardQueueMutex(), std::defer_lock) {
+    if (pacedPresentRequested())
+        m_lock.lock();
+}
+
+OptionalQueueLock::~OptionalQueueLock() = default;
 
 bool takeReservedImage(VkSwapchainKHR swapchain, ReservedImage& out) {
     std::lock_guard lock(g_mutex);

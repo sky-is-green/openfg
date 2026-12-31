@@ -313,13 +313,21 @@ if(OPENFG_VULKAN_LOADER)
             "${CMAKE_CURRENT_BINARY_DIR}"
             "$<TARGET_FILE:openfg-layer-headless-test>"
             --srgb 1 --generator ffx --performance 1 --frames 16)
+  add_test(NAME layer_headless_paced
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 20)
   set_tests_properties(layer_headless_srgb layer_headless_unorm
     layer_headless_mailbox layer_headless_governor layer_headless_ffx_fast
-    layer_headless_inpaint PROPERTIES SKIP_RETURN_CODE 77)
+    layer_headless_inpaint layer_headless_paced
+    PROPERTIES SKIP_RETURN_CODE 77)
   set_tests_properties(layer_headless_ffx_fast PROPERTIES
     ENVIRONMENT "OPENFG_SAD_INT16=1;OPENFG_STATIC_BLOCK_SAD=16")
   set_tests_properties(layer_headless_inpaint PROPERTIES
     ENVIRONMENT "OPENFG_INPAINT=1")
+  set_tests_properties(layer_headless_paced PROPERTIES
+    ENVIRONMENT "OPENFG_PACED_PRESENT=1;OPENFG_PACED_HOLD_MS=2")
 endif()
 
 install(TARGETS fg-lab scaler-gpu openfg-cli openfg-gpu-probe

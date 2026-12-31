@@ -214,7 +214,15 @@ between them:
     fences and recover after calm frames; compare latency and presented
     cadence with the governor off. Both default off; use a per-game profile
     for experiments.
-12d. **FFX kernel experiments** — compare `fg-lab` synthetic or real frame pairs
+12d. **Paced presentation prototype** — set `OPENFG_PACED_PRESENT=1` (or
+    `OPENFG_PACED_HOLD_MS=4` to compare holds) and relaunch a game. The debug
+    log should say `experimental paced presentation enabled` and
+    `paced present: first deferred real frame, hold ... ms`. Compare 60→120
+    cadence, smoothness, latency and frame pacing with the default inline
+    path; watch for dropped/black frames, swapchain teardown hangs and VRR
+    behavior. This is an opt-in experiment and falls back to inline present
+    when the app supplies a `pNext`/`pResults` present chain or present timing.
+12e. **FFX kernel experiments** — compare `fg-lab` synthetic or real frame pairs
     with `OPENFG_STATIC_BLOCK_SAD=16` and `OPENFG_SAD_INT16=1` against the
     baseline on a shaderInt16-capable GPU. Check GPU average and PSNR; then
     test the same knobs in a real game for motion and HUD artifacts. Defaults

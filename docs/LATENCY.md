@@ -88,6 +88,33 @@ relative to source cadence (for example a slow GPU or 4K/8K/high-multiplier
 cases), not total GPU starvation of the game itself. That late-fence scenario
 still needs a slower-device or heavier-workload live check.
 
+### Experimental paced presentation
+
+`OPENFG_PACED_PRESENT=1` enables a first, deliberately narrow half-frame
+pacing prototype: all GPU work and generated-frame presents stay on the
+application's present call, but the final real-frame `vkQueuePresentKHR` is
+handed to a per-swapchain worker thread. That worker delays the real frame by
+roughly one source-frame share (`frame interval / (generated frames + 1)`,
+clamped to 0.5–25 ms) so the generated and real presents are not submitted
+back-to-back. `OPENFG_PACED_HOLD_MS` overrides the hold for experiments.
+
+The app and worker serialize all queue/swapchain host calls through a layer
+mutex; the next present, `vkQueueWaitIdle`, `vkDeviceWaitIdle`, swapchain
+destruction and device destruction drain or flush the worker before touching
+swapchain state. The prototype only engages for a single swapchain with a
+non-null generated frame, no application `pNext`/`pResults` chain, no present
+timing, and no enabled generator failure; otherwise it falls back to the
+inline path. Generated frames beyond 2x are still presented together, so 2x is
+the only mode where the half-frame spacing is fully realized.
+
+`layer_headless_paced` runs the headless Khronos-validation smoke test with
+`OPENFG_PACED_PRESENT=1`, a 2 ms hold and 20 frames; it passes with zero
+validation errors/warnings. This is a prototype, not a default pacing mode;
+real-game cadence, VRR, destruction-race and latency measurements are still
+needed. Debug logs show `experimental paced presentation enabled` and
+`paced present: first deferred real frame, hold ... ms` when the worker is
+actually used.
+
 ### Live layer observations
 
 Real-game runs on the 165 Hz / RX 7900 XT / Wayland setup on 2026-12-31:
