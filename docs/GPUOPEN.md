@@ -75,6 +75,28 @@ outside the MIT/public-weights boundary.
 | FidelityFX Optical Flow 1.1.2 | FidelityFX SDK v1.1.4 (MIT, commit `c6efa6bf...`) | Default layer flow backend; GLSL portability edits documented in `src/openfg/shaders/ffx/NOTICE.md` |
 | FidelityFX SPD | inside the FFX optical-flow tree (MIT) | Luminance pyramid for FFX optical flow; identical to SDK 2.4.0 |
 
+## Orochi and general GPUOpen material
+
+- **Orochi** (MIT, `GPUOpen-LibrariesAndSDKs/Orochi`) dynamically loads the
+  HIP and CUDA driver APIs at runtime so one native binary can run on AMD or
+  NVIDIA GPUs. It is a GPGPU/ROCm/CUDA helper, not a Vulkan library. OpenFG's
+  layer and scaler are Vulkan-only, and `tools/scaler-lab` already uses
+  PyTorch for its ROCm/CUDA training and evaluation paths, so Orochi is not
+  needed in the runtime or current tooling. It could only become useful if a
+  future native C++ training/benchmark tool needed one HIP/CUDA binary, at the
+  cost of CUDA SDK includes and a second compute stack; park it until that
+  need exists.
+- **Guides and reference material** on GPUOpen (RDNA performance guide,
+  machine-readable ISAs, Vulkan developer guides, Cauldron/Capsaicin samples,
+  AMD Lab Notes and publications) are useful background for shader/kernel and
+  pacing work, but are not runtime dependencies.
+- **FSR SDK 2.4** adds Vulkan parity for FSR Upscaling 4.1.2 and FSR Frame
+  Generation 4.0.2/3.1.6/3.1.7, but the ML FSR4 implementations remain
+  Windows signed SDK binaries/limited source outside the native-Linux
+  MIT/public-weights boundary. The useful design cues remain the documented
+  model tiers, color/exposure contract, resource-query API and swapchain
+  pacing split; see the audit below.
+
 ## GPUOpen-Effects (22 repositories)
 
 | Repository | Licence | Verdict |
