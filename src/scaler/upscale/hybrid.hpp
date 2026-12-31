@@ -65,7 +65,7 @@ public:
         vk::Extent2D inputExtent
     ) override;
     vk::ImageView view() const override;
-    vk::Image image() const;
+    vk::Image image() const override;
     vk::Extent2D outputExtent() const override;
     uint32_t scale() const;
 
