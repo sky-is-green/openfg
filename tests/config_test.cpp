@@ -145,12 +145,14 @@ int main() {
     expect(parsed.config.scaler.gate == "/models/v6/gate.json", "scaler gate parsed");
     const auto newItems = parse(
         "[overlay]\ntheme = \"mine\"\nsingle_line = true\n"
-        "items = [\"p99\", \"low1\", \"low01\", \"graph\"]\n",
+        "items = [\"p50\", \"p95\", \"p99\", \"jitter\", \"ratio\", "
+        "\"low1\", \"low01\", \"graph\"]\n",
         "new-overlay-items.toml");
     expect(newItems.error.empty() &&
-        newItems.config.overlayOptions.items.size() == 4 &&
-        newItems.config.overlayOptions.items[3] == "graph",
-        "telemetry and graph overlay items parse");
+        newItems.config.overlayOptions.items.size() == 8 &&
+        newItems.config.overlayOptions.items[4] == "ratio" &&
+        newItems.config.overlayOptions.items[7] == "graph",
+        "rich telemetry and graph overlay items parse");
 
     std::string ffxConfig{CONFIG};
     const auto ffxPosition = ffxConfig.find("generator = \"blend\"");

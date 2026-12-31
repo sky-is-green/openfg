@@ -145,8 +145,12 @@ between them:
    saved `[overlay]` layout persists; verify at least one item is required
    and invalid values are rejected by `openfg-cli validate`. Exercise the
    **Compact one-line preset** (single-line pipe-separated text), add
-   `p99`/`low1`/`low01` and `graph` items (values should populate after a
-   few seconds and the line graph should draw), and create a user theme in
+   `p50`/`p95`/`p99`/`jitter`/`ratio`/`low1`/`low01` and `graph` items
+   (values should populate after a few seconds and the line graph should
+   draw). Confirm the visual preview updates immediately while changing
+   anchor, margin, opacity, size, font, detail, items, single-line mode and
+   theme, and that the profile editor shows the same live preview. Then create
+   a user theme in
    `$XDG_CONFIG_HOME/openfg/themes/` (see `docs/THEMING.md`), press
    **Refresh**, select it, and verify background/text/graph colors apply
    live in both stacked and single-line modes. Confirm an invalid/missing
@@ -164,11 +168,15 @@ between them:
     resume, and check there is no ghost frame interpolated across the pause
     gap (the layer resets the pair on resume).
 12. **Swapchain image mode** — the default `extra_swapchain_images = "auto"`
-    adds extra swapchain images to non-sRGB swapchains and leaves sRGB ones at
-    the app's requested count. Verify a native sRGB title (Path of Exile 2 is
-    the reference) starts and runs without crashing; try `"never"` if a game
-    still crashes and `"always"` to compare 3x/4x/fill acquisition on a game
-    that tolerates extra images.
+    adds visible extra images on non-sRGB swapchains and hidden extra images
+    on sRGB swapchains while keeping `vkGetSwapchainImagesKHR` and application
+    acquire indices at the requested visible count. Verify a native sRGB title
+    (Path of Exile 2 is the reference) starts and runs without crashing and
+    generates a steady stream of 2x frames instead of intermittently skipping
+    generated frames when its swapchain has only three visible images; check
+    the debug log line reports `images=... visible=...`. Try `"never"` if a
+    game still crashes and `"always"` to compare direct extra-image exposure
+    on a game that tolerates it.
 13. **Dormant start, saved-game auto-start and live attach** — run a Vulkan
     game that is not yet saved/profile-matched (or with `enabled = false`).
     Confirm the game starts normally and no `status.json` is written while

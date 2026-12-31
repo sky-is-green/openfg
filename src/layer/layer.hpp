@@ -32,6 +32,9 @@ struct LayerDeviceFns {
     PFN_vkGetDeviceQueue2 getDeviceQueue2{};
     PFN_vkGetSwapchainImagesKHR getSwapchainImages{};
     PFN_vkAcquireNextImageKHR acquireNextImage{};
+    PFN_vkAcquireNextImage2KHR acquireNextImage2{};
+    PFN_vkGetSemaphoreCounterValue getSemaphoreCounterValue{};
+    PFN_vkWaitSemaphores waitSemaphores{};
 
     PFN_vkQueueSubmit queueSubmit{};
     PFN_vkCreateCommandPool createCommandPool{};
@@ -65,6 +68,7 @@ struct LayerDeviceFns {
     bool externalSemaphoreFd{};
     bool externalDmaBuf{};
     bool presentId{};
+    bool timelineSemaphore{};
 };
 
 namespace openfg_layer {
@@ -99,6 +103,18 @@ unsigned multiplier();
 bool crossGpu();
 bool presentTiming();
 std::string extraSwapchainImages();
+
+/// A hidden swapchain image the application's acquire path had to hand to
+/// the layer, paired with the semaphore that signals when it is ready.
+struct ReservedImage {
+    uint32_t index{};
+    VkSemaphore acquireSemaphore{};
+};
+
+/// Take a reserved image acquired during an application acquire, if one is
+/// waiting. Used by frame generation in preference to a fresh zero-timeout
+/// acquire so hidden images never get stranded.
+bool takeReservedImage(VkSwapchainKHR swapchain, ReservedImage& out);
 
 void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info);
 void setSwapchainHdrMetadata(

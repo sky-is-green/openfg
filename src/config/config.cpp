@@ -617,8 +617,9 @@ bool validate(const Config& config, std::string& error) {
         return false;
     }
     static const std::set<std::string> overlayItems{
-        "fps", "real_fps", "gen_fps", "frametime", "p99", "low1",
-        "low01", "mode", "state", "fill", "gate", "overhead", "graph"
+        "fps", "real_fps", "gen_fps", "frametime", "p50", "p95", "p99",
+        "jitter", "ratio", "low1", "low01", "mode", "state", "fill",
+        "gate", "overhead", "graph"
     };
     for (const auto& item : overlay.items) {
         if (!overlayItems.count(item)) {
@@ -1347,9 +1348,11 @@ generator = "ffx"
 pacing = "adaptive"
 
 # Extra swapchain images give the layer more free images for 3x/4x and fill.
-# "auto" adds them to non-sRGB swapchains and leaves sRGB swapchains at the
-# application's requested count (some native Vulkan games, for example
-# Path of Exile 2, crash when the count changes). "always" / "never".
+# "auto" adds visible images to non-sRGB swapchains. On sRGB swapchains it
+# reserves hidden images while keeping the application-visible image count
+# unchanged (some native Vulkan games, for example Path of Exile 2, crash
+# when their count or acquire indices change). "always" exposes extra images
+# on every swapchain, "never" leaves the application's count everywhere.
 extra_swapchain_images = "auto"
 
 # Enable present-id/wait instrumentation. This can make the compositor pace
@@ -1398,8 +1401,8 @@ theme = "default"
 single_line = false
 
 # One line per selected item (or pipe-separated with single_line), in order.
-# Items: fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
-#        fill, gate, overhead, graph.
+# Items: fps, real_fps, gen_fps, frametime, p50, p95, p99, jitter, ratio,
+#        low1, low01, mode, state, fill, gate, overhead, graph.
 items = ["fps", "mode", "state"]
 
 [video]

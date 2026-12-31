@@ -47,6 +47,7 @@ from openfg_scaler import (
     scaler_path,
 )
 from openfg_shared import (
+    build_overlay_preview,
     config_path,
     config_stamp,
     control_path as shared_control_path,
@@ -82,7 +83,12 @@ OVERLAY_ITEMS = (
     ("real_fps", "Real FPS", "Application/real frame rate"),
     ("gen_fps", "Generated FPS", "Inserted/interpolated frame rate"),
     ("frametime", "Frame time", "Real frame interval in milliseconds"),
+    ("p50", "p50 frame time", "Rolling median real frame time"),
+    ("p95", "p95 frame time", "Rolling 95th-percentile real frame time"),
     ("p99", "p99 frame time", "Rolling 99th-percentile real frame time"),
+    ("jitter", "Frame jitter", "Rolling frame-interval jitter in ms"),
+    ("ratio", "Effective ratio",
+     "Presented/app rate ratio and generated percentage"),
     ("low1", "1% low", "Rolling 1% low FPS"),
     ("low01", "0.1% low", "Rolling 0.1% low FPS"),
     ("mode", "Mode", "Multiplier, generator, quality, pacing and video-safe"),
@@ -566,6 +572,288 @@ class FillTargetRow(QtWidgets.QWidget):
             self.changed.emit()
 
 
+OVERLAY_PIXEL_GLYPHS = {
+    '0': (14, 17, 19, 21, 25, 17, 14),
+    '1': (4, 12, 4, 4, 4, 4, 14),
+    '2': (14, 17, 1, 2, 4, 8, 31),
+    '3': (31, 2, 4, 2, 1, 17, 14),
+    '4': (2, 6, 10, 18, 31, 2, 2),
+    '5': (31, 16, 30, 1, 1, 17, 14),
+    '6': (6, 8, 16, 30, 17, 17, 14),
+    '7': (31, 1, 2, 4, 8, 8, 8),
+    '8': (14, 17, 17, 14, 17, 17, 14),
+    '9': (14, 17, 17, 15, 1, 2, 12),
+    '+': (0, 4, 4, 31, 4, 4, 0),
+    '=': (0, 0, 31, 0, 31, 0, 0),
+    'A': (14, 17, 17, 31, 17, 17, 17),
+    'B': (30, 17, 17, 30, 17, 17, 30),
+    'C': (14, 17, 16, 16, 16, 17, 14),
+    'D': (30, 17, 17, 17, 17, 17, 30),
+    'E': (31, 16, 16, 30, 16, 16, 31),
+    'H': (17, 17, 17, 31, 17, 17, 17),
+    'I': (14, 4, 4, 4, 4, 4, 14),
+    'J': (7, 2, 2, 2, 2, 18, 12),
+    'K': (17, 18, 20, 24, 20, 18, 17),
+    'L': (16, 16, 16, 16, 16, 16, 31),
+    'M': (17, 27, 21, 21, 17, 17, 17),
+    'N': (17, 25, 21, 19, 17, 17, 17),
+    'P': (30, 17, 17, 30, 16, 16, 16),
+    'Q': (14, 17, 17, 17, 21, 18, 13),
+    'R': (30, 17, 17, 30, 20, 18, 17),
+    'S': (15, 16, 16, 14, 1, 1, 30),
+    'T': (31, 4, 4, 4, 4, 4, 4),
+    'U': (17, 17, 17, 17, 17, 17, 14),
+    'V': (17, 17, 17, 17, 17, 10, 4),
+    'W': (17, 17, 17, 21, 21, 21, 10),
+    'X': (17, 17, 10, 4, 10, 17, 17),
+    'Y': (17, 17, 10, 4, 4, 4, 4),
+    'Z': (31, 1, 2, 4, 8, 16, 31),
+    'O': (14, 17, 17, 17, 17, 17, 14),
+    'F': (31, 16, 16, 30, 16, 16, 16),
+    'G': (14, 17, 16, 23, 17, 17, 15),
+    'a': (0, 0, 14, 1, 15, 17, 15),
+    'b': (16, 16, 30, 17, 17, 17, 30),
+    'c': (0, 0, 14, 16, 16, 16, 14),
+    'd': (1, 1, 13, 19, 17, 19, 13),
+    'e': (0, 0, 14, 17, 31, 16, 14),
+    'f': (6, 9, 8, 28, 8, 8, 8),
+    'g': (0, 0, 15, 17, 15, 1, 14),
+    'h': (16, 16, 22, 25, 17, 17, 17),
+    'i': (4, 0, 12, 4, 4, 4, 14),
+    'j': (2, 0, 6, 2, 2, 18, 12),
+    'k': (16, 16, 18, 20, 24, 20, 18),
+    'l': (12, 4, 4, 4, 4, 4, 14),
+    'm': (0, 0, 26, 21, 21, 21, 21),
+    'n': (0, 0, 22, 25, 17, 17, 17),
+    'o': (0, 0, 14, 17, 17, 17, 14),
+    'p': (0, 0, 30, 17, 30, 16, 16),
+    'q': (0, 0, 15, 17, 15, 1, 1),
+    'r': (0, 0, 22, 25, 16, 16, 16),
+    's': (0, 0, 15, 16, 14, 1, 30),
+    't': (8, 8, 28, 8, 8, 9, 6),
+    'u': (0, 0, 17, 17, 17, 19, 13),
+    'v': (0, 0, 17, 17, 17, 10, 4),
+    'w': (0, 0, 17, 17, 21, 21, 10),
+    'x': (0, 0, 17, 10, 4, 10, 17),
+    'y': (0, 0, 17, 17, 15, 1, 14),
+    'z': (0, 0, 31, 2, 4, 8, 31),
+    '.': (0, 0, 0, 0, 0, 6, 6),
+    ':': (0, 6, 6, 0, 6, 6, 0),
+    '-': (0, 0, 0, 31, 0, 0, 0),
+    '/': (1, 1, 2, 4, 8, 16, 16),
+    '(': (2, 4, 8, 8, 8, 4, 2),
+    ')': (8, 4, 2, 2, 2, 4, 8),
+    '%': (24, 25, 2, 4, 8, 19, 3),
+    '|': (4, 4, 4, 4, 4, 4, 4),
+}
+
+OVERLAY_COMPACT_GLYPHS = {
+    'A': (2, 5, 7, 5, 5), 'B': (6, 5, 6, 5, 6),
+    'C': (3, 4, 4, 4, 3), 'D': (6, 5, 5, 5, 6),
+    'E': (7, 4, 6, 4, 7), 'F': (7, 4, 6, 4, 4),
+    'G': (3, 4, 5, 5, 3), 'H': (5, 5, 7, 5, 5),
+    'I': (7, 2, 2, 2, 7), 'J': (1, 1, 1, 5, 2),
+    'K': (5, 5, 6, 5, 5), 'L': (4, 4, 4, 4, 7),
+    'M': (5, 7, 7, 5, 5), 'N': (5, 7, 5, 5, 5),
+    'O': (2, 5, 5, 5, 2), 'P': (6, 5, 6, 4, 4),
+    'Q': (2, 5, 5, 6, 3), 'R': (6, 5, 6, 5, 5),
+    'S': (3, 4, 2, 1, 6), 'T': (7, 2, 2, 2, 2),
+    'U': (5, 5, 5, 5, 7), 'V': (5, 5, 5, 5, 2),
+    'W': (5, 5, 7, 7, 5), 'X': (5, 5, 2, 5, 5),
+    'Y': (5, 5, 2, 2, 2), 'Z': (7, 1, 2, 4, 7),
+    '0': (7, 5, 5, 5, 7), '1': (2, 6, 2, 2, 7),
+    '2': (7, 1, 7, 4, 7), '3': (7, 1, 3, 1, 7),
+    '4': (5, 5, 7, 1, 1), '5': (7, 4, 7, 1, 7),
+    '6': (7, 4, 7, 5, 7), '7': (7, 1, 2, 2, 2),
+    '8': (7, 5, 7, 5, 7), '9': (7, 5, 7, 1, 7),
+    '.': (0, 0, 0, 0, 2), ':': (0, 2, 0, 2, 0),
+    '+': (0, 2, 7, 2, 0), '-': (0, 0, 7, 0, 0),
+    '=': (0, 7, 0, 7, 0), '/': (1, 1, 2, 4, 4),
+    '(': (1, 2, 2, 2, 1), ')': (4, 2, 2, 2, 4),
+    '%': (5, 1, 2, 4, 5), '|': (2, 2, 2, 2, 2),
+}
+
+
+class OverlayPreview(QtWidgets.QWidget):
+    """Mock game frame painting the selected overlay layout live."""
+
+    def __init__(self, parent=None, minimum_height: int = 220):
+        super().__init__(parent)
+        self.model = None
+        self.setMinimumHeight(minimum_height)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                           QtWidgets.QSizePolicy.Fixed)
+        self.setToolTip(
+            "Live preview of the overlay: position, margin, opacity, scale, "
+            "font, detail, items, single-line mode, theme colors and graph.")
+
+    def set_model(self, model: dict) -> None:
+        self.model = model
+        self.update()
+
+    @staticmethod
+    def _color(rgba, opacity: float) -> QtGui.QColor:
+        alpha = int(round(rgba[3] * opacity))
+        return QtGui.QColor(rgba[0], rgba[1], rgba[2],
+                            max(0, min(255, alpha)))
+
+    def paintEvent(self, _event) -> None:
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+        rect = self.rect()
+        width = max(1, rect.width())
+        height = max(1, rect.height())
+        gradient = QtGui.QLinearGradient(0, 0, width, height)
+        gradient.setColorAt(0.0, QtGui.QColor("#203040"))
+        gradient.setColorAt(0.55, QtGui.QColor("#141d27"))
+        gradient.setColorAt(1.0, QtGui.QColor("#0a0f14"))
+        painter.fillRect(rect, gradient)
+        # A simple high-contrast scene helps check opacity and panel contrast.
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QColor(255, 255, 255, 14))
+        painter.drawEllipse(QtCore.QRectF(width * 0.08, height * 0.12,
+                                          height * 0.55, height * 0.55))
+        painter.setBrush(QtGui.QColor(120, 190, 255, 26))
+        scene = QtGui.QPolygonF([
+            QtCore.QPointF(0, height),
+            QtCore.QPointF(0, height * 0.72),
+            QtCore.QPointF(width * 0.28, height * 0.48),
+            QtCore.QPointF(width * 0.52, height * 0.70),
+            QtCore.QPointF(width * 0.78, height * 0.42),
+            QtCore.QPointF(width, height * 0.68),
+            QtCore.QPointF(width, height),
+        ])
+        painter.drawPolygon(scene)
+        painter.setBrush(QtGui.QColor(0, 0, 0, 55))
+        painter.drawRect(0, int(height * 0.86), width, height)
+        painter.setPen(QtGui.QColor(255, 255, 255, 48))
+        font = QtGui.QFont(self.font())
+        font.setPointSize(9)
+        painter.setFont(font)
+        painter.drawText(10, 18, "Game frame preview")
+
+        model = self.model
+        if not model:
+            painter.end()
+            return
+        lines = model["text"].split("\n") if model["text"] else []
+        if not lines and not model["graph"]:
+            painter.setPen(QtGui.QColor(230, 235, 240))
+            painter.drawText(rect, QtCore.Qt.AlignCenter,
+                             "No overlay items selected")
+            painter.end()
+            return
+
+        scale = model["size"] or 2
+        compact = model["font"] == "compact"
+        glyph_width, glyph_height = (3, 5) if compact else (5, 7)
+        columns = max((len(line) for line in lines), default=0)
+        advance = (glyph_width + 1) * scale
+        line_step = (glyph_height + 1) * scale
+        text_inner_width = (
+            (columns * (glyph_width + 1) - 1) * scale
+            if columns > 0 else 0)
+        text_inner_height = (
+            (len(lines) * glyph_height + (len(lines) - 1)) * scale
+            if lines else 0)
+        graph = bool(model["graph"])
+        graph_height = 12 * scale if graph else 0
+        graph_width = max(text_inner_width, 60 * scale) if graph else 0
+        inner_width = max(text_inner_width, graph_width)
+        gap = 2 * scale if graph and text_inner_height > 0 else 0
+        padding = 2 * scale
+        panel_width = inner_width + 2 * padding
+        panel_height = 2 * padding + text_inner_height + gap + graph_height
+        if panel_width <= 0 or panel_height <= 0:
+            painter.end()
+            return
+
+        auto_margin = glyph_height * scale
+        margin = model["margin"] if model["margin"] > 0 else auto_margin
+        margin_x = min(margin, max(0, (width - panel_width) // 2))
+        margin_y = min(margin, max(0, (height - panel_height) // 2))
+        position = model["position"]
+        x = margin_x
+        y = margin_y
+        if "center" in position:
+            x = max(0, (width - panel_width) // 2)
+            if "middle" in position:
+                y = max(0, (height - panel_height) // 2)
+            elif "bottom" in position:
+                y = max(0, height - panel_height - margin_y)
+        else:
+            if "right" in position:
+                x = max(0, width - panel_width - margin_x)
+            if "middle" in position:
+                y = max(0, (height - panel_height) // 2)
+            elif "bottom" in position:
+                y = max(0, height - panel_height - margin_y)
+
+        opacity = model["opacity"] / 100.0
+        theme = model["theme"]
+        background = self._color(theme["background"], opacity)
+        text_color = self._color(theme["text"], opacity)
+        graph_color = self._color(theme["graph"], opacity)
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(background)
+        painter.drawRect(x, y, panel_width, panel_height)
+
+        glyphs = (OVERLAY_COMPACT_GLYPHS if compact
+                  else OVERLAY_PIXEL_GLYPHS)
+        painter.setBrush(text_color)
+        for line_index, line in enumerate(lines):
+            for index, character in enumerate(line):
+                if character == " ":
+                    continue
+                key = character.upper() if compact else character
+                rows = glyphs.get(key)
+                if rows is None:
+                    continue
+                origin_x = x + padding + index * advance
+                origin_y = y + padding + line_index * line_step
+                for row_index, bits in enumerate(rows):
+                    for col in range(glyph_width):
+                        if not (bits >> (glyph_width - 1 - col)) & 1:
+                            continue
+                        painter.drawRect(
+                            origin_x + col * scale,
+                            origin_y + row_index * scale,
+                            scale, scale)
+        if graph:
+            graph_top = y + padding + text_inner_height + gap
+            graph_columns = max(1, graph_width // scale)
+            rows_count = 12
+            history = model.get("history") or []
+            sample_count = min(len(history), graph_columns)
+            if sample_count > 0:
+                first = len(history) - sample_count
+                visible = history[first:]
+                min_ms = min(visible)
+                max_ms = max(visible)
+                value_range = max_ms - min_ms
+                first_column = graph_columns - sample_count
+                pen = QtGui.QPen(graph_color)
+                pen.setWidth(max(1, scale // 2))
+                painter.setPen(pen)
+                previous = None
+                for index, value in enumerate(visible):
+                    norm = ((value - min_ms) / value_range
+                            if value_range > 0.001 else 0.0)
+                    norm = max(0.0, min(1.0, norm))
+                    row = int(round(norm * (rows_count - 1)))
+                    point_x = (x + padding +
+                               (first_column + index) * scale + scale // 2)
+                    point_y = (graph_top +
+                               (rows_count - 1 - row) * scale + scale // 2)
+                    point = QtCore.QPoint(point_x, point_y)
+                    if previous is None:
+                        painter.drawPoint(point)
+                    else:
+                        painter.drawLine(previous, point)
+                    previous = point
+        painter.end()
+
+
 class ProfileOverlayFields(QtWidgets.QWidget):
     """Compact overlay layout/theme editor embedded in the profile dialog."""
 
@@ -638,7 +926,21 @@ class ProfileOverlayFields(QtWidgets.QWidget):
             items_grid.addWidget(check, index // 3, index % 3)
             self.item_checks[item_id] = check
         layout.addLayout(items_grid)
+        self.preview = OverlayPreview(self, minimum_height=180)
+        layout.addWidget(self.preview)
+        for combo in (self.position, self.size, self.font, self.detail,
+                      self.theme):
+            combo.currentIndexChanged.connect(self._update_preview)
+        self.margin.valueChanged.connect(self._update_preview)
+        self.opacity.valueChanged.connect(self._update_preview)
+        self.single_line.toggled.connect(self._update_preview)
+        for check in self.item_checks.values():
+            check.toggled.connect(self._update_preview)
         self.set_values(config)
+
+    def _update_preview(self):
+        if hasattr(self, "preview"):
+            self.preview.set_model(build_overlay_preview(self.values()))
 
     def set_values(self, config: dict):
         self.position.setCurrentIndex(max(0, self.position.findData(
@@ -660,6 +962,7 @@ class ProfileOverlayFields(QtWidgets.QWidget):
         selected = set(config.get("overlay_items", ["fps", "mode", "state"]))
         for item_id, check in self.item_checks.items():
             check.setChecked(item_id in selected)
+        self._update_preview()
 
     def values(self) -> dict:
         items = [
@@ -2644,8 +2947,10 @@ class MainWindow(QtWidgets.QMainWindow):
             items_grid.addWidget(check, index // 3, index % 3)
             self.overlay_item_checks[item_id] = check
         overlay_layout.addLayout(items_grid)
-        self.overlay_preview = hint("")
+        self.overlay_preview = OverlayPreview()
         overlay_layout.addWidget(self.overlay_preview)
+        self.overlay_preview_caption = hint("")
+        overlay_layout.addWidget(self.overlay_preview_caption)
         overlay_actions = QtWidgets.QHBoxLayout()
         self.apply_overlay_button = QtWidgets.QPushButton(
             "Apply layout to active game")
@@ -4650,37 +4955,31 @@ class MainWindow(QtWidgets.QMainWindow):
             "Compact one-line preset applied to the preview. Use Apply "
             "layout to active game and/or Save to keep it.")
 
-    def _theme_preview_style(self) -> str:
-        background = "#0e1217"
-        text = "#e6e8eb"
-        theme_id = (self.overlay_theme.currentData()
-                    if hasattr(self, "overlay_theme") else "default")
-        if theme_id and theme_id != "default":
-            path = theme_path(theme_id)
-            parsed = parse_theme_file(path)
-
-            def css_color(value, fallback):
-                if not isinstance(value, str):
-                    return fallback
-                value = value.strip()
-                if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-                    return value
-                if re.fullmatch(r"#[0-9a-fA-F]{8}", value):
-                    r = int(value[1:3], 16)
-                    g = int(value[3:5], 16)
-                    b = int(value[5:7], 16)
-                    a = int(value[7:9], 16) / 255.0
-                    return f"rgba({r}, {g}, {b}, {a:.3f})"
-                return fallback
-
-            background = css_color(parsed.get("background"), background)
-            text = css_color(parsed.get("text"), text)
-        return (
-            f"background:{background}; color:{text}; padding:7px 9px; "
-            "border:1px solid #2b333d; border-radius:6px;")
+    def _overlay_preview_config(self) -> dict:
+        items = [
+            item_id for item_id, _label, _tip in OVERLAY_ITEMS
+            if self.overlay_item_checks[item_id].isChecked()
+        ]
+        return {
+            "overlay_position": self.overlay_position.currentData()
+                or "bottom-left",
+            "overlay_margin": int(self.overlay_margin.value()),
+            "overlay_opacity": int(self.overlay_opacity.value()),
+            "overlay_size": int(self.overlay_size.currentData() or 0),
+            "overlay_font": self.overlay_font.currentData() or "pixel",
+            "overlay_detail": self.overlay_detail.currentData() or "normal",
+            "overlay_theme": self.overlay_theme.currentData() or "default",
+            "overlay_single_line": self.overlay_single_line.isChecked(),
+            "overlay_items": items,
+        }
 
     def _update_overlay_preview(self) -> None:
         if not hasattr(self, "overlay_preview"):
+            return
+        config = self._overlay_preview_config()
+        model = build_overlay_preview(config)
+        self.overlay_preview.set_model(model)
+        if not hasattr(self, "overlay_preview_caption"):
             return
         selected = [
             label for item_id, label, _tip in OVERLAY_ITEMS
@@ -4693,16 +4992,19 @@ class MainWindow(QtWidgets.QMainWindow):
         theme_text = self.overlay_theme.currentText()
         layout = ("single-line compact"
                   if self.overlay_single_line.isChecked() else "stacked")
+        theme_note = ""
+        theme_id = config["overlay_theme"]
+        if theme_id != "default" and not parse_theme_file(theme_path(theme_id)):
+            theme_note = " (not found/invalid; default palette)"
         if not selected:
             text = "No overlay items selected; choose at least one."
         else:
             text = (
                 f"{self.overlay_position.currentText()} · {size} · "
                 f"opacity {opacity}% · {font} · detail {detail.lower()} · "
-                f"{layout} · theme {theme_text}\n"
+                f"{layout} · theme {theme_text}{theme_note}\n"
                 f"Items ({len(selected)}): {', '.join(selected)}")
-        self.overlay_preview.setStyleSheet(self._theme_preview_style())
-        self.overlay_preview.setText(text)
+        self.overlay_preview_caption.setText(text)
 
     def apply_overlay_live(self) -> None:
         status = read_status()

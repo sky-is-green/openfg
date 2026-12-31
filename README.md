@@ -240,11 +240,16 @@ The **In-game overlay** section customizes the diagnostic bar RivaTuner-style:
 - **Font**: built-in `pixel` (5×7) or `compact` (3×5 uppercase) bitmap fonts.
 - **Detail**: `compact`, `normal` or `detailed` wording for every item.
 - **Items**: pick any number of lines from `fps` (summary), `real_fps`,
-  `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`,
-  `gate`, `overhead` and `graph`. Without `graph` each selected item prints
-  on its own line, so fewer items make a smaller bar. `graph` draws a recent
-  frame-time line graph; `p99`, `low1` and `low01` show rolling telemetry with
-  the same definitions as benchmark mode.
+  `gen_fps`, `frametime`, `p50`, `p95`, `p99`, `jitter`, `ratio`, `low1`,
+  `low01`, `mode`, `state`, `fill`, `gate`, `overhead` and `graph`. Without
+  `graph` each selected item prints on its own line, so fewer items make a
+  smaller bar. `graph` draws a recent frame-time line graph; `p50`/`p95`/`p99`,
+  `jitter`, `ratio`, `low1` and `low01` show rolling telemetry with the same
+  definitions as benchmark mode.
+- **Live preview**: the overlay section and per-game profile editor paint a
+  mock game frame that updates immediately for position, margin, opacity, size,
+  font, detail, selected items, single-line mode, theme colors and the graph
+  line.
 - **Single-line compact bar**: join the selected text items on one line with
   `|` separators. The **Compact one-line preset** button sets single-line,
   compact detail/font, 2x size and a compact FPS/frametime/overhead/1% low/p99
@@ -896,11 +901,11 @@ config, not a partial override, so copy the settings you want it to use.
 | `[overlay] detail` | `"normal"` | Item wording: `compact`, `normal` or `detailed`. |
 | `[overlay] theme` | `"default"` | Neutral default palette, a user theme id from the themes folder, or a theme file path. See [docs/THEMING.md](docs/THEMING.md). |
 | `[overlay] single_line` | `false` | Join selected text items on one line with `|` separators. |
-| `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `p99`, `low1`, `low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`. |
+| `[overlay] items` | `["fps","mode","state"]` | Lines to show, from `fps`, `real_fps`, `gen_fps`, `frametime`, `p50`, `p95`, `p99`, `jitter`, `ratio`, `low1`, `low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`. |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold`, `off` or `plugin:<id>` (installed external generator). |
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
-| `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds them on non-sRGB swapchains; `always` on every swapchain; `never` leaves the app's count. Some native Vulkan games (Path of Exile 2) crash if an sRGB swapchain's count changes. |
+| `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds visible extra images on non-sRGB swapchains and hidden extra images on sRGB swapchains (the app-visible count and acquire indices stay unchanged, fixing native games such as Path of Exile 2); `always` exposes extra images on every swapchain; `never` leaves the app's count everywhere. |
 | `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. Live via OSD/control. |
 | `max_presented_fps` | `0` | Presented-frame cap; clamps a fill target, otherwise sets the automatic activation threshold = cap / multiplier. `-1` = detected display refresh; `0` = off. Live via control. |
 | `present_timing` | `false` | Present-id/wait latency instrumentation. |
@@ -1088,7 +1093,8 @@ Near term (layer and control panel):
 - [ ] Saved-game/profile polish: migrate legacy include-list entries (or
       offer automatic profile creation).
 - [x] Overlay extras: single-line compact bar/preset, user-made theme files,
-      frametime graph and p99/1%/0.1% low telemetry items.
+      frametime graph and p50/p95/p99/jitter/ratio/1%/0.1% low telemetry
+      items; dynamic visual preview in the control panel and profile editor.
 - [ ] More overlay extras: custom TTF fonts, item ordering/per-item detail
       and optional GPU/CPU metrics.
 - [x] Benchmark/telemetry mode: live p50/p95/p99, 1%/0.1% lows, jitter,
@@ -1397,12 +1403,15 @@ CMake. AUR and Flatpak packages are not published yet.
 - The present queue and blit commands must share a queue family. Separate
   present queue families fall back to passthrough.
 - Extra swapchain images are requested for non-sRGB swapchains by default
-  (`extra_swapchain_images = "auto"`). sRGB swapchains keep the application's
-  requested image count because native Vulkan games such as Path of Exile 2
-  crash when it changes; with only three images, 3x/4x and low-rate fill
-  targets may acquire fewer extra images on those swapchains. Set
-  `extra_swapchain_images = "always"` to force the old behaviour, or `"never"`
-  for maximum compatibility.
+  (`extra_swapchain_images = "auto"`). On sRGB swapchains the layer reserves
+  hidden extra images and keeps `vkGetSwapchainImagesKHR` and
+  `vkAcquireNextImageKHR` at the application's requested visible count and
+  indices, so native Vulkan games such as Path of Exile 2 do not see their
+  swapchain count change while 3x/4x and fill still have spare images. Hidden
+  images need timeline semaphores and a present queue; if unavailable the
+  layer falls back to the app's image count. Set
+  `extra_swapchain_images = "always"` to expose extra images directly, or
+  `"never"` to leave the application's count everywhere.
 - Extra swapchain images are acquired with a zero timeout; a frame is shown
   without interpolation when no image is free. This avoids blocking the
   application's event loop on Wayland.

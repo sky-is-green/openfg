@@ -12,8 +12,11 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -33,6 +36,148 @@ namespace {
     struct DeviceData {
         LayerDeviceFns fns{};
     };
+
+    constexpr size_t kHiddenProbeCount = 8;
+
+    // sRGB swapchains on some native Vulkan games (Path of Exile 2) crash
+    // when their image count changes. For those we still reserve extra
+    // swapchain images, but hide them from the application: vkGetSwapchainImages
+    // exposes only the original count, and vkAcquireNextImage routes hidden
+    // indices either into the layer's reserved-image pool or through a
+    // temporary semaphore so the application's image index and sync objects
+    // stay unchanged.
+    struct HiddenProbe {
+        VkSemaphore semaphore{};
+        VkCommandBuffer cmd{};
+        uint64_t timelineValue{};
+        bool busy{};
+    };
+
+    struct HiddenSwapchain {
+        LayerDeviceFns fns{};
+        VkSwapchainKHR swapchain{};
+        VkQueue queue{};
+        uint32_t queueFamily{UINT32_MAX};
+        uint32_t visibleCount{};
+        std::vector<VkImage> images;
+        VkCommandPool pool{};
+        VkSemaphore timeline{};
+        uint64_t timelineValue{};
+        std::vector<HiddenProbe> probes;
+        std::vector<VkSemaphore> hiddenAcquire;
+        std::vector<bool> hiddenHeld;
+    };
+
+    std::unordered_map<VkSwapchainKHR, std::shared_ptr<HiddenSwapchain>> g_hidden;
+
+    void destroyHiddenResources(HiddenSwapchain& hidden) {
+        const auto& fns = hidden.fns;
+        if (fns.destroySemaphore) {
+            for (auto& probe : hidden.probes) {
+                if (probe.semaphore)
+                    fns.destroySemaphore(fns.device, probe.semaphore, nullptr);
+                probe.semaphore = VK_NULL_HANDLE;
+            }
+            for (VkSemaphore semaphore : hidden.hiddenAcquire) {
+                if (semaphore)
+                    fns.destroySemaphore(fns.device, semaphore, nullptr);
+            }
+            hidden.hiddenAcquire.clear();
+            if (hidden.timeline) {
+                fns.destroySemaphore(fns.device, hidden.timeline, nullptr);
+                hidden.timeline = VK_NULL_HANDLE;
+            }
+        }
+        if (fns.destroyCommandPool && hidden.pool) {
+            fns.destroyCommandPool(fns.device, hidden.pool, nullptr);
+            hidden.pool = VK_NULL_HANDLE;
+        }
+    }
+
+    bool prepareHiddenSwapchain(
+        HiddenSwapchain& hidden,
+        const LayerDeviceFns& fns,
+        VkQueue queue,
+        uint32_t queueFamily,
+        size_t hiddenSemaphoreCount
+    ) {
+        hidden.fns = fns;
+        hidden.queue = queue;
+        hidden.queueFamily = queueFamily;
+        if (!queue || queueFamily == UINT32_MAX || !fns.timelineSemaphore ||
+            !fns.getSemaphoreCounterValue || !fns.waitSemaphores ||
+            !fns.queueSubmit || !fns.createSemaphore || !fns.destroySemaphore ||
+            !fns.createCommandPool || !fns.destroyCommandPool ||
+            !fns.allocateCommandBuffers || !fns.beginCommandBuffer ||
+            !fns.endCommandBuffer)
+            return false;
+
+        VkSemaphoreTypeCreateInfo type{};
+        type.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+        type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        type.initialValue = 0;
+        VkSemaphoreCreateInfo timelineInfo{};
+        timelineInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        timelineInfo.pNext = &type;
+        if (fns.createSemaphore(fns.device, &timelineInfo, nullptr,
+                &hidden.timeline) != VK_SUCCESS) {
+            destroyHiddenResources(hidden);
+            return false;
+        }
+
+        VkCommandPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        poolInfo.queueFamilyIndex = queueFamily;
+        if (fns.createCommandPool(fns.device, &poolInfo, nullptr,
+                &hidden.pool) != VK_SUCCESS) {
+            destroyHiddenResources(hidden);
+            return false;
+        }
+
+        VkCommandBufferAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        alloc.commandPool = hidden.pool;
+        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc.commandBufferCount = static_cast<uint32_t>(kHiddenProbeCount);
+        std::vector<VkCommandBuffer> cmds(kHiddenProbeCount);
+        if (fns.allocateCommandBuffers(fns.device, &alloc, cmds.data()) !=
+            VK_SUCCESS) {
+            destroyHiddenResources(hidden);
+            return false;
+        }
+
+        VkCommandBufferBeginInfo begin{};
+        begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        hidden.probes.resize(kHiddenProbeCount);
+        for (size_t i = 0; i < kHiddenProbeCount; i++) {
+            if (fns.beginCommandBuffer(cmds[i], &begin) != VK_SUCCESS ||
+                fns.endCommandBuffer(cmds[i]) != VK_SUCCESS) {
+                // Allocated command buffers belong to the pool.
+                destroyHiddenResources(hidden);
+                return false;
+            }
+            hidden.probes[i].cmd = cmds[i];
+            VkSemaphoreCreateInfo probeInfo{};
+            probeInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            if (fns.createSemaphore(fns.device, &probeInfo, nullptr,
+                    &hidden.probes[i].semaphore) != VK_SUCCESS) {
+                destroyHiddenResources(hidden);
+                return false;
+            }
+        }
+        for (size_t i = 0; i < hiddenSemaphoreCount; i++) {
+            VkSemaphoreCreateInfo acquireInfo{};
+            acquireInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+            VkSemaphore semaphore{};
+            if (fns.createSemaphore(fns.device, &acquireInfo, nullptr,
+                    &semaphore) != VK_SUCCESS) {
+                destroyHiddenResources(hidden);
+                return false;
+            }
+            hidden.hiddenAcquire.push_back(semaphore);
+        }
+        return true;
+    }
 
     std::mutex g_mutex;
     std::unordered_map<VkInstance, InstanceData> g_instances;
@@ -342,6 +487,23 @@ namespace {
             getDeviceProc("vkGetSwapchainImagesKHR"));
         fns.acquireNextImage = reinterpret_cast<PFN_vkAcquireNextImageKHR>(
             getDeviceProc("vkAcquireNextImageKHR"));
+        fns.acquireNextImage2 = reinterpret_cast<PFN_vkAcquireNextImage2KHR>(
+            getDeviceProc("vkAcquireNextImage2KHR"));
+        fns.getSemaphoreCounterValue = reinterpret_cast<PFN_vkGetSemaphoreCounterValue>(
+            getDeviceProc("vkGetSemaphoreCounterValue"));
+        if (!fns.getSemaphoreCounterValue) {
+            fns.getSemaphoreCounterValue =
+                reinterpret_cast<PFN_vkGetSemaphoreCounterValue>(
+                    getDeviceProc("vkGetSemaphoreCounterValueKHR"));
+        }
+        fns.waitSemaphores = reinterpret_cast<PFN_vkWaitSemaphores>(
+            getDeviceProc("vkWaitSemaphores"));
+        if (!fns.waitSemaphores) {
+            fns.waitSemaphores = reinterpret_cast<PFN_vkWaitSemaphores>(
+                getDeviceProc("vkWaitSemaphoresKHR"));
+        }
+        fns.timelineSemaphore = timelineSupported &&
+            fns.getSemaphoreCounterValue && fns.waitSemaphores;
         fns.getDeviceQueue = reinterpret_cast<PFN_vkGetDeviceQueue>(
             getDeviceProc("vkGetDeviceQueue"));
         fns.getDeviceQueue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(
@@ -433,37 +595,8 @@ namespace {
         const uint32_t multiplier = openfg_layer::multiplier();
 
         VkSwapchainCreateInfoKHR modified = *createInfo;
-        {
-            modified.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-
-            // "auto" leaves sRGB swapchains at the application's requested
-            // count: Path of Exile 2 (native Vulkan) crashes when its count
-            // changes, while UNORM/VKD3D swapchains still get the extra
-            // images that 3x/4x and fill targets use.
-            const bool srgb =
-                modified.imageFormat == VK_FORMAT_B8G8R8A8_SRGB ||
-                modified.imageFormat == VK_FORMAT_R8G8B8A8_SRGB;
-            const std::string imageMode = openfg_layer::extraSwapchainImages();
-            const bool addImages = imageMode == "always" ||
-                (imageMode == "auto" && !srgb);
-            if (addImages) {
-                uint32_t images = modified.minImageCount + multiplier;
-                bool haveCaps{false};
-                if (data->fns.getSurfaceCapabilities) {
-                    VkSurfaceCapabilitiesKHR caps{};
-                    if (data->fns.getSurfaceCapabilities(
-                            data->fns.physdev, modified.surface, &caps) == VK_SUCCESS) {
-                        haveCaps = true;
-                        if (caps.maxImageCount > 0)
-                            images = std::min(images, caps.maxImageCount);
-                    }
-                }
-                if (!haveCaps)
-                    images = std::min(images, 8u);
-                modified.minImageCount = std::max(modified.minImageCount, images);
-            }
-        }
+        modified.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
         // Pick the present family that can also run the layer's blits. If the
         // application presents from another family, the layer falls back.
@@ -495,22 +628,137 @@ namespace {
             }
         }
 
+        const bool srgb =
+            modified.imageFormat == VK_FORMAT_B8G8R8A8_SRGB ||
+            modified.imageFormat == VK_FORMAT_R8G8B8A8_SRGB;
+        const std::string imageMode = openfg_layer::extraSwapchainImages();
+        const bool addImages = imageMode == "always" ||
+            (imageMode == "auto" && !srgb);
+
+        VkSurfaceCapabilitiesKHR caps{};
+        bool haveCaps{false};
+        if (data->fns.getSurfaceCapabilities) {
+            if (data->fns.getSurfaceCapabilities(
+                    data->fns.physdev, modified.surface, &caps) == VK_SUCCESS)
+                haveCaps = true;
+        }
+
+        if (addImages) {
+            uint32_t images = modified.minImageCount + multiplier;
+            if (haveCaps && caps.maxImageCount > 0)
+                images = std::min(images, caps.maxImageCount);
+            if (!haveCaps)
+                images = std::min(images, 8u);
+            modified.minImageCount = std::max(modified.minImageCount, images);
+        }
+
+        // "auto" on sRGB swapchains: keep the application-visible image count
+        // unchanged (Path of Exile 2 crashes if its count changes), but add
+        // extra images and hide them from the application. The application's
+        // vkGetSwapchainImagesKHR and vkAcquireNextImageKHR hooks expose only
+        // the original count while the layer uses the hidden images for
+        // generated frames.
+        HiddenSwapchain hidden;
+        bool hiddenReady{false};
+        uint32_t hiddenVisibleCount{};
+        if (imageMode == "auto" && srgb && openfg_layer::enabled()) {
+            const uint32_t driverMin = haveCaps ? caps.minImageCount : 0;
+            hiddenVisibleCount = std::max(createInfo->minImageCount, driverMin);
+            uint32_t target = hiddenVisibleCount + multiplier;
+            if (haveCaps && caps.maxImageCount > 0)
+                target = std::min(target, caps.maxImageCount);
+            if (target > hiddenVisibleCount) {
+                VkQueue hiddenQueue{VK_NULL_HANDLE};
+                if (presentFamily != UINT32_MAX && data->fns.getDeviceQueue)
+                    data->fns.getDeviceQueue(device, presentFamily, 0,
+                        &hiddenQueue);
+                size_t hiddenSems = 8;
+                if (haveCaps && caps.maxImageCount > hiddenVisibleCount) {
+                    hiddenSems = std::max<size_t>(hiddenSems,
+                        caps.maxImageCount - hiddenVisibleCount);
+                }
+                if (prepareHiddenSwapchain(hidden, data->fns, hiddenQueue,
+                        presentFamily, hiddenSems)) {
+                    hiddenReady = true;
+                    modified.minImageCount = std::max(modified.minImageCount,
+                        target);
+                } else if (openfg_layer::debug()) {
+                    std::fprintf(stderr,
+                        "[openfg] swapchain: hidden extra images unavailable; "
+                        "keeping sRGB image count\n");
+                }
+            }
+        }
+
         const VkResult result = data->fns.createSwapchain(device, &modified, allocator, swapchain);
-        if (result != VK_SUCCESS)
+        if (result != VK_SUCCESS) {
+            if (hiddenReady) {
+                if (hidden.fns.deviceWaitIdle)
+                    hidden.fns.deviceWaitIdle(hidden.fns.device);
+                destroyHiddenResources(hidden);
+            }
             return result;
+        }
 
         uint32_t count{0};
-        if (data->fns.getSwapchainImages(device, *swapchain, &count, nullptr) != VK_SUCCESS)
+        if (data->fns.getSwapchainImages(device, *swapchain, &count, nullptr) != VK_SUCCESS) {
+            if (hiddenReady) {
+                if (hidden.fns.deviceWaitIdle)
+                    hidden.fns.deviceWaitIdle(hidden.fns.device);
+                destroyHiddenResources(hidden);
+            }
             return VK_SUCCESS;
+        }
         std::vector<VkImage> images(count);
-        if (data->fns.getSwapchainImages(device, *swapchain, &count, images.data()) != VK_SUCCESS)
+        if (data->fns.getSwapchainImages(device, *swapchain, &count, images.data()) != VK_SUCCESS) {
+            if (hiddenReady) {
+                if (hidden.fns.deviceWaitIdle)
+                    hidden.fns.deviceWaitIdle(hidden.fns.device);
+                destroyHiddenResources(hidden);
+            }
             return VK_SUCCESS;
+        }
 
-        if (openfg_layer::debug())
-            std::fprintf(stderr,
-                "[openfg] swapchain: %ux%u, minImageCount=%u, family=%u\n",
-                modified.imageExtent.width, modified.imageExtent.height,
-                modified.minImageCount, presentFamily);
+        if (hiddenReady) {
+            const size_t hiddenCount = count > hiddenVisibleCount
+                ? count - hiddenVisibleCount : 0;
+            if (hiddenCount > 0 &&
+                hidden.hiddenAcquire.size() >= hiddenCount) {
+                hidden.swapchain = *swapchain;
+                hidden.visibleCount = hiddenVisibleCount;
+                hidden.images = images;
+                hidden.hiddenHeld.assign(count, false);
+                {
+                    std::lock_guard lock(g_mutex);
+                    g_hidden[*swapchain] = std::make_shared<HiddenSwapchain>(
+                        std::move(hidden));
+                }
+            } else {
+                if (openfg_layer::debug())
+                    std::fprintf(stderr,
+                        "[openfg] swapchain: hidden image pool too small "
+                        "(%zu images, %zu slots); exposing all\n",
+                        static_cast<size_t>(count), hidden.hiddenAcquire.size());
+                destroyHiddenResources(hidden);
+                hiddenReady = false;
+            }
+        }
+
+        if (openfg_layer::debug()) {
+            if (hiddenReady) {
+                std::fprintf(stderr,
+                    "[openfg] swapchain: %ux%u, minImageCount=%u, family=%u, "
+                    "images=%u visible=%u\n",
+                    modified.imageExtent.width, modified.imageExtent.height,
+                    modified.minImageCount, presentFamily, count,
+                    hiddenVisibleCount);
+            } else {
+                std::fprintf(stderr,
+                    "[openfg] swapchain: %ux%u, minImageCount=%u, family=%u\n",
+                    modified.imageExtent.width, modified.imageExtent.height,
+                    modified.minImageCount, presentFamily);
+            }
+        }
 
         openfg_layer::SwapchainInfo info{};
         info.device = device;
@@ -524,12 +772,265 @@ namespace {
         return VK_SUCCESS;
     }
 
+    void destroyHiddenSwapchain(VkDevice device, VkSwapchainKHR swapchain) {
+        std::shared_ptr<HiddenSwapchain> hidden;
+        {
+            std::lock_guard lock(g_mutex);
+            auto it = g_hidden.find(swapchain);
+            if (it == g_hidden.end())
+                return;
+            hidden = std::move(it->second);
+            g_hidden.erase(it);
+        }
+        if (!hidden)
+            return;
+        if (hidden->fns.deviceWaitIdle)
+            hidden->fns.deviceWaitIdle(device);
+        destroyHiddenResources(*hidden);
+    }
+
+    VkResult proxyAcquire(
+        HiddenSwapchain& hidden,
+        uint64_t timeout,
+        VkSemaphore semaphore,
+        VkFence fence,
+        uint32_t* pImageIndex,
+        bool useAcquire2,
+        uint32_t deviceMask
+    ) {
+        using namespace std::chrono;
+        const auto started = steady_clock::now();
+        const auto& fns = hidden.fns;
+        bool suboptimal{false};
+        for (;;) {
+            uint64_t remaining = timeout;
+            if (timeout != UINT64_MAX) {
+                const auto elapsed = static_cast<uint64_t>(
+                    duration_cast<nanoseconds>(steady_clock::now() - started)
+                        .count());
+                remaining = elapsed >= timeout ? 0 : timeout - elapsed;
+            }
+
+            size_t probeIndex = kHiddenProbeCount;
+            {
+                std::lock_guard lock(g_mutex);
+                uint64_t completed{};
+                if (fns.getSemaphoreCounterValue(fns.device, hidden.timeline,
+                        &completed) != VK_SUCCESS)
+                    return VK_ERROR_DEVICE_LOST;
+                for (size_t i = 0; i < hidden.probes.size(); i++) {
+                    if (!hidden.probes[i].busy &&
+                        hidden.probes[i].timelineValue <= completed) {
+                        probeIndex = i;
+                        break;
+                    }
+                }
+                if (probeIndex == kHiddenProbeCount) {
+                    size_t oldest = 0;
+                    for (size_t i = 1; i < hidden.probes.size(); i++) {
+                        if (!hidden.probes[i].busy &&
+                            hidden.probes[i].timelineValue <
+                                hidden.probes[oldest].timelineValue)
+                            oldest = i;
+                    }
+                    if (hidden.probes[oldest].busy)
+                        return VK_TIMEOUT;
+                    VkSemaphoreWaitInfo wait{};
+                    wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+                    wait.semaphoreCount = 1;
+                    wait.pSemaphores = &hidden.timeline;
+                    wait.pValues = &hidden.probes[oldest].timelineValue;
+                    if (fns.waitSemaphores(fns.device, &wait, UINT64_MAX) !=
+                        VK_SUCCESS)
+                        return VK_ERROR_DEVICE_LOST;
+                    probeIndex = oldest;
+                }
+                hidden.probes[probeIndex].busy = true;
+            }
+
+            uint32_t index{};
+            VkResult result{};
+            if (useAcquire2 && fns.acquireNextImage2) {
+                VkAcquireNextImageInfoKHR info{};
+                info.sType = VK_STRUCTURE_TYPE_ACQUIRE_NEXT_IMAGE_INFO_KHR;
+                info.swapchain = hidden.swapchain;
+                info.timeout = remaining;
+                info.semaphore = hidden.probes[probeIndex].semaphore;
+                info.fence = VK_NULL_HANDLE;
+                info.deviceMask = deviceMask;
+                result = fns.acquireNextImage2(fns.device, &info, &index);
+            } else {
+                result = fns.acquireNextImage(fns.device, hidden.swapchain,
+                    remaining, hidden.probes[probeIndex].semaphore,
+                    VK_NULL_HANDLE, &index);
+            }
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+                std::lock_guard lock(g_mutex);
+                hidden.probes[probeIndex].busy = false;
+                return result;
+            }
+            if (result == VK_SUBOPTIMAL_KHR)
+                suboptimal = true;
+
+            std::lock_guard lock(g_mutex);
+            auto& probe = hidden.probes[probeIndex];
+            const uint64_t timelineValue = ++hidden.timelineValue;
+            probe.timelineValue = timelineValue;
+
+            const bool hiddenImage = index >= hidden.visibleCount;
+            VkSemaphore signalSemaphore = VK_NULL_HANDLE;
+            if (hiddenImage) {
+                if (index >= hidden.images.size() ||
+                    index - hidden.visibleCount >=
+                        hidden.hiddenAcquire.size()) {
+                    probe.busy = false;
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+                signalSemaphore =
+                    hidden.hiddenAcquire[index - hidden.visibleCount];
+                hidden.hiddenHeld[index] = true;
+            } else {
+                signalSemaphore = semaphore;
+            }
+
+            VkSemaphore signalSemaphores[3]{};
+            uint64_t signalValues[3]{0, 0, 0};
+            uint32_t signalCount{0};
+            if (signalSemaphore)
+                signalSemaphores[signalCount++] = signalSemaphore;
+            signalSemaphores[signalCount] = hidden.timeline;
+            signalValues[signalCount] = timelineValue;
+            signalCount++;
+
+            uint64_t waitValue{0};
+            VkTimelineSemaphoreSubmitInfo timeline{};
+            timeline.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+            timeline.waitSemaphoreValueCount = 1;
+            timeline.pWaitSemaphoreValues = &waitValue;
+            timeline.signalSemaphoreValueCount = signalCount;
+            timeline.pSignalSemaphoreValues = signalValues;
+
+            VkPipelineStageFlags waitStage =
+                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            VkSubmitInfo submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.pNext = &timeline;
+            submit.waitSemaphoreCount = 1;
+            submit.pWaitSemaphores = &probe.semaphore;
+            submit.pWaitDstStageMask = &waitStage;
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &probe.cmd;
+            submit.signalSemaphoreCount = signalCount;
+            submit.pSignalSemaphores = signalSemaphores;
+
+            const VkFence submitFence =
+                hiddenImage ? VK_NULL_HANDLE : fence;
+            if (fns.queueSubmit(hidden.queue, 1, &submit,
+                    submitFence) != VK_SUCCESS) {
+                probe.busy = false;
+                return VK_ERROR_DEVICE_LOST;
+            }
+            probe.busy = false;
+            if (hiddenImage)
+                continue;
+
+            *pImageIndex = index;
+            return suboptimal ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
+        }
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookGetSwapchainImagesKHR(
+        VkDevice device,
+        VkSwapchainKHR swapchain,
+        uint32_t* pSwapchainImageCount,
+        VkImage* pSwapchainImages
+    ) {
+        auto* data = getDeviceData(device);
+        if (!data || !data->fns.getSwapchainImages)
+            return VK_ERROR_INITIALIZATION_FAILED;
+
+        std::shared_ptr<HiddenSwapchain> hidden;
+        {
+            std::lock_guard lock(g_mutex);
+            auto it = g_hidden.find(swapchain);
+            if (it != g_hidden.end())
+                hidden = it->second;
+        }
+        if (!hidden) {
+            return data->fns.getSwapchainImages(device, swapchain,
+                pSwapchainImageCount, pSwapchainImages);
+        }
+        if (!pSwapchainImageCount)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        if (!pSwapchainImages) {
+            *pSwapchainImageCount = hidden->visibleCount;
+            return VK_SUCCESS;
+        }
+        const uint32_t write = std::min(*pSwapchainImageCount,
+            hidden->visibleCount);
+        for (uint32_t i = 0; i < write; i++)
+            pSwapchainImages[i] = hidden->images[i];
+        *pSwapchainImageCount = write;
+        return write < hidden->visibleCount ? VK_INCOMPLETE : VK_SUCCESS;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookAcquireNextImageKHR(
+        VkDevice device,
+        VkSwapchainKHR swapchain,
+        uint64_t timeout,
+        VkSemaphore semaphore,
+        VkFence fence,
+        uint32_t* pImageIndex
+    ) {
+        std::shared_ptr<HiddenSwapchain> hidden;
+        {
+            std::lock_guard lock(g_mutex);
+            auto it = g_hidden.find(swapchain);
+            if (it != g_hidden.end())
+                hidden = it->second;
+        }
+        if (!hidden) {
+            auto* data = getDeviceData(device);
+            if (!data || !data->fns.acquireNextImage)
+                return VK_ERROR_INITIALIZATION_FAILED;
+            return data->fns.acquireNextImage(device, swapchain, timeout,
+                semaphore, fence, pImageIndex);
+        }
+        return proxyAcquire(*hidden, timeout, semaphore, fence, pImageIndex,
+            false, 0);
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL hookAcquireNextImage2KHR(
+        VkDevice device,
+        const VkAcquireNextImageInfoKHR* info,
+        uint32_t* pImageIndex
+    ) {
+        if (!info || !pImageIndex)
+            return VK_ERROR_INITIALIZATION_FAILED;
+        std::shared_ptr<HiddenSwapchain> hidden;
+        {
+            std::lock_guard lock(g_mutex);
+            auto it = g_hidden.find(info->swapchain);
+            if (it != g_hidden.end())
+                hidden = it->second;
+        }
+        if (!hidden) {
+            auto* data = getDeviceData(device);
+            if (!data || !data->fns.acquireNextImage2)
+                return VK_ERROR_INITIALIZATION_FAILED;
+            return data->fns.acquireNextImage2(device, info, pImageIndex);
+        }
+        return proxyAcquire(*hidden, info->timeout, info->semaphore,
+            info->fence, pImageIndex, true, info->deviceMask);
+    }
+
     VKAPI_ATTR void VKAPI_CALL hookDestroySwapchain(
         VkDevice device,
         VkSwapchainKHR swapchain,
         const VkAllocationCallbacks* allocator
     ) {
         openfg_layer::removeSwapchain(device, swapchain);
+        destroyHiddenSwapchain(device, swapchain);
         auto* data = getDeviceData(device);
         if (data && data->fns.destroySwapchain)
             data->fns.destroySwapchain(device, swapchain, allocator);
@@ -610,10 +1111,32 @@ namespace {
             data->fns, queue, queueFamily, presentInfo, data->fns.queuePresent);
     }
 
+    void destroyHiddenDevice(VkDevice device) {
+        std::vector<std::shared_ptr<HiddenSwapchain>> hidden;
+        {
+            std::lock_guard lock(g_mutex);
+            for (auto it = g_hidden.begin(); it != g_hidden.end();) {
+                if (it->second->fns.device == device) {
+                    hidden.push_back(std::move(it->second));
+                    it = g_hidden.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if (hidden.empty())
+            return;
+        if (hidden.front()->fns.deviceWaitIdle)
+            hidden.front()->fns.deviceWaitIdle(device);
+        for (auto& state : hidden)
+            destroyHiddenResources(*state);
+    }
+
     VKAPI_ATTR void VKAPI_CALL hookDestroyDevice(
         VkDevice device,
         const VkAllocationCallbacks* allocator
     ) {
+        destroyHiddenDevice(device);
         openfg_layer::destroyDevice(device);
         PFN_vkDestroyDevice destroy{};
         {
@@ -701,6 +1224,12 @@ namespace {
             return reinterpret_cast<PFN_vkVoidFunction>(hookCreateSwapchain);
         if (std::strcmp(name, "vkDestroySwapchainKHR") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(hookDestroySwapchain);
+        if (std::strcmp(name, "vkGetSwapchainImagesKHR") == 0)
+            return reinterpret_cast<PFN_vkVoidFunction>(hookGetSwapchainImagesKHR);
+        if (std::strcmp(name, "vkAcquireNextImageKHR") == 0)
+            return reinterpret_cast<PFN_vkVoidFunction>(hookAcquireNextImageKHR);
+        if (std::strcmp(name, "vkAcquireNextImage2KHR") == 0)
+            return reinterpret_cast<PFN_vkVoidFunction>(hookAcquireNextImage2KHR);
         if (std::strcmp(name, "vkSetHdrMetadataEXT") == 0)
             return reinterpret_cast<PFN_vkVoidFunction>(hookSetHdrMetadata);
         if (std::strcmp(name, "vkQueuePresentKHR") == 0)
@@ -717,6 +1246,32 @@ namespace {
             return nullptr;
         return data->fns.gdpa(device, name);
     }
+
+}
+
+namespace openfg_layer {
+
+bool takeReservedImage(VkSwapchainKHR swapchain, ReservedImage& out) {
+    std::lock_guard lock(g_mutex);
+    auto it = g_hidden.find(swapchain);
+    if (it == g_hidden.end())
+        return false;
+    HiddenSwapchain& hidden = *it->second;
+    for (size_t i = 0; i < hidden.hiddenHeld.size(); i++) {
+        if (!hidden.hiddenHeld[i])
+            continue;
+        if (i < hidden.visibleCount)
+            continue;
+        const size_t slot = i - hidden.visibleCount;
+        if (slot >= hidden.hiddenAcquire.size())
+            continue;
+        hidden.hiddenHeld[i] = false;
+        out.index = static_cast<uint32_t>(i);
+        out.acquireSemaphore = hidden.hiddenAcquire[slot];
+        return true;
+    }
+    return false;
+}
 
 }
 

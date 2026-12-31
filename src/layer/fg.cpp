@@ -2328,17 +2328,32 @@ VkResult present(
     // Never block inside present: on Wayland a blocking acquire consumes the
     // events the application's own event loop is waiting for. Use timeout 0
     // and generate as many frames as the swapchain can hand out right now.
+    // Hidden swapchain images that the application's acquire path already
+    // handed to the layer are consumed first so they are not stranded.
     std::array<uint32_t, openfg::kMaxInterpolatedFrames> generatedIndices{};
+    std::array<VkSemaphore, openfg::kMaxInterpolatedFrames> generatedAcquire{};
     uint32_t generatedCount{};
-    for (uint32_t i = 0; i < requestedCount; i++) {
+    while (generatedCount < requestedCount) {
+        openfg_layer::ReservedImage reserved;
+        if (!openfg_layer::takeReservedImage(swapchain, reserved))
+            break;
+        if (reserved.index >= swapInfo.images.size() ||
+            !reserved.acquireSemaphore)
+            continue;
+        generatedIndices[generatedCount] = reserved.index;
+        generatedAcquire[generatedCount] = reserved.acquireSemaphore;
+        generatedCount++;
+    }
+    for (uint32_t slot = generatedCount; slot < requestedCount; slot++) {
         const VkResult acquireResult = fns.acquireNextImage(
-            fns.device, swapchain, 0, imageSync.acquire[i], VK_NULL_HANDLE,
-            &generatedIndices[i]);
+            fns.device, swapchain, 0, imageSync.acquire[slot], VK_NULL_HANDLE,
+            &generatedIndices[slot]);
         if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR)
             break;
-        if (generatedIndices[i] >= swapInfo.images.size())
+        if (generatedIndices[slot] >= swapInfo.images.size())
             break;
-        generatedCount++;
+        generatedAcquire[slot] = imageSync.acquire[slot];
+        generatedCount = slot + 1;
     }
     if (generatedCount < requestedCount && fillTarget > 0.0)
         state->adaptive.fillPacer.returnCredit(requestedCount - generatedCount);
@@ -2422,7 +2437,7 @@ VkResult present(
                 swapInfo.images[generatedIndices[i]], 0,
                 swapInfo.extent, false, true, state->overlay);
 
-            VkSemaphore copyWaits[2]{ imageSync.acquire[i], state->sync };
+            VkSemaphore copyWaits[2]{ generatedAcquire[i], state->sync };
             uint64_t copyWaitValues[2]{ 0, generatedSync };
 
             VkTimelineSemaphoreSubmitInfo copyTimeline{};

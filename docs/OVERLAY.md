@@ -32,7 +32,9 @@ panel sets single-line layout, compact detail/font, 2x size and
 | `fps` | Real + generated = total FPS summary |
 | `real_fps`, `gen_fps` | Real or generated frame rate |
 | `frametime` | Current real frame interval in ms |
-| `p99` | Rolling p99 real frame time |
+| `p50`, `p95`, `p99` | Rolling median, p95 and p99 real frame time |
+| `jitter` | Mean absolute change between recent real frame intervals |
+| `ratio` | Effective presented/app ratio and generated percentage |
 | `low1`, `low01` | Rolling 1% and 0.1% low FPS |
 | `mode` | Multiplier, generator/quality, pacing, cross-GPU, video-safe, VRR state |
 | `state` | Generating/running/idle/paused |
@@ -41,13 +43,20 @@ panel sets single-line layout, compact detail/font, 2x size and
 | `overhead` | Layer present-path overhead in ms |
 | `graph` | Recent real-frame-time line graph below the text |
 
-The `p99`, `low1` and `low01` values use the same rolling definitions as
-benchmark mode: a 1% or 0.1% low is the average of the slowest 1%/0.1% real
-frames converted to FPS, computed over the recent frame window. Before enough
-samples exist the items show `--`. `graph` has no text segment; it reserves a
-small area for a thin line graph, auto-scaled between the shortest and
-longest frame in the visible window (flat timings sit on the baseline; longer
-frames climb upward) with no dot markers over the line.
+The `p50`/`p95`/`p99`, `jitter`, `ratio`, `low1` and `low01` values use the
+same rolling definitions as benchmark mode: a 1% or 0.1% low is the average of
+the slowest 1%/0.1% real frames converted to FPS, computed over the recent
+frame window. Before enough samples exist the percentile/jitter/low items show
+`--`. `graph` has no text segment; it reserves a small area for a thin line
+graph, auto-scaled between the shortest and longest frame in the visible
+window (flat timings sit on the baseline; longer frames climb upward) with no
+dot markers over the line.
+
+The control panel's **In-game overlay** section and the per-game profile
+editor both include a live visual preview. It paints a mock game frame with
+the selected font, scale, anchor, margin, opacity, item list, detail wording,
+single-line layout, theme palette and graph line, and updates immediately as
+any control changes.
 
 ## User-made themes
 

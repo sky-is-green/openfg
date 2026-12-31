@@ -86,7 +86,23 @@ int main() {
         compactMetrics.find("1% 54 fps") != std::string::npos &&
         compactMetrics.find("0.1% 25 fps") != std::string::npos,
         "compact telemetry items omit long labels");
+    options.items = {"p50", "p95", "jitter", "ratio"};
+    options.detail = "normal";
+    const std::string richMetrics =
+        formatOverlayText(info, options, 60, 60, telemetry);
+    expect(richMetrics.find("p50 8.3 ms") != std::string::npos &&
+        richMetrics.find("p95 9.1 ms") != std::string::npos &&
+        richMetrics.find("jitter 0.40 ms") != std::string::npos &&
+        richMetrics.find("ratio 2.00x") != std::string::npos,
+        "rich telemetry items format percentiles, jitter and ratio");
+    options.detail = "detailed";
+    const std::string detailedRatio =
+        formatOverlayText(info, options, 60, 60, telemetry);
+    expect(detailedRatio.find("effective 2.00x (50% generated)") !=
+        std::string::npos,
+        "detailed ratio shows effective multiplier and generated share");
     const OverlayTelemetry emptyTelemetry;
+    options.detail = "compact";
     expect(formatOverlayText(info, options, 60, 0, emptyTelemetry)
         .find("--") != std::string::npos,
         "telemetry items show -- before samples exist");
@@ -219,6 +235,13 @@ int main() {
     const auto mask = drawOverlayText("A|B\n12", 2, "compact");
     expect(mask.width > 0 && mask.height > 0 && !mask.ink.empty(),
         "mask text renderer still works");
+
+    // Uppercase pixel glyphs (for detailed mode labels such as VRR) render.
+    const auto upper = drawOverlayText("VRR", 1, "pixel");
+    size_t ink = 0;
+    for (const uint8_t pixel : upper.ink)
+        ink += pixel != 0;
+    expect(ink > 10, "pixel font includes uppercase glyphs for detailed items");
 
     std::filesystem::remove_all(directory);
     if (failures == 0)

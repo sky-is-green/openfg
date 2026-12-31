@@ -306,8 +306,18 @@ also requested when available.
 The layer copies the application's `VkSwapchainCreateInfoKHR` and changes:
 
 - `imageUsage |= TRANSFER_SRC | TRANSFER_DST`.
-- `minImageCount = max(original, min(original + multiplier, maxImageCount))`.
+- `minImageCount = max(original, min(original + multiplier, maxImageCount))`
+  for non-sRGB swapchains in `auto` mode or every swapchain in `always` mode.
   If surface capabilities are unavailable, the fallback cap is 8.
+- On sRGB swapchains in `auto` mode, the layer still requests extra images
+  but hides them from the application: `vkGetSwapchainImagesKHR` reports the
+  original visible count, and `vkAcquireNextImageKHR`/`AcquireNextImage2KHR`
+  route hidden indices either into a reserved spare-image pool or through a
+  temporary semaphore transfer, so application-visible indices and image
+  handles stay unchanged. This avoids the swapchain-count crash in native
+  games such as Path of Exile 2 while still giving 3x/4x/fill spare images.
+  Hidden images require timeline semaphores and a present queue; otherwise
+  the layer leaves the sRGB swapchain count unchanged.
 
 The multiplier is clamped to 2–4. The layer then requests one queue family
 that supports transfer **and** surface presentation. If the application
@@ -910,7 +920,7 @@ override individual values.
 | `multiplier` | `2` | 2, 3 or 4 |
 | `fill_fps` | `0` | Fractional fill target: 0 = off, -1 = display refresh, or explicit presented fps |
 | `overlay` | `false` | Diagnostic in-game FPS overlay (live toggle) |
-| `[overlay]` | defaults | Customizable HUD: position, margin, opacity, size, built-in font, detail, items |
+| `[overlay]` | defaults | Customizable HUD: position, margin, opacity, size, built-in font, detail, items, graph, live preview |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold`, `off` |
 | `performance_mode` | `false` | Half-resolution flow |
 | `pacing` | `"adaptive"` | `adaptive` or `capped` |
@@ -980,8 +990,11 @@ The in-game overlay is configurable through `[overlay]` and live control
 overrides: nine screen anchors with an automatic/fixed pixel margin, whole-bar
 opacity, bitmap scale, built-in `pixel` (5×7) or `compact` (3×5) fonts, a
 detail level, and an ordered list of selectable items (`fps`, `real_fps`,
-`gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate`, `overhead`) with one
-line per item. Text is rendered into a host-coherent RGBA texel buffer and
+`gen_fps`, `frametime`, `p50`, `p95`, `p99`, `jitter`, `ratio`, `low1`,
+`low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`) with one line
+per item. The control panel and profile editor show a live mock-frame preview
+matching the selected layout, fonts, theme and graph. Text is rendered into a
+host-coherent RGBA texel buffer and
 composited into the swapchain by a small alpha-blended graphics pipeline over
 a load/store render pass, so opacity is real blending rather than an opaque
 box; the previous transfer-copy overlay path is replaced. The control panel's
@@ -1773,4 +1786,6 @@ number is a result, not a nuisance.
 *This document describes the implementation in `v0.1.0-preview1` plus the
 companion scaler preview. Numbers are from the reference system and will vary
 with GPU, driver, resolution and scene. Corrections and reproduction reports
+are welcome as issues.*
+ion and scene. Corrections and reproduction reports
 are welcome as issues.*
