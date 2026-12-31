@@ -274,6 +274,33 @@ Given the localized synthetic gains, the extra ~118 MB scratch at 1440p and
 the small frame cost, it stays opt-in (`OPENFG_INPAINT=1`) and off by default
 pending a clearer real-game benefit.
 
+## Experimental multi-hypothesis flow selection
+
+`OPENFG_FLOW_MULTIHYP=1` is an opt-in interpolation experiment for large
+source-frame motion. The interpolation shader tests the local flow vector plus
+its eight flow-map neighbours and uses the candidate whose warped pair best
+matches the two source frames at the output position. This targets
+foreground/background motion boundaries where the flow map blends two motions
+into a ghosted vector; it does not change the flow solver itself.
+
+At 1280x720 (20 `fg-lab` iterations, quality mode):
+
+| Backend | Scene | Base dB | Multi-hyp dB | Base ms | Multi-hyp ms |
+|---|---|---:|---:|---:|---:|
+| `flow` | pan | 28.651 | 28.790 (+0.14) | 0.82 | 0.89 |
+| `flow` | zoom | 29.282 | 29.254 (-0.03) | 0.82 | 0.89 |
+| `flow` | occlude | 15.376 | 15.397 (+0.02) | 0.82 | 0.89 |
+| `flow` | static | 38.751 | 38.873 (+0.12) | 0.82 | 0.89 |
+| `flow` | ghost | 21.442 | 21.606 (+0.16) | 0.82 | 0.89 |
+| `flow` | doubled-motion pan | 25.843 / 25.903 | 25.974 / 26.030 (+0.13) | 0.82 | 0.89 |
+| `ffx` | pan | 28.213 | 28.282 (+0.07) | 0.44 | 0.50 |
+| `ffx` | ghost | 21.387 | 21.488 (+0.10) | 0.44 | 0.50 |
+| `ffx` | doubled-motion pan | 25.721 / 25.966 | 25.783 / 26.025 (+0.06) | 0.44 | 0.50 |
+
+`layer_headless_multihyp_ffx` and `layer_headless_multihyp_flow` run the
+Khronos-validation smoke test with the flag. The gain is consistent but
+modest, so it stays off by default pending live camera-pan A/B.
+
 ## Low-frame-rate live observations
 
 Spyro at a 30 fps source cap was used to test 3x/4x quality:

@@ -147,6 +147,10 @@ Interpolator::Interpolator(
 
     this->m_bidirectional = std::getenv("OPENFG_BIDIRECTIONAL") != nullptr;
     this->m_occlusionFlow = std::getenv("OPENFG_OCCLUSION") != nullptr;
+    if (const char* multi = std::getenv("OPENFG_FLOW_MULTIHYP");
+        multi && *multi && std::strcmp(multi, "0") != 0) {
+        this->m_flowMultiHyp = true;
+    }
     this->m_tileMaskEnabled = std::getenv("OPENFG_NO_TILE_MASK") == nullptr;
     this->m_uiMaskEnabled = std::getenv("OPENFG_NO_UI_MASK") == nullptr;
     this->m_flowUiMask = this->m_uiMaskEnabled &&
@@ -1733,6 +1737,8 @@ void Interpolator::generateFfx(
     const bool inpaint = this->m_inpaintEnabled && flags == 0;
     if (inpaint)
         pc.flags |= 1048576;
+    if (this->m_flowMultiHyp && flags == 0)
+        pc.flags |= 2097152;
 
     this->dispatch(cmdbuf,
         this->m_hdr ? "interpolate_hdr" : "interpolate",
@@ -1787,6 +1793,11 @@ void Interpolator::generate(
         this->m_generator != Generator::Hold;
     if (inpaint)
         pc.flags |= 1048576;
+    if (this->m_flowMultiHyp && flags == 0 &&
+        this->m_generator != Generator::Blend &&
+        this->m_generator != Generator::Hold) {
+        pc.flags |= 2097152;
+    }
 
     this->dispatch(cmdbuf,
         this->m_hdr ? "interpolate_hdr" : "interpolate",

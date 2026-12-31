@@ -302,6 +302,7 @@ private:
     bool m_ffxInitialized{false};
     uint32_t m_ffxStaticBlockSad{0};
     bool m_ffxSadInt16{false};
+    bool m_flowMultiHyp{false};
 
     vk::UniqueBuffer m_ffxCb;
     vk::UniqueDeviceMemory m_ffxCbMemory;

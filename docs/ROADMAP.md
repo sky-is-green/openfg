@@ -63,6 +63,10 @@ Near term (layer and control panel):
       occlusion gains and headless validation pass; live Spyro at 60 fps is
       stable with no obvious artifacts, but the visible benefit is subtle, so
       it remains off by default and needs occlusion-heavy game comparisons.
+- [x] Opt-in multi-hypothesis flow selection experiment
+      (`OPENFG_FLOW_MULTIHYP=1`): +0.13 dB on doubled-motion pan, +0.14-0.16 dB
+      on pan/ghost, ~+0.06 ms; headless-validated for `flow` and `ffx`, off by
+      default pending live camera-pan A/B.
 - [x] Low-fps multiplier experiment on Spyro at 30 fps: FFX 3x ghosts on camera
       pans (paced and unpaced, half/full-res); full-res `flow` 3x improves it
       substantially but leaves residual pan ghosting; inpainting/occlusion

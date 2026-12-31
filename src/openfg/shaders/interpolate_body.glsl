@@ -65,11 +65,52 @@ void main() {
         return;
     }
 
-    vec2 flow = texture(sampler2D(uTex2, uSampler), uv).xy * pc.flowScale;
+    float t = pc.t;
+    vec2 flowRaw = texture(sampler2D(uTex2, uSampler), uv).xy;
+    vec2 flow = flowRaw * pc.flowScale;
+    if ((pc.flags & 2097152) != 0) {
+        // Experimental multi-hypothesis flow at motion boundaries: test the
+        // local flow and its 8 flow-map neighbours, keeping the candidate
+        // whose warped pair is most consistent with the source frames.
+        vec4 a0pre = texture(sampler2DArray(uTexArray0, uSampler),
+            vec3(uv, float(pc.layerA)));
+        vec4 b0pre = texture(sampler2DArray(uTexArray0, uSampler),
+            vec3(uv, float(pc.layerB)));
+        ivec2 fsz = textureSize(sampler2D(uTex2, uSampler), 0);
+        vec2 fstep = 1.0 / vec2(fsz);
+        const ivec2 OFFS[9] = ivec2[9](
+            ivec2(0, 0), ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1),
+            ivec2(0, -1), ivec2(1, 1), ivec2(1, -1), ivec2(-1, 1),
+            ivec2(-1, -1));
+        float bestCost = 1e30;
+        vec2 bestRaw = flowRaw;
+        for (int ci = 0; ci < 9; ci++) {
+            vec2 suv = clamp(uv + vec2(OFFS[ci]) * fstep,
+                vec2(0.0), vec2(1.0));
+            vec2 raw = texture(sampler2D(uTex2, uSampler), suv).xy;
+            vec2 f = raw * pc.flowScale;
+            if (length(f) > 192.0)
+                continue;
+            vec2 d = f / vec2(size);
+            vec2 ta = clamp(uv - t * d, vec2(0.0), vec2(1.0));
+            vec2 tb = clamp(uv + (1.0 - t) * d, vec2(0.0), vec2(1.0));
+            vec4 ca = texture(sampler2DArray(uTexArray0, uSampler),
+                vec3(ta, float(pc.layerA)));
+            vec4 cb = texture(sampler2DArray(uTexArray0, uSampler),
+                vec3(tb, float(pc.layerB)));
+            float ea = length(ca.rgb - b0pre.rgb);
+            float eb = length(cb.rgb - a0pre.rgb);
+            float cost = min(ea, eb) + 0.25 * length(ca.rgb - cb.rgb);
+            if (cost < bestCost) {
+                bestCost = cost;
+                bestRaw = raw;
+            }
+        }
+        flow = bestRaw * pc.flowScale;
+    }
     if (length(flow) > 192.0)
         flow = vec2(0.0);
     vec2 duv = flow / vec2(size);
-    float t = pc.t;
     bool inpaintOn = (pc.flags & 1048576) != 0;
 
     // Reverse flow B -> A. When enabled, bidirectional mode refines to half
