@@ -184,6 +184,13 @@ The project remains MIT. FidelityFX OF is AMD MIT code and is not clean-room
 openfg code. If you redistribute a binary, keep the notices under
 `share/licenses/openfg/ffx/` (installed by CMake) and `THIRD_PARTY.md`.
 
+Related work: [`afmf-linux`](https://github.com/serialexperimentslainnnn/afmf-linux)
+is a separate colour-only Vulkan frame-generation layer. Releases up to 1.3.2
+were MIT and its optical-flow portability edits informed this tree (see
+`NOTICE.md`). Releases from 2.1.0 onward are **GPL-3.0-only**; treat those as a
+read-only reference for architecture, pacing and test ideas and do not copy
+their code or shaders into this MIT tree.
+
 ## FidelityFX SDK 2.4.0 review
 
 The current SDK is 2.4.0 ("Redstone") and includes more than the 1.1.4 tree

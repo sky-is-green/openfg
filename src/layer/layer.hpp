@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
@@ -30,6 +31,11 @@ struct LayerDeviceFns {
     PFN_vkWaitForPresentKHR waitForPresent{};
     PFN_vkGetDeviceQueue getDeviceQueue{};
     PFN_vkGetDeviceQueue2 getDeviceQueue2{};
+    /// Stamps the loader dispatch pointer on queues and command buffers
+    /// created by the layer below the loader's trampoline. Without it,
+    /// layers lower in the chain (for example Khronos validation) cannot
+    /// route calls made with those handles.
+    PFN_vkSetDeviceLoaderData setLoaderData{};
     PFN_vkGetSwapchainImagesKHR getSwapchainImages{};
     PFN_vkAcquireNextImageKHR acquireNextImage{};
     PFN_vkAcquireNextImage2KHR acquireNextImage2{};

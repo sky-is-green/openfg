@@ -6,6 +6,26 @@ to run before opening an issue. Build/install details live in
 [BUILDING.md](BUILDING.md); for contributing code, see
 [CONTRIBUTING.md](../CONTRIBUTING.md).
 
+## Automated headless check
+
+`ctest --test-dir build --output-on-failure` includes `layer_headless_srgb`
+and `layer_headless_unorm`: each renders a short animated sequence to a
+`VK_EXT_headless_surface` swapchain through the build-tree layer. When the
+Khronos validation layer is installed, the test enables it below OpenFG and
+fails on any validation error. To point CTest at a validation manifest outside
+the standard Vulkan layer directories:
+
+```sh
+VK_LAYER_PATH=/path/to/validation/manifest-dir \
+  ctest --test-dir build -R layer_headless --output-on-failure
+```
+
+The test uses a unique test-only layer manifest, disables the installed
+implicit OpenFG manifest and keeps its config and logs in a temporary
+directory, so it does not touch `~/.local` or a running desktop game. For a manual smoke run, invoke `./build/openfg-layer-headless-test` directly
+with `--srgb 0|1 --generator NAME --frames N` (set `VK_ADD_LAYER_PATH` to the
+build directory if the test manifest is not on your layer path).
+
 ## Before you start
 
 - A Vulkan 1.2+ GPU. Run the probe first; it creates a real 64x64 backend

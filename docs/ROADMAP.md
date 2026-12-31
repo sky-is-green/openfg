@@ -22,10 +22,12 @@ Near term (layer and control panel):
       OSD close/reopen lifecycle.
 - [x] Overlay hardening: graphics-queue fallback and automated layout,
       theme parsing and rendering tests.
-- [ ] Vulkan validation-layer smoke pass. The Khronos validation layer is now
-      available locally, but loading it below the implicit OpenFG layer crashed
-      in the validation layer when OpenFG issued internal Vulkan calls; an
-      isolated validation run or layer-order fix remains open.
+- [x] Vulkan validation-layer smoke pass. `layer_headless_srgb` and
+      `layer_headless_unorm` run animated `VK_EXT_headless_surface` swapchains
+      with Khronos validation below the layer and fail on validation errors.
+      Layer-created command buffers and queues are stamped through the loader
+      callback, imported images start in `UNDEFINED` layout, and generated
+      present semaphores are indexed by the generated swapchain image.
 - [x] CLI runtime parity: attach/detach and overlay layout/theme commands in
       `openfg-cli control`.
 - [x] Profile templates, overlay layout/theme fields in the profile editor

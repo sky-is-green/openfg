@@ -248,6 +248,41 @@ target_include_directories(openfg-gpu-probe PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
 target_link_libraries(openfg-gpu-probe PRIVATE openfg vkutil)
 
+# Headless integration/validation smoke test. It renders a short sequence on a
+# VK_EXT_headless_surface swapchain with the Khronos validation layer below the
+# build-tree OpenFG layer. A unique manifest name keeps an installed implicit
+# OpenFG layer out of the stack; the test disables that manifest itself.
+set(OPENFG_TEST_LAYER_NAME "VK_LAYER_OPENFG_frame_generation_test")
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/VkLayer_OPENFG_frame_generation_test.json.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/VkLayer_OPENFG_frame_generation_test.json"
+  @ONLY)
+find_library(OPENFG_VULKAN_LOADER NAMES vulkan)
+if(OPENFG_VULKAN_LOADER)
+  add_executable(openfg-layer-headless-test
+    "tests/layer_headless_test.cpp")
+  target_include_directories(openfg-layer-headless-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty")
+  target_compile_definitions(openfg-layer-headless-test PRIVATE
+    OPENFG_TEST_LAYER_NAME="${OPENFG_TEST_LAYER_NAME}"
+    OPENFG_TEST_LAYER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(openfg-layer-headless-test PRIVATE
+    "${OPENFG_VULKAN_LOADER}")
+  add_dependencies(openfg-layer-headless-test openfg-layer)
+  add_test(NAME layer_headless_srgb
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 24)
+  add_test(NAME layer_headless_unorm
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 0 --generator ffx --performance 1 --frames 24)
+  set_tests_properties(layer_headless_srgb layer_headless_unorm
+    PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 install(TARGETS fg-lab scaler-gpu openfg-cli openfg-gpu-probe
   openfg-gate-test RUNTIME DESTINATION bin)
 

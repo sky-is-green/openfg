@@ -1182,7 +1182,7 @@ namespace {
             ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
             : VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        info.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
         VkImage image{};
         if (fns.createImage(fns.device, &info, nullptr, &image) != VK_SUCCESS) {
@@ -1291,11 +1291,24 @@ namespace {
         return fns.createSemaphore(fns.device, &info, nullptr, &semaphore) == VK_SUCCESS;
     }
 
+    void imageBarrier(
+        const LayerDeviceFns& fns,
+        VkCommandBuffer cmd,
+        VkImage image,
+        VkImageLayout oldLayout,
+        VkImageLayout newLayout,
+        VkAccessFlags srcAccess,
+        VkAccessFlags dstAccess,
+        uint32_t baseLayer,
+        uint32_t layerCount
+    );
+
     bool initializeState(
         FgState& state,
         const LayerDeviceFns& fns,
         const SwapchainInfo& swapchain,
-        const LiveSettings& live
+        const LiveSettings& live,
+        VkQueue queue
     ) {
         state.fns = &fns;
         state.swapchain = swapchain.swapchain;
@@ -1447,6 +1460,16 @@ namespace {
             setError(state, "failed to allocate command buffers");
             return false;
         }
+        if (!fns.setLoaderData) {
+            setError(state, "loader did not provide setDeviceLoaderData");
+            return false;
+        }
+        for (VkCommandBuffer cmd : cmds) {
+            if (!cmd || fns.setLoaderData(fns.device, cmd) != VK_SUCCESS) {
+                setError(state, "failed to stamp command buffer dispatch");
+                return false;
+            }
+        }
         state.sourceCmd = cmds[0];
         for (uint32_t i = 0; i < openfg::kMaxInterpolatedFrames; i++)
             state.destinationCmds[i] = cmds[i + 1];
@@ -1470,6 +1493,53 @@ namespace {
         fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         if (fns.createFence(fns.device, &fenceInfo, nullptr, &state.fence) != VK_SUCCESS) {
             setError(state, "failed to create fence");
+            return false;
+        }
+
+        // Imported external-memory images must be created with an UNDEFINED
+        // initial layout. Establish the GENERAL layout the copy/generate path
+        // uses before the backend starts writing them.
+        if (!queue || !fns.resetCommandBuffer || !fns.queueSubmit ||
+            !fns.waitForFences || !fns.resetFences) {
+            setError(state, "command submission unavailable for image setup");
+            return false;
+        }
+        if (fns.resetCommandBuffer(state.sourceCmd, 0) != VK_SUCCESS) {
+            setError(state, "failed to reset image setup command buffer");
+            return false;
+        }
+        VkCommandBufferBeginInfo setupBegin{};
+        setupBegin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        setupBegin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (fns.beginCommandBuffer(state.sourceCmd, &setupBegin) != VK_SUCCESS) {
+            setError(state, "failed to begin image setup command buffer");
+            return false;
+        }
+        imageBarrier(fns, state.sourceCmd, state.source,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            0, 0, 0, 2);
+        imageBarrier(fns, state.sourceCmd, state.destination,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            0, 0, 0, openfg::kMaxInterpolatedFrames);
+        if (fns.endCommandBuffer(state.sourceCmd) != VK_SUCCESS) {
+            setError(state, "failed to end image setup command buffer");
+            return false;
+        }
+        VkSubmitInfo setupSubmit{};
+        setupSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        setupSubmit.commandBufferCount = 1;
+        setupSubmit.pCommandBuffers = &state.sourceCmd;
+        if (fns.queueSubmit(queue, 1, &setupSubmit, state.fence) != VK_SUCCESS) {
+            setError(state, "failed to submit image setup");
+            return false;
+        }
+        if (fns.waitForFences(fns.device, 1, &state.fence, VK_TRUE, UINT64_MAX) !=
+            VK_SUCCESS) {
+            setError(state, "failed waiting for image setup");
+            return false;
+        }
+        if (fns.resetFences(fns.device, 1, &state.fence) != VK_SUCCESS) {
+            setError(state, "failed to reset image setup fence");
             return false;
         }
 
@@ -1809,7 +1879,8 @@ bool ensureOverlayPath(
         if (!fns.createCommandPool || !fns.allocateCommandBuffers ||
             !fns.beginCommandBuffer || !fns.endCommandBuffer ||
             !fns.queueSubmit || !fns.createFence ||
-            !fns.waitForFences || !fns.resetFences)
+            !fns.waitForFences || !fns.resetFences ||
+            !fns.setLoaderData)
             return false;
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -1824,7 +1895,9 @@ bool ensureOverlayPath(
         alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         alloc.commandBufferCount = 1;
         if (fns.allocateCommandBuffers(fns.device, &alloc,
-                &state.overlayCmd) != VK_SUCCESS) {
+                &state.overlayCmd) != VK_SUCCESS ||
+            !state.overlayCmd ||
+            fns.setLoaderData(fns.device, state.overlayCmd) != VK_SUCCESS) {
             fns.destroyCommandPool(fns.device, state.overlayPool, nullptr);
             state.overlayPool = {};
             state.overlayCmd = {};
@@ -2253,7 +2326,7 @@ VkResult present(
         bool initialized{false};
         const auto initStart = std::chrono::steady_clock::now();
         try {
-            initialized = initializeState(*state, fns, swapInfo, live);
+            initialized = initializeState(*state, fns, swapInfo, live, queue);
         } catch (const std::exception& exception) {
             setError(*state, std::string("backend initialization failed: ") + exception.what());
         }
@@ -2432,6 +2505,18 @@ VkResult present(
             state->context->acquire();
             generatedSync++;
 
+            // A present semaphore must stay tied to the swapchain image it
+            // was presented with until that image is re-acquired. Hidden
+            // swapchain images and application-visible indices progress
+            // independently, so index this semaphore by the generated image,
+            // not by the application's current image.
+            if (generatedIndices[i] >= state->imageSync.size()) {
+                setError(*state, "generated image index out of range");
+                break;
+            }
+            ImageSync& generatedSyncState =
+                state->imageSync[generatedIndices[i]];
+
             recordCopy(fns, state->destinationCmds[i],
                 state->destination, i,
                 swapInfo.images[generatedIndices[i]], 0,
@@ -2462,7 +2547,7 @@ VkResult present(
             copySubmit.commandBufferCount = 1;
             copySubmit.pCommandBuffers = &state->destinationCmds[i];
             copySubmit.signalSemaphoreCount = 1;
-            copySubmit.pSignalSemaphores = &imageSync.copyDone[i];
+            copySubmit.pSignalSemaphores = &generatedSyncState.copyDone[0];
             const bool last = (i + 1 == generatedCount);
             if (fns.queueSubmit(queue, 1, &copySubmit, last ? state->fence : VK_NULL_HANDLE)
                     != VK_SUCCESS) {
@@ -2477,7 +2562,7 @@ VkResult present(
             // damage regions, modes); they do not apply to inserted frames.
             generatedPresent.pNext = nullptr;
             generatedPresent.waitSemaphoreCount = 1;
-            generatedPresent.pWaitSemaphores = &imageSync.copyDone[i];
+            generatedPresent.pWaitSemaphores = &generatedSyncState.copyDone[0];
             generatedPresent.swapchainCount = 1;
             generatedPresent.pSwapchains = &swapchain;
             generatedPresent.pImageIndices = &generatedIndices[i];

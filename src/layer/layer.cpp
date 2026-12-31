@@ -109,7 +109,7 @@ namespace {
             !fns.queueSubmit || !fns.createSemaphore || !fns.destroySemaphore ||
             !fns.createCommandPool || !fns.destroyCommandPool ||
             !fns.allocateCommandBuffers || !fns.beginCommandBuffer ||
-            !fns.endCommandBuffer)
+            !fns.endCommandBuffer || !fns.setLoaderData)
             return false;
 
         VkSemaphoreTypeCreateInfo type{};
@@ -144,6 +144,16 @@ namespace {
             VK_SUCCESS) {
             destroyHiddenResources(hidden);
             return false;
+        }
+        // Allocated below the loader's trampoline, so stamp the dispatch
+        // pointer before submitting or handing these command buffers to a
+        // lower layer (validation needs it to find the device state).
+        for (VkCommandBuffer cmd : cmds) {
+            if (!cmd ||
+                fns.setLoaderData(fns.device, cmd) != VK_SUCCESS) {
+                destroyHiddenResources(hidden);
+                return false;
+            }
         }
 
         VkCommandBufferBeginInfo begin{};
@@ -297,6 +307,14 @@ namespace {
         const auto nextGipa = link->pfnNextGetInstanceProcAddr;
         const auto nextGdpa = link->pfnNextGetDeviceProcAddr;
         chain->u.pLayerInfo = link->pNext;
+
+        auto* loaderData = findLayerStruct<VkLayerDeviceCreateInfo>(
+            const_cast<void*>(createInfo->pNext),
+            VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO,
+            VK_LOADER_DATA_CALLBACK
+        );
+        const auto setLoaderData =
+            loaderData ? loaderData->u.pfnSetDeviceLoaderData : nullptr;
 
         VkInstance instance{};
         {
@@ -508,6 +526,7 @@ namespace {
             getDeviceProc("vkGetDeviceQueue"));
         fns.getDeviceQueue2 = reinterpret_cast<PFN_vkGetDeviceQueue2>(
             getDeviceProc("vkGetDeviceQueue2"));
+        fns.setLoaderData = setLoaderData;
         fns.queueSubmit = reinterpret_cast<PFN_vkQueueSubmit>(
             getDeviceProc("vkQueueSubmit"));
         fns.createCommandPool = reinterpret_cast<PFN_vkCreateCommandPool>(
@@ -669,9 +688,14 @@ namespace {
                 target = std::min(target, caps.maxImageCount);
             if (target > hiddenVisibleCount) {
                 VkQueue hiddenQueue{VK_NULL_HANDLE};
-                if (presentFamily != UINT32_MAX && data->fns.getDeviceQueue)
+                if (presentFamily != UINT32_MAX && data->fns.getDeviceQueue) {
                     data->fns.getDeviceQueue(device, presentFamily, 0,
                         &hiddenQueue);
+                    // Queue obtained below the loader's trampoline.
+                    if (hiddenQueue && data->fns.setLoaderData &&
+                        data->fns.setLoaderData(device, hiddenQueue) != VK_SUCCESS)
+                        hiddenQueue = VK_NULL_HANDLE;
+                }
                 size_t hiddenSems = 8;
                 if (haveCaps && caps.maxImageCount > hiddenVisibleCount) {
                     hiddenSems = std::max<size_t>(hiddenSems,
