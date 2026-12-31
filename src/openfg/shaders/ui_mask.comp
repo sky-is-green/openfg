@@ -19,13 +19,32 @@ bool uiHit(ivec2 p, ivec2 full) {
         ivec3(p, int(pc.layerA)), 0).rgb;
     vec3 c = texelFetch(sampler2DArray(uTexArray0, uSampler),
         ivec3(p, int(pc.layerB)), 0).rgb;
+    if (length(a - c) >= 0.012)
+        return false;
+
     float la = luma(a);
     float lax = luma(texelFetch(sampler2DArray(uTexArray0, uSampler),
         ivec3(px, int(pc.layerA)), 0).rgb);
     float lay = luma(texelFetch(sampler2DArray(uTexArray0, uSampler),
         ivec3(py, int(pc.layerA)), 0).rgb);
-    return length(a - c) < 0.012 &&
-        max(abs(la - lax), abs(la - lay)) > 0.12;
+    float ax = la - lax;
+    float ay = la - lay;
+    if (max(abs(ax), abs(ay)) <= 0.12)
+        return false;
+
+    // Slow-moving detail can coincidentally keep a pixel value between frames.
+    // A screen-locked edge also keeps its gradient direction and strength;
+    // reject blocks whose local detail moves or changes shape.
+    float lb = luma(c);
+    float lbx = luma(texelFetch(sampler2DArray(uTexArray0, uSampler),
+        ivec3(px, int(pc.layerB)), 0).rgb);
+    float lby = luma(texelFetch(sampler2DArray(uTexArray0, uSampler),
+        ivec3(py, int(pc.layerB)), 0).rgb);
+    float bx = lb - lbx;
+    float by = lb - lby;
+    if (max(abs(bx), abs(by)) <= 0.04)
+        return false;
+    return abs(ax - bx) + abs(ay - by) < 0.08;
 }
 
 void main() {

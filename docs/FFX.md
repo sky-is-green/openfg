@@ -26,7 +26,7 @@ full-resolution refinement pass.
 | Generator | What it is | Notes |
 |---|---|---|
 | `ffx` | AMD FidelityFX Optical Flow, 8×8 block field | Default. Fastest, includes the static-UI mask. Falls back to `flow` when unsupported. |
-| `flow` | OpenFG's dense optical flow (hierarchical LK) | Compatibility path. Same static-UI mask as FFX; reverse-flow modes do not use it. |
+| `flow` | OpenFG's dense optical flow (hierarchical LK) | Compatibility path. Same static-UI mask as FFX, including reverse-flow modes. |
 | `blend` | Linear A/B blend | Comparison baseline. |
 | `hold` | Repeat the current frame | Comparison baseline. |
 | `off` | Layer loaded, no generation | Latency baseline. |
@@ -53,7 +53,9 @@ flow now leads pan (+0.7 dB), occlusion (+0.15 dB) and ghost excess in both
 modes. On ten 1440p GravityMark reference pairs (frames 2k-1 -> 2k+1 with
 frame 2k as ground truth), the OpenFG flow path measures 22.39 dB with the
 static-UI mask on (23.85 dB with `OPENFG_NO_UI_MASK=1`) against 21.95 dB for
-FFX with the mask (23.12 dB masked off). The dense path was changed to
+FFX with the mask (23.12 dB masked off). After the static-UI mask fix below,
+a fresh local 1440p GravityMark set measures 24.94 dB for masked flow (24.95
+dB unmasked) and 24.48 dB for FFX. The dense path was changed to
 normalized-luma LK regularisation and determinant scaling, border-safe LK
 updates, and a stronger coarse block-match prior; those fixes also raised
 the synthetic zoom scene from 28.49 to 31.14 dB at the same iteration count.
@@ -114,9 +116,17 @@ before this pass.
 
 `ui_mask.comp` runs at 1/8 resolution. A sparse 4×4 grid at two-pixel spacing
 first rejects empty blocks; surviving blocks get a dense 8×8 grid at one-pixel
-spacing. A sample hits when the two source frames are close (`|A-B| < 0.012`)
-and the local luma gradient is real (`max(|Δx L|, |Δy L|) > 0.12`); a block is
-marked at four hits. The dense grid is the part that matters for game HUD
+spacing. A sample hits when the two source frames are close (`|A-B| < 0.012`),
+the local luma gradient is real (`max(|Δx L|, |Δy L|) > 0.12`), and that
+gradient is stable between the two frames (frame B has gradient > 0.04 and
+the L1 gradient difference is < 0.08); a block is marked at four hits.
+Pixel equality alone false-positived slowly moving detailed content: on a
+local 1280x720 GravityMark capture 14.7% of the frame was masked and flow lost
+about 1.0 dB, while the screen-locked "Quit" text was the only real static UI.
+The gradient-consistency gate cuts the GravityMark mask to about 1.2% and
+recovers 29.20 → 30.28 dB on the same 12 triples (unmasked reference 30.29 dB),
+while the opaque/alpha HUD regressions are unchanged (`hud_bench` 95.6–96.4%,
+`hud_alpha_bench` 91.1–94.7% at 720p and 91.3% at 1440p). The dense grid is the part that matters for game HUD
 text: with alpha blending and a moving background, only part of an
 anti-aliased glyph edge is unchanged between frames. The old 4×4 grid could
 miss enough of those pixels in a thin glyph to leave it outside the mask,
@@ -135,8 +145,9 @@ The two-pass detector costs about 0.06 ms at 1440p in performance mode and
 freeze moving background — and the synthetic scenes stay within noise of the
 numbers above. Set `OPENFG_NO_UI_MASK=1` to disable it for A/B testing.
 
-The mask is wired into both backends (FFX, and the default OpenFG flow path
-when reverse flow is off). Known limits:
+The mask is wired into both backends (FFX and the OpenFG flow path) and
+occupies its own storage binding so reverse-flow consistency modes keep it
+active. Known limits:
 
 - UI that moves or fades between the two source frames is not detected and
   still goes through the flow blend.
@@ -352,6 +363,16 @@ inpainting +0.09–0.10 dB for +0.03 ms. That is not enough to justify enabling
 them for this case. For now, 2x at 60 fps (or native high fps) remains the
 quality recommendation; 3x/4x at a 30 fps source is an experimental
 quality/latency trade-off rather than a clean default.
+
+A later live A/B at 30 fps with the opt-in `OPENFG_FLOW_WIDE=1` and
+`OPENFG_FLOW_MULTIHYP=1` flags still showed ghosting on both settings; the
+tester found `wide` slightly worse than without it, so wide motion remains
+off by default and is not recommended for camera-heavy 30 fps play. Local
+GravityMark triples confirmed that `OPENFG_FLOW_WIDE=1` adds no gain on
+ordinary camera motion (30.266 vs 30.275 dB at 720p); `multihyp` adds
++0.13 dB at 720p (30.40 dB) and is neutral at 1440p. On ten 1440p GravityMark
+triples the corrected static-UI mask gives flow 24.94 dB, matching the
+unmasked reference 24.95 dB; `ffx` is 24.48 dB.
 
 ## Licensing
 

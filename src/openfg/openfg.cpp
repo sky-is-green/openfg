@@ -157,8 +157,7 @@ Interpolator::Interpolator(
     }
     this->m_tileMaskEnabled = std::getenv("OPENFG_NO_TILE_MASK") == nullptr;
     this->m_uiMaskEnabled = std::getenv("OPENFG_NO_UI_MASK") == nullptr;
-    this->m_flowUiMask = this->m_uiMaskEnabled &&
-        !this->m_bidirectional && !this->m_occlusionFlow;
+    this->m_flowUiMask = this->m_uiMaskEnabled;
     this->m_blockRadius = 8;
     this->m_refineIterations = 4;
     // The performance mode also narrows the refinement window. That removes
@@ -1059,16 +1058,15 @@ void Interpolator::createDescriptors() {
         this->m_setUiMaskDilate = this->makeSet(dilateSampled, dilateStorage);
     }
 
-    // interpolation. The default flow path has no reverse-flow field, so
-    // uTex0 carries the static-UI mask exactly like the FFX set does.
+    // interpolation. uTex0 carries reverse flow in occlusion/bidirectional
+    // modes; the static-UI mask is storage binding 8 so it can stay active in
+    // every mode.
     std::array<vk::ImageView, 5> interpSampled{{
-        this->m_flowUiMask
-            ? *this->m_uiMask.view
-            : (this->m_bidirectional
-                ? *this->m_flowBASmooth.at(1).view
-                : (this->m_occlusionFlow
-                    ? *this->m_flowBASmooth.at(2).view
-                    : *this->m_dummyRg16f.view)),
+        this->m_bidirectional
+            ? *this->m_flowBASmooth.at(1).view
+            : (this->m_occlusionFlow
+                ? *this->m_flowBASmooth.at(2).view
+                : *this->m_dummyRg16f.view),
         *this->m_cutScore.view,
         this->m_performanceMode
             ? *this->m_flowSmooth.at(1).view
@@ -1077,7 +1075,7 @@ void Interpolator::createDescriptors() {
         *this->m_srcView
     }};
     std::array<vk::ImageView, 4> interpStorage{{
-        *this->m_dummyR8.view,
+        this->m_uiMaskEnabled ? *this->m_uiMask.view : *this->m_dummyR8.view,
         *this->m_dummyR8.view,
         *this->m_dummyRg16f.view,
         *this->m_dstView

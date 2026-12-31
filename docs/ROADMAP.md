@@ -70,8 +70,15 @@ Near term (layer and control panel):
 - [x] Opt-in wide-motion flow search (`OPENFG_FLOW_WIDE=1`): wider 2-stage
       block match, ±512 px flow clamp and out-of-bounds source selection;
       160 px synthetic pan improves 17.55 → 23.19 dB and standard pan 28.65 →
-      28.92 dB at ~+0.10 ms. Headless-validated (quality + performance); off by
-      default pending live low-fps camera-pan A/B.
+      28.92 dB at ~+0.10 ms. Headless-validated (quality + performance); live
+      Spyro at 30 fps looked slightly worse with wide than without, and
+      GravityMark camera motion showed no gain, so it stays off by default.
+- [x] Static-UI mask false-positive fix: added gradient consistency (and flow
+      mode decoupling from reverse flow via a storage binding). On local
+      GravityMark triples this cuts the mask from 14.7% to ~1.2% of the frame
+      and recovers 29.20 → 30.28 dB at 720p (1440p now matches unmasked within
+      0.01 dB), while `hud_bench`/`hud_alpha_bench` still pass (95.6%/94.7% at
+      720p, 91.3% at 1440p).
 - [x] Low-fps multiplier experiment on Spyro at 30 fps: FFX 3x ghosts on camera
       pans (paced and unpaced, half/full-res); full-res `flow` 3x improves it
       substantially but leaves residual pan ghosting; inpainting/occlusion

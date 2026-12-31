@@ -12,6 +12,20 @@ layout(set = 0, binding = 11, rgba16f) uniform image2DArray uOut;
 #else
 layout(set = 0, binding = 11, rgba8) uniform image2DArray uOut;
 #endif
+layout(set = 0, binding = 8, r8) uniform image2D uUiMask;
+
+float sampleUiMask(vec2 uv) {
+    ivec2 msize = imageSize(uUiMask);
+    vec2 q = clamp(uv * vec2(msize) - 0.5, vec2(0.0), vec2(msize) - 1.0);
+    ivec2 i = ivec2(floor(q));
+    vec2 f = q - vec2(i);
+    ivec2 i1 = min(i + ivec2(1), msize - 1);
+    float a = imageLoad(uUiMask, i).r;
+    float b = imageLoad(uUiMask, ivec2(i1.x, i.y)).r;
+    float c = imageLoad(uUiMask, ivec2(i.x, i1.y)).r;
+    float d = imageLoad(uUiMask, i1).r;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -236,9 +250,8 @@ void main() {
         // so also test the mask at the source positions: if either warp read
         // from static UI, the ghost copy is already inside the sample and the
         // whole pixel must use the unwarped pair.
-        float ui = max(texture(sampler2D(uTex0, uSampler), uv).r,
-            max(texture(sampler2D(uTex0, uSampler), uva).r,
-                texture(sampler2D(uTex0, uSampler), uvb).r));
+        float ui = max(sampleUiMask(uv),
+            max(sampleUiMask(uva), sampleUiMask(uvb)));
         // Lab-only dump of the mask, used by tools/hud_bench.py.
         if ((pc.flags & 524288) != 0) {
             imageStore(uOut, ivec3(p, int(pc.dstLayer)), vec4(vec3(ui), 1.0));
