@@ -73,8 +73,16 @@ Near term (layer and control panel):
       it remains off by default and needs occlusion-heavy game comparisons.
 - [x] Opt-in multi-hypothesis flow selection experiment
       (`OPENFG_FLOW_MULTIHYP=1`): +0.13 dB on doubled-motion pan, +0.14-0.16 dB
-      on pan/ghost, ~+0.06 ms; headless-validated for `flow` and `ffx`, off by
+      on pan/ghost, ~+0.07 ms; local GravityMark triples show a consistent
+      ~10-11% reduction in edge-ghost excess at 2x/3x and 720p/1440p for
+      ~+0.25 ms at 1440p; headless-validated for `flow` and `ffx`, off by
       default pending live camera-pan A/B.
+- [x] GravityMark residual-ghost sweep: repeated full-res LK, solver
+      iteration/radius/smooth sweeps, fixed-point flow lookup, blend/confidence
+      thresholds, full-res median/smooth passes and inpaint tuning gave no
+      further ghosting win over multi-hyp. Inpainting + multi-hyp lowers ghost
+      excess further at a PSNR/scratch cost; larger candidate sets add little
+      for more cost; remains opt-in.
 - [x] Opt-in wide-motion flow search (`OPENFG_FLOW_WIDE=1`): wider 2-stage
       block match, ±512 px flow clamp and out-of-bounds source selection;
       160 px synthetic pan improves 17.55 → 23.19 dB and standard pan 28.65 →

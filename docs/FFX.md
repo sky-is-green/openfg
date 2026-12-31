@@ -309,8 +309,26 @@ At 1280x720 (20 `fg-lab` iterations, quality mode):
 | `ffx` | doubled-motion pan | 25.721 / 25.966 | 25.783 / 26.025 (+0.06) | 0.44 | 0.50 |
 
 `layer_headless_multihyp_ffx` and `layer_headless_multihyp_flow` run the
-Khronos-validation smoke test with the flag. The gain is consistent but
-modest, so it stays off by default pending live camera-pan A/B.
+Khronos-validation smoke test with the flag. The full-frame dB gain is
+modest, but the edge-ghost metric on real content improves more consistently.
+On local 1280x720 GravityMark triples (frames 2k-1 -> 2k+1, 2k ground truth):
+2x ghost excess 2.583 -> 2.318 (-10.3%), 3x (t=1/3, 2/3 over three-frame
+spacing) 3.120 -> 2.787 (-10.7%), and frame PSNR 30.28 -> 30.40 dB. On ten
+2560x1362 GravityMark triples: 2x ghost excess 5.690 -> 5.053 (-11.2%) for
+24.945 vs 24.939 dB. The cost is ~+0.07 ms at 720p and ~+0.25 ms at 1440p
+for `flow` (+0.22 ms for `ffx` at 1440p), so it remains opt-in pending a
+clean live A/B.
+
+Larger candidate sets on the same 720p GravityMark 2x triples reduce ghost
+excess a little further at higher cost: 13 candidates 2.276 / 0.96 ms,
+21 candidates 2.244 / 1.03 ms, 25 candidates 2.242 / 1.07 ms (vs 9
+candidates 2.318 / 0.92 ms and default 2.583 / 0.85 ms). The 9-candidate set
+is the best quality-per-cost point so far. Changing the candidate cost to
+sum/max/luma or adding a centre-flow penalty did not beat the current
+`min(ea, eb) + 0.25 * |ca-cb|` cost; `OPENFG_INPAINT=1` combined with
+multi-hyp lowers GravityMark ghost excess further (720p 2x 2.293, 3x 2.752,
+1440p 4.775) but loses 0.05-0.13 dB PSNR and adds the inpainting scratch
+cost, so it remains off.
 
 ## Experimental wide-motion flow search
 
@@ -342,6 +360,32 @@ The wide path costs about +0.10 ms at 720p (0.82 → 0.92 ms) and is a no-op for
 opt-in (`OPENFG_FLOW_WIDE=1`) pending live A/B. `layer_headless_flow_wide` and
 `layer_headless_flow_wide_perf` run Khronos validation with the flag in both
 quality and performance modes.
+
+## GravityMark residual-ghost sweep (negative results)
+
+Several local flow/interpolation changes were tried against the GravityMark
+triples to target the remaining silhouette ghosting. None beat the default
+or `OPENFG_FLOW_MULTIHYP=1` enough to keep, so they were not added:
+
+- Refining the full-resolution flow repeatedly (2-6 LK iterations or a 5x5
+  window) lowered frame PSNR and raised ghost excess; more half-resolution
+  refine iterations/radius or different smoothing radii were neutral or worse.
+- Sampling the flow map at the solved A-source coordinate (fixed-point warp
+  lookup) raised full-frame PSNR by about +0.15 dB but increased edge-ghost
+  excess; combining it with multi-hyp negated the multi-hyp ghost gain.
+- Widening/narrowing the visibility ratio clamp, changing photo-consistency
+  thresholds, changing the blend denominators or increasing static-detail
+  copy threshold did not improve ghost excess; the static threshold hurt.
+- Adding a full-resolution median and/or guided smooth pass after
+  `refine_full` raised PSNR slightly with multi-hyp but increased ghost
+  excess.
+- Tuning inpainting thresholds on multi-hyp lowered ghost excess only with a
+  matching PSNR loss; defaults are still the best compromise if it is used.
+- Coarser/finer block-match search (radius 4-6 vs 8) produced identical
+  GravityMark output faster on these low-motion triples, but radius 8 is kept
+  for fast-pan capture range. Two refinement iterations were ~19% faster with
+  essentially unchanged GravityMark quality, but were not made default
+  without a synthetic/large-motion check.
 
 ## Low-frame-rate live observations
 
