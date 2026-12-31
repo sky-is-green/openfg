@@ -45,7 +45,7 @@ config, not a partial override, so copy the settings you want it to use.
 | `performance_mode` | `false` | Half-resolution flow: cheaper, slightly softer edges. |
 | `pacing` | `"adaptive"` | `adaptive` waits for a sustained drop; `capped` starts immediately. |
 | `extra_swapchain_images` | `"auto"` | Extra swapchain images for 3x/4x/fill. `auto` adds visible extra images on non-sRGB swapchains and hidden extra images on sRGB swapchains (the app-visible count and acquire indices stay unchanged, fixing native games such as Path of Exile 2); `always` exposes extra images on every swapchain; `never` leaves the app's count everywhere. |
-| `present_mode` | `"keep"` | `keep` leaves the application's swapchain present mode untouched. `mailbox` replaces a FIFO swapchain with MAILBOX when the surface supports it; opt-in experiment for doubled-present throttling, measure tearing/latency and VRR behavior before relying on it. |
+| `present_mode` | `"keep"` | `keep` leaves the application's swapchain present mode untouched. `mailbox` replaces FIFO, FIFO_RELAXED or IMMEDIATE with MAILBOX when the surface supports it; opt-in experiment for doubled-present throttling and cadence, measure tearing/latency and VRR behavior before relying on it. |
 | `min_source_fps` | `0` | Minimum source fps floor: generation stops and stays off below this measured source rate (`0` = off, `1`–`240`). Useful for loading screens and heavily GPU-bound scenes. |
 | `latency_governor` | `false` | Opt-in adaptive throttle: after three late generated-frame fences it reduces inserted frames (down to zero for 2x), then restores one step after 60 calm frames. Off while live behavior is tuned. |
 | `target_fps` | `0` | Manual source-rate threshold. `0` = no manual threshold; the presented cap still applies. The effective threshold is `min(target_fps, max_presented_fps / multiplier)`. Live via OSD/control. |
@@ -175,8 +175,9 @@ panel has the same examples behind **Launch options**.
   application's event loop on Wayland.
 - `present_mode = "mailbox"` is an opt-in experiment: FIFO throttles inserted
   presents to one per refresh interval, while MAILBOX keeps the latest image.
-  It changes the mode the application requested and is skipped when MAILBOX is
-  not offered. Keep the default `"keep"` unless comparing cadence, tearing,
+  For explicit experiments it also replaces FIFO_RELAXED and IMMEDIATE, and is
+  skipped when MAILBOX is not offered. It changes the mode the application
+  requested. Keep the default `"keep"` unless comparing cadence, tearing,
   latency and VRR behavior on the target compositor.
 - `min_source_fps` disables generation below the configured source rate and
   re-enables it through the normal activation gate/hysteresis when the rate

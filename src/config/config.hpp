@@ -92,8 +92,9 @@ struct Config {
     /// or acquire indices change.
     std::string extraSwapchainImages{"auto"};
     /// "keep" leaves the application's present mode unchanged. "mailbox"
-    /// replaces a FIFO swapchain with MAILBOX when the surface supports it,
-    /// so doubled presents are not throttled to every second refresh.
+    /// replaces FIFO, FIFO_RELAXED or IMMEDIATE with MAILBOX when the surface
+    /// supports it, so doubled presents are not throttled to every second
+    /// refresh.
     std::string presentMode{"keep"};
     /// Do not generate while the measured source rate is below this floor.
     /// 0 = off. Useful for loading screens and heavily GPU-bound scenes.

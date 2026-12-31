@@ -40,6 +40,7 @@ namespace {
         bool srgb{true};
         std::string generator{"ffx"};
         std::string presentMode{"keep"};
+        VkPresentModeKHR requestedPresentMode{VK_PRESENT_MODE_FIFO_KHR};
         unsigned minSourceFps{0};
         bool latencyGovernor{false};
         bool performance{true};
@@ -383,6 +384,7 @@ namespace {
             return fail("no surface capabilities");
 
         bool mailboxSupported{false};
+        bool requestedModeSupported{false};
         {
             uint32_t modeCount{};
             if (vkGetPhysicalDeviceSurfacePresentModesKHR(
@@ -394,9 +396,23 @@ namespace {
                     mailboxSupported =
                         std::find(modes.begin(), modes.end(),
                             VK_PRESENT_MODE_MAILBOX_KHR) != modes.end();
+                    requestedModeSupported =
+                        std::find(modes.begin(), modes.end(),
+                            settings.requestedPresentMode) != modes.end();
                 }
             }
         }
+        if (!requestedModeSupported) {
+            std::fprintf(stderr, "skip: requested present mode unsupported\n");
+            if (messenger && destroyMessenger)
+                destroyMessenger(instance, messenger, nullptr);
+            vkDestroySurfaceKHR(instance, surface, nullptr);
+            vkDestroyInstance(instance, nullptr);
+            std::filesystem::remove_all(tempDir);
+            return 77;
+        }
+        const VkPresentModeKHR requestedPresentMode =
+            settings.requestedPresentMode;
 
         VkExtent2D extent{settings.width, settings.height};
         if (capabilities.currentExtent.width != UINT32_MAX) {
@@ -487,7 +503,7 @@ namespace {
         swapchainInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         swapchainInfo.preTransform = capabilities.currentTransform;
         swapchainInfo.compositeAlpha = compositeAlpha;
-        swapchainInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        swapchainInfo.presentMode = requestedPresentMode;
         swapchainInfo.clipped = VK_TRUE;
         VkSwapchainKHR swapchain{VK_NULL_HANDLE};
         result = vkCreateSwapchainKHR(device, &swapchainInfo, nullptr, &swapchain);
@@ -752,6 +768,14 @@ namespace {
                 settings.performance = std::string_view(argv[++i]) != "0";
             } else if (arg == "--present-mode" && i + 1 < argc) {
                 settings.presentMode = argv[++i];
+            } else if (arg == "--request-present-mode" && i + 1 < argc) {
+                const std::string_view mode = argv[++i];
+                if (mode == "immediate")
+                    settings.requestedPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                else if (mode == "fifo-relaxed")
+                    settings.requestedPresentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+                else
+                    settings.requestedPresentMode = VK_PRESENT_MODE_FIFO_KHR;
             } else if (arg == "--min-source-fps" && i + 1 < argc) {
                 settings.minSourceFps = static_cast<unsigned>(
                     std::max(0, std::atoi(argv[++i])));
@@ -783,8 +807,10 @@ int main(int argc, char** argv) {
     if (!parseArgs(argc, argv, settings)) {
         std::fprintf(stderr,
             "usage: %s [--srgb 0|1] [--generator NAME] [--performance 0|1] "
-            "[--present-mode keep|mailbox] [--min-source-fps N] "
-            "[--latency-governor 0|1] [--frames N] [--size W H]\n",
+            "[--present-mode keep|mailbox] "
+            "[--request-present-mode fifo|fifo-relaxed|immediate] "
+            "[--min-source-fps N] [--latency-governor 0|1] "
+            "[--frames N] [--size W H]\n",
             argv[0]);
         return 2;
     }

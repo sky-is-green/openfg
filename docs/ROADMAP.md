@@ -54,6 +54,9 @@ Near term (layer and control panel):
       swapchain-count crash while keeping steady generated frames.
 - [x] Read-only DRM VRR capability/enabled detection in status, benchmark
       metadata and UI; fixed-refresh cadence hint is suppressed under VRR.
+- [x] Opt-in present-mode experiment (`present_mode = "mailbox"` rewrites
+      FIFO/FIFO_RELAXED/IMMEDIATE to MAILBOX when supported; headless-tested,
+      live cadence comparison on a FIFO workload still pending).
 - [x] Opt-in minimum-source-fps floor and fence-driven latency governor
       experiment (unit and headless tested; live threshold tuning pending).
 - [x] Opt-in FFX search experiments: static-block early-out (`16` is lossless

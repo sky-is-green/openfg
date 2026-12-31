@@ -7,6 +7,7 @@
 // need and forwards the rest to the next layer/driver.
 
 #include "layer.hpp"
+#include "present_mode.hpp"
 
 #include <vulkan/vk_layer.h>
 #include <vulkan/vulkan.h>
@@ -667,10 +668,10 @@ namespace {
         // Opt-in experiment: FIFO throttles inserted presents to one per
         // refresh interval, so a doubled present stream loses source frames.
         // MAILBOX keeps the latest image and avoids that throttle when the
-        // surface supports it. Leave the application's mode untouched unless
-        // explicitly requested.
+        // surface supports it. For explicit experiments also replace
+        // FIFO_RELAXED and IMMEDIATE; leave the application's mode untouched
+        // unless requested.
         if (openfg_layer::presentMode() == "mailbox" &&
-            modified.presentMode == VK_PRESENT_MODE_FIFO_KHR &&
             data->fns.getSurfacePresentModes) {
             uint32_t modeCount{0};
             if (data->fns.getSurfacePresentModes(data->fns.physdev,
@@ -678,10 +679,12 @@ namespace {
                 modeCount > 0) {
                 std::vector<VkPresentModeKHR> modes(modeCount);
                 if (data->fns.getSurfacePresentModes(data->fns.physdev,
-                        modified.surface, &modeCount, modes.data()) == VK_SUCCESS &&
-                    std::find(modes.begin(), modes.end(),
-                        VK_PRESENT_MODE_MAILBOX_KHR) != modes.end()) {
-                    modified.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+                        modified.surface, &modeCount, modes.data()) == VK_SUCCESS) {
+                    const bool mailboxSupported =
+                        std::find(modes.begin(), modes.end(),
+                            VK_PRESENT_MODE_MAILBOX_KHR) != modes.end();
+                    modified.presentMode = openfg_layer::resolvePresentMode(
+                        modified.presentMode, "mailbox", mailboxSupported);
                 }
             }
         }

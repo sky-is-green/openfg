@@ -62,10 +62,11 @@ pacing = "adaptive"
 extra_swapchain_images = "auto"
 
 # Present mode policy. "keep" leaves the application's mode untouched.
-# "mailbox" requests MAILBOX instead of FIFO when the surface supports it, so
-# inserted frames are not throttled to every second refresh. This changes the
-# application's requested mode; use it for experiments and test tearing and
-# latency on your display/compositor before making it a default.
+# "mailbox" requests MAILBOX instead of FIFO/FIFO_RELAXED/IMMEDIATE when the
+# surface supports it, so inserted frames are not throttled to every second
+# refresh. This changes the application's requested mode; use it for
+# experiments and test tearing and latency on your display/compositor before
+# making it a default.
 present_mode = "keep"
 
 # Minimum source fps floor. Generation stays off while the measured source

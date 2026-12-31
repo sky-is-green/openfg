@@ -238,6 +238,11 @@ add_executable(openfg-pacing-test "tests/pacing_test.cpp")
 target_link_libraries(openfg-pacing-test PRIVATE openfg-pacing)
 add_test(NAME pacing COMMAND openfg-pacing-test)
 
+add_executable(openfg-present-mode-test "tests/present_mode_test.cpp")
+target_include_directories(openfg-present-mode-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME present_mode COMMAND openfg-present-mode-test)
+
 add_executable(openfg-overlay-test
   "tests/overlay_test.cpp"
   "src/layer/overlay.cpp")
@@ -304,8 +309,8 @@ if(OPENFG_VULKAN_LOADER)
             "$<TARGET_FILE:openfg-layer-headless-test>"
             --srgb 1 --generator ffx --performance 1 --frames 16)
   set_tests_properties(layer_headless_srgb layer_headless_unorm
-    layer_headless_mailbox layer_headless_governor
-    layer_headless_ffx_fast PROPERTIES SKIP_RETURN_CODE 77)
+    layer_headless_mailbox layer_headless_governor layer_headless_ffx_fast
+    PROPERTIES SKIP_RETURN_CODE 77)
   set_tests_properties(layer_headless_ffx_fast PROPERTIES
     ENVIRONMENT "OPENFG_SAD_INT16=1;OPENFG_STATIC_BLOCK_SAD=16")
 endif()

@@ -202,7 +202,8 @@ between them:
     `OPENFG_PRESENT_MODE=mailbox`) on a compositor/surface that offers MAILBOX.
     The debug log should print `present mode: MAILBOX`; compare app/presented
     fps, frame cadence, tearing, input latency and VRR behavior against
-    `present_mode = "keep"` on the same workload. On compositors without
+    `present_mode = "keep"` on the same workload. FIFO, FIFO_RELAXED and
+    IMMEDIATE are rewritten when MAILBOX is offered; on compositors without
     MAILBOX the layer must leave the app's swapchain mode working unchanged.
 12c. **Minimum source floor and latency governor** — set
     `min_source_fps = 24` and confirm generation stops with a debug log line
