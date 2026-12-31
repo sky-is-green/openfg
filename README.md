@@ -54,6 +54,11 @@ cd openfg
 scripts/install-local.sh        # builds and installs under ~/.local
 ```
 
+The installer stages files and replaces them with atomic renames, so
+reinstalling while a Vulkan app is running does not overwrite the mapped
+`libopenfg-layer.so` in place; running apps keep the old mapping until they
+restart and new apps load the new build.
+
 The installer checks the build dependencies, reports which optional features
 are available (SDL3, PipeWire, Wayland, X11, libdrm, PySide6), builds and
 installs the layer, CLI, probe, scaler, docs, GUI helpers and desktop entries,

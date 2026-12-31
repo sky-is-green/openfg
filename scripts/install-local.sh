@@ -216,7 +216,31 @@ echo "Building openfg"
 cmake --build "$build" -j"$(nproc)"
 
 echo "Installing to $prefix"
-cmake --install "$build" --prefix "$prefix"
+# Stage the install and replace each destination file with an atomic rename.
+# Overwriting libopenfg-layer.so in place while a process has it mapped (for
+# example a running desktop app that uses Vulkan) corrupts its pages and
+# crashes that process; rename keeps the old inode alive until it exits.
+stage="$(mktemp -d "${TMPDIR:-/tmp}/openfg-install.XXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+DESTDIR="$stage" cmake --install "$build" --prefix "$prefix" >/dev/null
+staged_root="$stage$prefix"
+if [ "$prefix" = "/" ]; then
+    staged_root="$stage"
+fi
+if [ -d "$staged_root" ]; then
+    while IFS= read -r -d '' rel; do
+        rel="${rel#./}"
+        src="$staged_root/$rel"
+        dst="$prefix/$rel"
+        mkdir -p "$(dirname "$dst")"
+        tmp="$(dirname "$dst")/.$(basename "$dst").openfg-tmp.$$"
+        rm -f -- "$tmp"
+        cp -a -- "$src" "$tmp"
+        mv -f -- "$tmp" "$dst"
+    done < <(cd "$staged_root" && find . \( -type f -o -type l \) -print0)
+fi
+rm -rf -- "$stage"
+trap - EXIT
 
 if [ "$dev" -eq 1 ]; then
     "$repo/scripts/install-gui.sh" --dev
