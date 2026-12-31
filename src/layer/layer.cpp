@@ -32,6 +32,7 @@ namespace {
         PFN_vkGetDeviceProcAddr gdpa{};
         PFN_vkCreateDevice createDevice{};
         PFN_vkDestroyInstance destroyInstance{};
+        bool surfaceCapabilities2{};
     };
 
     struct DeviceData {
@@ -269,7 +270,43 @@ namespace {
         if (!create)
             return VK_ERROR_INITIALIZATION_FAILED;
 
-        const VkResult result = create(createInfo, allocator, instance);
+        VkInstanceCreateInfo modified = *createInfo;
+        std::vector<const char*> instanceExtensions;
+        if (createInfo->ppEnabledExtensionNames) {
+            for (uint32_t i = 0; i < createInfo->enabledExtensionCount; i++)
+                instanceExtensions.push_back(createInfo->ppEnabledExtensionNames[i]);
+        }
+        bool surfaceCapabilities2 = false;
+        bool addedSurfaceCapabilities2 = false;
+        if (openfg_layer::presentTiming()) {
+            bool hasSurface{false};
+            for (const char* extension : instanceExtensions) {
+                if (std::strcmp(extension,
+                        VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0) {
+                    surfaceCapabilities2 = true;
+                } else if (std::strcmp(extension,
+                        VK_KHR_SURFACE_EXTENSION_NAME) == 0) {
+                    hasSurface = true;
+                }
+            }
+            if (hasSurface && !surfaceCapabilities2) {
+                instanceExtensions.push_back(
+                    VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+                surfaceCapabilities2 = true;
+                addedSurfaceCapabilities2 = true;
+                modified.enabledExtensionCount =
+                    static_cast<uint32_t>(instanceExtensions.size());
+                modified.ppEnabledExtensionNames = instanceExtensions.data();
+            }
+        }
+
+        VkResult result = create(&modified, allocator, instance);
+        if (result != VK_SUCCESS && addedSurfaceCapabilities2) {
+            // The loader/driver may not expose VK_KHR_get_surface_capabilities2;
+            // fall back to the application's original instance extensions.
+            result = create(createInfo, allocator, instance);
+            surfaceCapabilities2 = false;
+        }
         if (result != VK_SUCCESS)
             return result;
 
@@ -283,6 +320,7 @@ namespace {
             nextGipa(*instance, "vkCreateDevice"));
         data.destroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(
             nextGipa(*instance, "vkDestroyInstance"));
+        data.surfaceCapabilities2 = surfaceCapabilities2;
 
         std::lock_guard lock(g_mutex);
         g_instances[*instance] = data;
@@ -318,9 +356,13 @@ namespace {
             loaderData ? loaderData->u.pfnSetDeviceLoaderData : nullptr;
 
         VkInstance instance{};
+        bool instanceSurfaceCapabilities2{};
         {
             std::lock_guard lock(g_mutex);
             instance = g_lastInstance;
+            const auto it = g_instances.find(instance);
+            if (it != g_instances.end())
+                instanceSurfaceCapabilities2 = it->second.surfaceCapabilities2;
         }
 
         // Add the external-memory, semaphore and timeline support the layer
@@ -356,29 +398,97 @@ namespace {
             }
             extensions.push_back(name);
         };
+        bool appUsesSwapchain{false};
+        if (createInfo->ppEnabledExtensionNames) {
+            for (uint32_t i = 0; i < createInfo->enabledExtensionCount; i++) {
+                if (std::strcmp(createInfo->ppEnabledExtensionNames[i],
+                        VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
+                    appUsesSwapchain = true;
+                    break;
+                }
+            }
+        }
+        addExtension(VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME);
         addExtension(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+        addExtension(VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME);
         addExtension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
         if (timelineSupported)
             addExtension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
         addExtension(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
 
         bool presentId{false};
-        if (openfg_layer::presentTiming()) {
+        bool presentTimingExt{false};
+        bool presentWait2{false};
+        VkPhysicalDevicePresentTimingFeaturesEXT timingFeatures{};
+        timingFeatures.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT;
+        if (openfg_layer::presentTiming() && appUsesSwapchain &&
+            instanceSurfaceCapabilities2) {
             const auto features2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
                 nextGipa(instance, "vkGetPhysicalDeviceFeatures2"));
+            const bool hasPresentIdExt =
+                supported.count(VK_KHR_PRESENT_ID_EXTENSION_NAME) != 0;
+            const bool hasPresentWaitExt =
+                supported.count(VK_KHR_PRESENT_WAIT_EXTENSION_NAME) != 0;
+            const bool hasPresentId2Ext =
+                supported.count(VK_KHR_PRESENT_ID_2_EXTENSION_NAME) != 0;
+            const bool hasPresentWait2Ext =
+                supported.count(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME) != 0;
+            const bool hasPresentTimingExt =
+                supported.count(VK_EXT_PRESENT_TIMING_EXTENSION_NAME) != 0;
+            const bool hasCalibratedKhr =
+                supported.count(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) != 0;
+            const bool hasCalibratedExt =
+                supported.count(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) != 0;
+
             VkPhysicalDevicePresentWaitFeaturesKHR waitFeatures{};
-            waitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+            waitFeatures.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
             VkPhysicalDevicePresentIdFeaturesKHR idFeatures{};
-            idFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
-            idFeatures.pNext = &waitFeatures;
+            idFeatures.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+            VkPhysicalDevicePresentId2FeaturesKHR id2Features{};
+            id2Features.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+            VkPhysicalDevicePresentWait2FeaturesKHR wait2Features{};
+            wait2Features.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+            void* featureChain = nullptr;
+            if (hasPresentWaitExt) {
+                waitFeatures.pNext = featureChain;
+                featureChain = &waitFeatures;
+            }
+            if (hasPresentIdExt) {
+                idFeatures.pNext = featureChain;
+                featureChain = &idFeatures;
+            }
+            if (hasPresentTimingExt) {
+                timingFeatures.pNext = featureChain;
+                featureChain = &timingFeatures;
+            }
+            if (hasPresentId2Ext) {
+                id2Features.pNext = featureChain;
+                featureChain = &id2Features;
+            }
+            if (hasPresentWait2Ext) {
+                wait2Features.pNext = featureChain;
+                featureChain = &wait2Features;
+            }
             VkPhysicalDeviceFeatures2 features{};
             features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-            features.pNext = &idFeatures;
+            features.pNext = featureChain;
             if (features2)
                 features2(physdev, &features);
-            presentId = idFeatures.presentId && waitFeatures.presentWait &&
-                supported.count(VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
-                supported.count(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+            presentId = hasPresentIdExt && hasPresentWaitExt &&
+                idFeatures.presentId && waitFeatures.presentWait;
+            const bool calibratedOk = hasCalibratedKhr || hasCalibratedExt;
+            const bool timingReady = hasPresentTimingExt && hasPresentId2Ext &&
+                id2Features.presentId2 && calibratedOk &&
+                timingFeatures.presentTiming &&
+                instanceSurfaceCapabilities2;
+            presentTimingExt = timingReady;
+            presentWait2 = timingReady && hasPresentWait2Ext &&
+                wait2Features.presentWait2;
             if (openfg_layer::debug()) {
                 VkPhysicalDeviceProperties props{};
                 auto getProps = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
@@ -387,15 +497,28 @@ namespace {
                     getProps(physdev, &props);
                 std::fprintf(stderr,
                     "[openfg] present timing probe: %s features2=%p id=%d wait=%d "
-                    "ext=%d/%d\n", props.deviceName,
-                    reinterpret_cast<void*>(features2),
+                    "ext=%d/%d timing=%d id2=%d wait2=%d ext_timing=%d caps2=%d\n",
+                    props.deviceName, reinterpret_cast<void*>(features2),
                     idFeatures.presentId, waitFeatures.presentWait,
-                    static_cast<int>(supported.count(VK_KHR_PRESENT_ID_EXTENSION_NAME)),
-                    static_cast<int>(supported.count(VK_KHR_PRESENT_WAIT_EXTENSION_NAME)));
+                    static_cast<int>(hasPresentIdExt),
+                    static_cast<int>(hasPresentWaitExt),
+                    timingFeatures.presentTiming, id2Features.presentId2,
+                    wait2Features.presentWait2,
+                    static_cast<int>(hasPresentTimingExt),
+                    static_cast<int>(instanceSurfaceCapabilities2));
             }
             if (presentId) {
                 addExtension(VK_KHR_PRESENT_ID_EXTENSION_NAME);
                 addExtension(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+            }
+            if (presentTimingExt) {
+                addExtension(VK_EXT_PRESENT_TIMING_EXTENSION_NAME);
+                addExtension(VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+                addExtension(hasCalibratedKhr
+                    ? VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME
+                    : VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+                if (presentWait2)
+                    addExtension(VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
             }
         }
 
@@ -433,7 +556,7 @@ namespace {
         presentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
         VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures{};
         presentWaitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
-        if (presentId) {
+        if (presentId || presentTimingExt) {
             bool haveId{false};
             bool haveWait{false};
             for (auto* pnext = const_cast<VkBaseOutStructure*>(
@@ -447,13 +570,65 @@ namespace {
                     haveWait = true;
                 }
             }
-            if (!haveId || !haveWait) {
+            if (presentId && (!haveId || !haveWait)) {
                 presentIdFeatures.presentId = VK_TRUE;
                 presentWaitFeatures.presentWait = VK_TRUE;
                 presentIdFeatures.pNext = const_cast<void*>(modified.pNext);
                 presentWaitFeatures.pNext = &presentIdFeatures;
                 modified.pNext = &presentWaitFeatures;
             }
+        }
+
+        VkPhysicalDevicePresentTimingFeaturesEXT enableTiming{};
+        enableTiming.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT;
+        VkPhysicalDevicePresentId2FeaturesKHR enableId2{};
+        enableId2.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+        VkPhysicalDevicePresentWait2FeaturesKHR enableWait2{};
+        enableWait2.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+        if (presentTimingExt) {
+            bool haveTiming{false};
+            bool haveId2{false};
+            bool haveWait2{false};
+            for (auto* pnext = const_cast<VkBaseOutStructure*>(
+                     static_cast<const VkBaseOutStructure*>(modified.pNext));
+                 pnext; pnext = pnext->pNext) {
+                if (pnext->sType ==
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT) {
+                    reinterpret_cast<VkPhysicalDevicePresentTimingFeaturesEXT*>(pnext)
+                        ->presentTiming = VK_TRUE;
+                    haveTiming = true;
+                } else if (pnext->sType ==
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR) {
+                    reinterpret_cast<VkPhysicalDevicePresentId2FeaturesKHR*>(pnext)
+                        ->presentId2 = VK_TRUE;
+                    haveId2 = true;
+                } else if (pnext->sType ==
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR) {
+                    reinterpret_cast<VkPhysicalDevicePresentWait2FeaturesKHR*>(pnext)
+                        ->presentWait2 = VK_TRUE;
+                    haveWait2 = true;
+                }
+            }
+            void* chain = const_cast<void*>(modified.pNext);
+            if (!haveTiming) {
+                enableTiming.presentTiming = VK_TRUE;
+                enableTiming.pNext = chain;
+                chain = &enableTiming;
+            }
+            if (!haveId2) {
+                enableId2.presentId2 = VK_TRUE;
+                enableId2.pNext = chain;
+                chain = &enableId2;
+            }
+            if (presentWait2 && !haveWait2) {
+                enableWait2.presentWait2 = VK_TRUE;
+                enableWait2.pNext = chain;
+                chain = &enableWait2;
+            }
+            modified.pNext = chain;
         }
 
         const auto create = reinterpret_cast<PFN_vkCreateDevice>(
@@ -489,6 +664,9 @@ namespace {
             nextGipa(instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
         fns.getSurfacePresentModes = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(
             nextGipa(instance, "vkGetPhysicalDeviceSurfacePresentModesKHR"));
+        fns.getSurfaceCapabilities2 =
+            reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR>(
+                nextGipa(instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR"));
 
         const auto getDeviceProc = [&](const char* name) {
             return nextGdpa(*device, name);
@@ -504,6 +682,36 @@ namespace {
         fns.waitForPresent = reinterpret_cast<PFN_vkWaitForPresentKHR>(
             getDeviceProc("vkWaitForPresentKHR"));
         fns.presentId = presentId && fns.waitForPresent;
+        fns.waitForPresent2 = reinterpret_cast<PFN_vkWaitForPresent2KHR>(
+            getDeviceProc("vkWaitForPresent2KHR"));
+        fns.setSwapchainPresentTimingQueueSize =
+            reinterpret_cast<PFN_vkSetSwapchainPresentTimingQueueSizeEXT>(
+                getDeviceProc("vkSetSwapchainPresentTimingQueueSizeEXT"));
+        fns.getSwapchainTimingProperties =
+            reinterpret_cast<PFN_vkGetSwapchainTimingPropertiesEXT>(
+                getDeviceProc("vkGetSwapchainTimingPropertiesEXT"));
+        fns.getSwapchainTimeDomainProperties =
+            reinterpret_cast<PFN_vkGetSwapchainTimeDomainPropertiesEXT>(
+                getDeviceProc("vkGetSwapchainTimeDomainPropertiesEXT"));
+        fns.getPastPresentationTiming =
+            reinterpret_cast<PFN_vkGetPastPresentationTimingEXT>(
+                getDeviceProc("vkGetPastPresentationTimingEXT"));
+        fns.getCalibratedTimestamps =
+            reinterpret_cast<PFN_vkGetCalibratedTimestampsKHR>(
+                getDeviceProc("vkGetCalibratedTimestampsKHR"));
+        if (!fns.getCalibratedTimestamps) {
+            fns.getCalibratedTimestamps =
+                reinterpret_cast<PFN_vkGetCalibratedTimestampsKHR>(
+                    getDeviceProc("vkGetCalibratedTimestampsEXT"));
+        }
+        fns.presentTimingExt = presentTimingExt &&
+            fns.setSwapchainPresentTimingQueueSize &&
+            fns.getSwapchainTimingProperties &&
+            fns.getSwapchainTimeDomainProperties &&
+            fns.getPastPresentationTiming &&
+            fns.getCalibratedTimestamps &&
+            fns.getSurfaceCapabilities2;
+        fns.presentWait2 = presentWait2 && fns.waitForPresent2;
         fns.getSwapchainImages = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(
             getDeviceProc("vkGetSwapchainImagesKHR"));
         fns.acquireNextImage = reinterpret_cast<PFN_vkAcquireNextImageKHR>(
@@ -628,6 +836,80 @@ namespace {
         modified.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
+        bool requestPresentTiming{false};
+        bool requestPresentWait2{false};
+        VkPresentStageFlagsEXT presentTimingStages{};
+        const char* presentApiEnv = std::getenv("OPENFG_PRESENT_API");
+        const bool wantTimingExtension = !presentApiEnv || !*presentApiEnv ||
+            std::strcmp(presentApiEnv, "timing") == 0;
+        const bool wantWait2 = wantTimingExtension ||
+            std::strcmp(presentApiEnv, "wait2") == 0;
+        if (openfg_layer::presentTiming() &&
+            (data->fns.presentTimingExt || data->fns.presentWait2) &&
+            data->fns.getSurfaceCapabilities2) {
+            VkSurfaceCapabilitiesPresentId2KHR id2Caps{};
+            id2Caps.sType =
+                VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR;
+            VkSurfaceCapabilitiesPresentWait2KHR wait2Caps{};
+            wait2Caps.sType =
+                VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR;
+            wait2Caps.pNext = &id2Caps;
+            VkPresentTimingSurfaceCapabilitiesEXT timingCaps{};
+            timingCaps.sType =
+                VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT;
+            timingCaps.pNext = &wait2Caps;
+            VkPhysicalDeviceSurfaceInfo2KHR surfaceInfo{};
+            surfaceInfo.sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR;
+            surfaceInfo.surface = modified.surface;
+            VkSurfaceCapabilities2KHR caps2{};
+            caps2.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR;
+            caps2.pNext = &timingCaps;
+            if (data->fns.getSurfaceCapabilities2(data->fns.physdev,
+                    &surfaceInfo, &caps2) == VK_SUCCESS) {
+                const bool timingSurface = wantTimingExtension &&
+                    data->fns.presentTimingExt &&
+                    timingCaps.presentTimingSupported &&
+                    id2Caps.presentId2Supported;
+                if (timingSurface) {
+                    requestPresentTiming = true;
+                    modified.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT |
+                        VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
+                    constexpr VkPresentStageFlagsEXT allStages =
+                        VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT |
+                        VK_PRESENT_STAGE_REQUEST_DEQUEUED_BIT_EXT |
+                        VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT |
+                        VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT;
+                    presentTimingStages =
+                        timingCaps.presentStageQueries & allStages;
+                    if (!presentTimingStages) {
+                        presentTimingStages =
+                            VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT;
+                    }
+                }
+                if (wantWait2 && data->fns.presentWait2 &&
+                    id2Caps.presentId2Supported &&
+                    wait2Caps.presentWait2Supported) {
+                    requestPresentWait2 = true;
+                    modified.flags |=
+                        VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR |
+                        VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
+                }
+                if (openfg_layer::debug()) {
+                    std::fprintf(stderr,
+                        "[openfg] swapchain present timing surface: "
+                        "timing=%d id2=%d wait2=%d absolute=%d relative=%d "
+                        "stages=0x%x\n",
+                        timingCaps.presentTimingSupported,
+                        id2Caps.presentId2Supported,
+                        wait2Caps.presentWait2Supported,
+                        timingCaps.presentAtAbsoluteTimeSupported,
+                        timingCaps.presentAtRelativeTimeSupported,
+                        static_cast<unsigned>(presentTimingStages));
+                }
+            }
+        }
+
         // Pick the present family that can also run the layer's blits. If the
         // application presents from another family, the layer falls back.
         uint32_t presentFamily{UINT32_MAX};
@@ -749,7 +1031,22 @@ namespace {
             }
         }
 
-        const VkResult result = data->fns.createSwapchain(device, &modified, allocator, swapchain);
+        const VkSwapchainCreateFlagsKHR addedPresentFlags =
+            modified.flags & (VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT |
+                VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR |
+                VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR);
+        VkResult result = data->fns.createSwapchain(device, &modified, allocator, swapchain);
+        if (result != VK_SUCCESS && addedPresentFlags) {
+            if (openfg_layer::debug()) {
+                std::fprintf(stderr,
+                    "[openfg] swapchain present timing flags failed (%d); "
+                    "retrying without\n", static_cast<int>(result));
+            }
+            requestPresentTiming = false;
+            requestPresentWait2 = false;
+            modified.flags &= ~addedPresentFlags;
+            result = data->fns.createSwapchain(device, &modified, allocator, swapchain);
+        }
         if (result != VK_SUCCESS) {
             if (hiddenReady) {
                 if (hidden.fns.deviceWaitIdle)
@@ -757,6 +1054,94 @@ namespace {
                 destroyHiddenResources(hidden);
             }
             return result;
+        }
+
+        bool presentTimingEnabled{false};
+        const bool presentWait2Enabled = requestPresentWait2 && data->fns.presentWait2;
+        VkTimeDomainKHR timingDomain{VK_TIME_DOMAIN_MAX_ENUM_KHR};
+        uint64_t timingDomainId{};
+        if (requestPresentTiming && data->fns.presentTimingExt) {
+            bool ready = true;
+            if (data->fns.setSwapchainPresentTimingQueueSize &&
+                data->fns.getSwapchainTimingProperties &&
+                data->fns.getSwapchainTimeDomainProperties) {
+                const VkResult queueResult =
+                    data->fns.setSwapchainPresentTimingQueueSize(
+                        device, *swapchain, 128);
+                if (queueResult != VK_SUCCESS) {
+                    ready = false;
+                    if (openfg_layer::debug()) {
+                        std::fprintf(stderr,
+                            "[openfg] present timing queue size failed (%d)\n",
+                            static_cast<int>(queueResult));
+                    }
+                }
+            } else {
+                ready = false;
+            }
+            if (ready) {
+                VkSwapchainTimeDomainPropertiesEXT query{};
+                query.sType =
+                    VK_STRUCTURE_TYPE_SWAPCHAIN_TIME_DOMAIN_PROPERTIES_EXT;
+                uint64_t domainsCounter{0};
+                if (data->fns.getSwapchainTimeDomainProperties(device,
+                        *swapchain, &query, &domainsCounter) == VK_SUCCESS &&
+                    query.timeDomainCount > 0) {
+                    std::vector<VkTimeDomainKHR> domains(query.timeDomainCount);
+                    std::vector<uint64_t> ids(query.timeDomainCount);
+                    VkSwapchainTimeDomainPropertiesEXT properties{};
+                    properties.sType =
+                        VK_STRUCTURE_TYPE_SWAPCHAIN_TIME_DOMAIN_PROPERTIES_EXT;
+                    properties.timeDomainCount = query.timeDomainCount;
+                    properties.pTimeDomains = domains.data();
+                    properties.pTimeDomainIds = ids.data();
+                    if (data->fns.getSwapchainTimeDomainProperties(device,
+                            *swapchain, &properties, &domainsCounter) ==
+                        VK_SUCCESS) {
+                        auto choose = [&](VkTimeDomainKHR wanted) -> bool {
+                            for (uint32_t i = 0; i < properties.timeDomainCount;
+                                 i++) {
+                                if (domains[i] == wanted) {
+                                    timingDomain = domains[i];
+                                    timingDomainId = ids[i];
+                                    return true;
+                                }
+                            }
+                            return false;
+                        };
+                        const bool chosen =
+                            choose(VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR) ||
+                            choose(VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR) ||
+                            choose(VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT) ||
+                            choose(VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT) ||
+                            (properties.timeDomainCount > 0 &&
+                                (timingDomain = domains[0],
+                                    timingDomainId = ids[0], true));
+                        if (chosen) {
+                            presentTimingEnabled = true;
+                        }
+                        if (openfg_layer::debug()) {
+                            std::fprintf(stderr,
+                                "[openfg] present timing domains=%u chosen=%d id=%llu:",
+                                properties.timeDomainCount,
+                                static_cast<int>(timingDomain),
+                                static_cast<unsigned long long>(timingDomainId));
+                            for (uint32_t i = 0; i < properties.timeDomainCount;
+                                 i++) {
+                                std::fprintf(stderr, " %d#%llu",
+                                    static_cast<int>(domains[i]),
+                                    static_cast<unsigned long long>(ids[i]));
+                            }
+                            std::fprintf(stderr, "\n");
+                        }
+                    }
+                }
+            }
+            if (!presentTimingEnabled && openfg_layer::debug()) {
+                std::fprintf(stderr,
+                    "[openfg] present timing unavailable on swapchain; "
+                    "using legacy present wait\n");
+            }
         }
 
         uint32_t count{0};
@@ -828,6 +1213,11 @@ namespace {
         info.extent = modified.imageExtent;
         info.queueFamily = presentFamily;
         info.images = std::move(images);
+        info.presentTiming = presentTimingEnabled;
+        info.presentWait2 = presentWait2Enabled;
+        info.timingDomain = timingDomain;
+        info.timingDomainId = timingDomainId;
+        info.timingStages = presentTimingStages;
         openfg_layer::addSwapchain(data->fns, info);
         return VK_SUCCESS;
     }

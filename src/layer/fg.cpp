@@ -727,6 +727,11 @@ namespace {
         double reportCopyMs{};
         double reportPresentMs{};
         uint64_t reportPathSamples{};
+        uint64_t timingPropsCounter{};
+        uint64_t timingRefreshDuration{};
+        uint64_t timingRefreshInterval{};
+        bool timingStageLogged{};
+        bool timingErrorLogged{};
 
         // Totals since the first present, reported every 30 seconds and at
         // device teardown. These survive swapchain recreation.
@@ -2141,6 +2146,8 @@ void destroyDevice(VkDevice device) {
 
 std::atomic<uint64_t> g_presentIdCounter{0};
 
+std::atomic<bool> g_timingQueueFallbackLogged{false};
+
 VkResult presentNext(
     const LayerDeviceFns& fns,
     VkQueue queue,
@@ -2154,15 +2161,107 @@ VkResult presentNext(
         openfg_layer::OptionalQueueLock queueLock;
         return next(queue, presentInfo);
     };
-    if (!fns.presentId || !info || info->swapchainCount == 0)
+    if (!info || info->swapchainCount == 0)
         return forward(info);
 
-    // If the application already supplies present IDs, leave them alone.
+    bool appSuppliesPresentId{false};
+    bool appSuppliesTiming{false};
     for (const auto* p = static_cast<const VkBaseInStructure*>(info->pNext);
          p; p = p->pNext) {
-        if (p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR)
-            return forward(info);
+        if (p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR ||
+            p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR) {
+            appSuppliesPresentId = true;
+        } else if (p->sType ==
+            VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT) {
+            appSuppliesTiming = true;
+        }
     }
+
+    const SwapchainInfo* swapInfo{};
+    if (info->swapchainCount == 1 && info->pSwapchains &&
+        (fns.presentTimingExt || fns.presentWait2)) {
+        const auto it = g_swapchains.find(info->pSwapchains[0]);
+        if (it != g_swapchains.end() &&
+            (it->second.presentTiming || it->second.presentWait2)) {
+            swapInfo = &it->second;
+        }
+    }
+    if (swapInfo && (appSuppliesPresentId || appSuppliesTiming)) {
+        // The application already owns one of our extension chains; leave it
+        // alone and fall back to its own timing policy.
+        return forward(info);
+    }
+
+    if (swapInfo && swapInfo->presentTiming) {
+        const uint64_t id =
+            g_presentIdCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+        VkPresentId2KHR idInfo{};
+        idInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+        idInfo.pNext = const_cast<void*>(info->pNext);
+        idInfo.swapchainCount = 1;
+        idInfo.pPresentIds = &id;
+
+        VkPresentTimingInfoEXT timingInfo{};
+        timingInfo.sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT;
+        timingInfo.timeDomainId = swapInfo->timingDomainId;
+        timingInfo.presentStageQueries =
+            appPresentId ? swapInfo->timingStages : 0;
+        VkPresentTimingsInfoEXT timingsInfo{};
+        timingsInfo.sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT;
+        timingsInfo.pNext = const_cast<void*>(info->pNext);
+        timingsInfo.swapchainCount = 1;
+        timingsInfo.pTimingInfos = &timingInfo;
+
+        VkPresentInfoKHR copy = *info;
+        if (appPresentId) {
+            idInfo.pNext = &timingsInfo;
+            copy.pNext = &idInfo;
+        } else {
+            copy.pNext = &idInfo;
+        }
+
+        VkResult result = forward(&copy);
+        if (result == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT) {
+            if (!g_timingQueueFallbackLogged.exchange(true) &&
+                activeConfig().debug) {
+                logLine("%s present timing: results queue full; retrying "
+                    "without timing query\n", TAG);
+            }
+            result = forward(info);
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+                return result;
+            if (appPresentId)
+                *appPresentId = 0;
+            return result;
+        }
+        if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+            appPresentId) {
+            *appPresentId = id;
+        }
+        return result;
+    }
+
+    if (swapInfo && swapInfo->presentWait2 && fns.presentWait2 &&
+        fns.waitForPresent2) {
+        const uint64_t id =
+            g_presentIdCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+        VkPresentId2KHR idInfo{};
+        idInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+        idInfo.pNext = const_cast<void*>(info->pNext);
+        idInfo.swapchainCount = 1;
+        idInfo.pPresentIds = &id;
+        VkPresentInfoKHR copy = *info;
+        copy.pNext = &idInfo;
+        const VkResult result = forward(&copy);
+        if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+            appPresentId) {
+            *appPresentId = id;
+        }
+        return result;
+    }
+
+    if (!fns.presentId || appSuppliesPresentId)
+        return forward(info);
 
     uint64_t singleId{};
     std::vector<uint64_t> ids;
@@ -2187,7 +2286,295 @@ VkResult presentNext(
     return forward(&copy);
 }
 
+uint64_t steadyNs(std::chrono::steady_clock::time_point point) {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            point.time_since_epoch()).count());
+}
+
+bool convertPresentStageTime(
+    const FgState& state,
+    const LayerDeviceFns& fns,
+    VkTimeDomainKHR domain,
+    uint64_t domainId,
+    VkPresentStageFlagsEXT stage,
+    uint64_t raw,
+    uint64_t* outNs
+) {
+    if (!raw || !outNs)
+        return false;
+    if (domain == VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR ||
+        domain == VK_TIME_DOMAIN_CLOCK_MONOTONIC_EXT) {
+        *outNs = raw;
+        return true;
+    }
+    if (!fns.getCalibratedTimestamps ||
+        (domain != VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT &&
+         domain != VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT)) {
+        return false;
+    }
+    VkSwapchainCalibratedTimestampInfoEXT swapchainInfo{};
+    swapchainInfo.sType =
+        VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT;
+    swapchainInfo.swapchain = state.swapchain;
+    swapchainInfo.presentStage =
+        domain == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT ? stage : 0;
+    swapchainInfo.timeDomainId = domainId;
+    VkCalibratedTimestampInfoKHR infos[2]{};
+    infos[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    infos[0].timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+    infos[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    infos[1].pNext = &swapchainInfo;
+    infos[1].timeDomain = domain;
+    uint64_t timestamps[2]{};
+    uint64_t maxDeviation{};
+    if (fns.getCalibratedTimestamps(fns.device, 2, infos, timestamps,
+            &maxDeviation) != VK_SUCCESS || timestamps[0] == 0 ||
+        timestamps[1] == 0) {
+        return false;
+    }
+    const int64_t offset =
+        static_cast<int64_t>(timestamps[0]) - static_cast<int64_t>(timestamps[1]);
+    *outNs = static_cast<uint64_t>(static_cast<int64_t>(raw) + offset);
+    return true;
+}
+
 void pollPresentLatency(FgState& state, const LayerDeviceFns& fns) {
+    const auto swapIt = g_swapchains.find(state.swapchain);
+    const SwapchainInfo* swapInfo =
+        swapIt != g_swapchains.end() ? &swapIt->second : nullptr;
+    const bool presentTiming = fns.presentTimingExt && swapInfo &&
+        swapInfo->presentTiming;
+    if (presentTiming && fns.getPastPresentationTiming) {
+        if (fns.getSwapchainTimingProperties) {
+            VkSwapchainTimingPropertiesEXT properties{};
+            properties.sType =
+                VK_STRUCTURE_TYPE_SWAPCHAIN_TIMING_PROPERTIES_EXT;
+            uint64_t counter{};
+            if (fns.getSwapchainTimingProperties(fns.device, state.swapchain,
+                    &properties, &counter) == VK_SUCCESS &&
+                (counter != state.adaptive.timingPropsCounter ||
+                 properties.refreshDuration !=
+                     state.adaptive.timingRefreshDuration ||
+                 properties.refreshInterval !=
+                     state.adaptive.timingRefreshInterval)) {
+                state.adaptive.timingPropsCounter = counter;
+                state.adaptive.timingRefreshDuration =
+                    properties.refreshDuration;
+                state.adaptive.timingRefreshInterval =
+                    properties.refreshInterval;
+                if (properties.refreshDuration > 0) {
+                    const double refreshMs =
+                        static_cast<double>(properties.refreshDuration) / 1e6;
+                    const double intervalMs =
+                        static_cast<double>(properties.refreshInterval) / 1e6;
+                    const char* mode =
+                        properties.refreshInterval == 0 ? "VRR unknown" :
+                        properties.refreshInterval == UINT64_MAX ? "VRR" :
+                        (properties.refreshInterval ==
+                                properties.refreshDuration ? "FRR" : "variable");
+                    logLine("%s present timing: refresh %.3f ms, "
+                        "interval %.3f ms (%s, refresh %.2f Hz)\n",
+                        TAG, refreshMs, intervalMs, mode,
+                        refreshMs > 0.0 ? 1000.0 / refreshMs : 0.0);
+                }
+            }
+        }
+
+        if (!state.adaptive.pendingPresents.empty() &&
+            fns.getPastPresentationTiming) {
+            constexpr uint32_t kMaxResults = 32;
+            constexpr uint32_t kMaxStages = 4;
+            std::array<VkPresentStageTimeEXT, kMaxResults * kMaxStages>
+                stageTimes{};
+            std::array<VkPastPresentationTimingEXT, kMaxResults> timings{};
+            for (uint32_t i = 0; i < kMaxResults; i++) {
+                timings[i].sType =
+                    VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT;
+                timings[i].presentStageCount = kMaxStages;
+                timings[i].pPresentStages = &stageTimes[i * kMaxStages];
+            }
+            VkPastPresentationTimingInfoEXT query{};
+            query.sType =
+                VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT;
+            query.swapchain = state.swapchain;
+            VkPastPresentationTimingPropertiesEXT resultProperties{};
+            resultProperties.sType =
+                VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT;
+            resultProperties.presentationTimingCount = kMaxResults;
+            resultProperties.pPresentationTimings = timings.data();
+            const VkResult queryResult = fns.getPastPresentationTiming(
+                fns.device, &query, &resultProperties);
+            if (queryResult != VK_SUCCESS && queryResult != VK_INCOMPLETE) {
+                if (!state.adaptive.timingErrorLogged) {
+                    state.adaptive.timingErrorLogged = true;
+                    logLine("%s present timing: query failed (%d)\n", TAG,
+                        static_cast<int>(queryResult));
+                }
+            } else {
+                for (uint32_t i = 0;
+                     i < resultProperties.presentationTimingCount; i++) {
+                    const auto& entry = timings[i];
+                    if (entry.presentId == 0)
+                        continue;
+                    auto pendingIt = std::find_if(
+                        state.adaptive.pendingPresents.begin(),
+                        state.adaptive.pendingPresents.end(),
+                        [&](const auto& item) {
+                            return item.first == entry.presentId;
+                        });
+                    if (pendingIt == state.adaptive.pendingPresents.end())
+                        continue;
+                    if (!entry.reportComplete)
+                        continue;
+                    const uint64_t submitted = steadyNs(pendingIt->second);
+                    uint64_t queueEnd{};
+                    uint64_t dequeued{};
+                    uint64_t firstPixelOut{};
+                    uint64_t firstPixelVisible{};
+                    for (uint32_t sIdx = 0;
+                         sIdx < entry.presentStageCount && sIdx < kMaxStages;
+                         sIdx++) {
+                        const auto& stage = entry.pPresentStages[sIdx];
+                        if (!stage.time)
+                            continue;
+                        switch (stage.stage) {
+                            case VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT:
+                                queueEnd = stage.time;
+                                break;
+                            case VK_PRESENT_STAGE_REQUEST_DEQUEUED_BIT_EXT:
+                                dequeued = stage.time;
+                                break;
+                            case VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT:
+                                firstPixelOut = stage.time;
+                                break;
+                            case VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT:
+                                firstPixelVisible = stage.time;
+                                break;
+                            default:
+                                break;
+                        }
+                    }
+                    struct StageCandidate {
+                        VkPresentStageFlagsEXT stage;
+                        uint64_t raw;
+                    };
+                    const std::array<StageCandidate, 4> candidates{{
+                        { VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT,
+                            firstPixelVisible },
+                        { VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT,
+                            firstPixelOut },
+                        { VK_PRESENT_STAGE_REQUEST_DEQUEUED_BIT_EXT, dequeued },
+                        { VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT,
+                            queueEnd }
+                    }};
+                    std::array<bool, 4> valid{};
+                    std::array<uint64_t, 4> monotonicTimes{};
+                    for (size_t c = 0; c < candidates.size(); c++) {
+                        const auto& candidate = candidates[c];
+                        if (!candidate.raw)
+                            continue;
+                        uint64_t monotonic{};
+                        if (!convertPresentStageTime(state, fns,
+                                entry.timeDomain, entry.timeDomainId,
+                                candidate.stage, candidate.raw, &monotonic)) {
+                            continue;
+                        }
+                        if (monotonic < submitted ||
+                            monotonic - submitted >= 10ULL * 1000 * 1000 * 1000) {
+                            continue;
+                        }
+                        valid[c] = true;
+                        monotonicTimes[c] = monotonic;
+                    }
+                    bool recorded = false;
+                    VkPresentStageFlagsEXT chosenStage{};
+                    uint64_t chosenRaw{};
+                    double chosenLatencyMs{};
+                    for (size_t c = 0; c < candidates.size(); c++) {
+                        if (!valid[c])
+                            continue;
+                        // A later stage cannot complete before an earlier
+                        // stage that reported a valid timestamp.
+                        bool ordered = true;
+                        for (size_t later = c + 1; later < candidates.size();
+                             later++) {
+                            if (valid[later] &&
+                                monotonicTimes[later] > monotonicTimes[c]) {
+                                ordered = false;
+                                break;
+                            }
+                        }
+                        if (!ordered)
+                            continue;
+                        chosenStage = candidates[c].stage;
+                        chosenRaw = candidates[c].raw;
+                        chosenLatencyMs =
+                            (static_cast<double>(monotonicTimes[c]) -
+                             static_cast<double>(submitted)) / 1e6;
+                        recorded = true;
+                        break;
+                    }
+                    if (!state.adaptive.timingStageLogged && chosenRaw) {
+                        state.adaptive.timingStageLogged = true;
+                        logLine("%s present timing sample: id=%llu "
+                            "domain=%d#%llu stage=0x%x raw=%llu "
+                            "queue_end=%llu dequeued=%llu pixel_out=%llu "
+                            "visible=%llu latency=%.3f ms\n", TAG,
+                            static_cast<unsigned long long>(entry.presentId),
+                            static_cast<int>(entry.timeDomain),
+                            static_cast<unsigned long long>(entry.timeDomainId),
+                            static_cast<unsigned>(chosenStage),
+                            static_cast<unsigned long long>(chosenRaw),
+                            static_cast<unsigned long long>(queueEnd),
+                            static_cast<unsigned long long>(dequeued),
+                            static_cast<unsigned long long>(firstPixelOut),
+                            static_cast<unsigned long long>(firstPixelVisible),
+                            chosenLatencyMs);
+                    }
+                    if (recorded) {
+                        state.adaptive.presentLatencies.push_back(chosenLatencyMs);
+                        if (g_benchmark.recorder)
+                            g_benchmark.recorder->observePresentLatency(
+                                chosenLatencyMs);
+                    }
+                    state.adaptive.pendingPresents.erase(pendingIt);
+                }
+            }
+        }
+        while (state.adaptive.pendingPresents.size() > 64)
+            state.adaptive.pendingPresents.pop_front();
+        return;
+    }
+
+    if (swapInfo && swapInfo->presentWait2 && fns.presentWait2 &&
+        fns.waitForPresent2) {
+        const auto now = std::chrono::steady_clock::now();
+        while (!state.adaptive.pendingPresents.empty()) {
+            const auto [id, submitted] = state.adaptive.pendingPresents.front();
+            VkPresentWait2InfoKHR waitInfo{};
+            waitInfo.sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR;
+            waitInfo.presentId = id;
+            waitInfo.timeout = 0;
+            const VkResult result =
+                fns.waitForPresent2(fns.device, state.swapchain, &waitInfo);
+            if (result == VK_TIMEOUT)
+                break;
+            if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+                const double latencyMs =
+                    std::chrono::duration<double, std::milli>(
+                        now - submitted).count();
+                state.adaptive.presentLatencies.push_back(latencyMs);
+                if (g_benchmark.recorder)
+                    g_benchmark.recorder->observePresentLatency(latencyMs);
+            }
+            state.adaptive.pendingPresents.pop_front();
+        }
+        while (state.adaptive.pendingPresents.size() > 8)
+            state.adaptive.pendingPresents.pop_front();
+        return;
+    }
+
     if (!fns.presentId || !fns.waitForPresent || state.failed)
         return;
     const auto now = std::chrono::steady_clock::now();
@@ -2588,8 +2975,11 @@ VkResult present(
     }
     if (config.presentTiming && !state->timingLogged) {
         state->timingLogged = true;
-        logLine("%s present timing: %s (id=%d wait=%p)\n", TAG,
-            fns.presentId ? "enabled" : "unsupported",
+        logLine("%s present timing: ext=%d legacy=%d wait2=%d "
+            "(id=%d wait=%p)\n", TAG,
+            static_cast<int>(fns.presentTimingExt),
+            static_cast<int>(fns.presentId),
+            static_cast<int>(fns.presentWait2),
             static_cast<int>(fns.presentId),
             reinterpret_cast<void*>(fns.waitForPresent));
     }

@@ -43,6 +43,7 @@ namespace {
         VkPresentModeKHR requestedPresentMode{VK_PRESENT_MODE_FIFO_KHR};
         unsigned minSourceFps{0};
         bool latencyGovernor{false};
+        bool presentTiming{false};
         uint32_t multiplier{2};
         bool performance{true};
         uint32_t frames{24};
@@ -171,7 +172,7 @@ namespace {
             << "min_source_fps = " << settings.minSourceFps << "\n"
             << "latency_governor = "
             << (settings.latencyGovernor ? "true" : "false") << "\n"
-            << "present_timing = false\n"
+            << "present_timing = " << (settings.presentTiming ? "true" : "false") << "\n"
             << "benchmark = false\n"
             << "debug = true\n";
         writeFile(configPath, config.str());
@@ -788,6 +789,9 @@ namespace {
             } else if (arg == "--latency-governor" && i + 1 < argc) {
                 settings.latencyGovernor =
                     std::string_view(argv[++i]) != "0";
+            } else if (arg == "--present-timing" && i + 1 < argc) {
+                settings.presentTiming =
+                    std::string_view(argv[++i]) != "0";
             } else if (arg == "--multiplier" && i + 1 < argc) {
                 settings.multiplier = static_cast<uint32_t>(std::clamp(
                     std::atoi(argv[++i]), 2, 4));
@@ -819,6 +823,7 @@ int main(int argc, char** argv) {
             "[--present-mode keep|mailbox] "
             "[--request-present-mode fifo|fifo-relaxed|immediate] "
             "[--min-source-fps N] [--latency-governor 0|1] "
+            "[--present-timing 0|1] "
             "[--multiplier 2|3|4] [--frames N] [--size W H]\n",
             argv[0]);
         return 2;

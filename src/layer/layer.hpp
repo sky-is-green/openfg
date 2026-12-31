@@ -24,6 +24,7 @@ struct LayerDeviceFns {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties getQueueFamilyProperties{};
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR getSurfaceSupport{};
     PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR getSurfaceCapabilities{};
+    PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR getSurfaceCapabilities2{};
     PFN_vkGetPhysicalDeviceSurfacePresentModesKHR getSurfacePresentModes{};
 
     PFN_vkCreateSwapchainKHR createSwapchain{};
@@ -33,6 +34,12 @@ struct LayerDeviceFns {
     PFN_vkWaitForPresentKHR waitForPresent{};
     PFN_vkGetDeviceQueue getDeviceQueue{};
     PFN_vkGetDeviceQueue2 getDeviceQueue2{};
+    PFN_vkWaitForPresent2KHR waitForPresent2{};
+    PFN_vkSetSwapchainPresentTimingQueueSizeEXT setSwapchainPresentTimingQueueSize{};
+    PFN_vkGetSwapchainTimingPropertiesEXT getSwapchainTimingProperties{};
+    PFN_vkGetSwapchainTimeDomainPropertiesEXT getSwapchainTimeDomainProperties{};
+    PFN_vkGetPastPresentationTimingEXT getPastPresentationTiming{};
+    PFN_vkGetCalibratedTimestampsKHR getCalibratedTimestamps{};
     /// Stamps the loader dispatch pointer on queues and command buffers
     /// created by the layer below the loader's trampoline. Without it,
     /// layers lower in the chain (for example Khronos validation) cannot
@@ -79,6 +86,8 @@ struct LayerDeviceFns {
     bool externalSemaphoreFd{};
     bool externalDmaBuf{};
     bool presentId{};
+    bool presentTimingExt{};
+    bool presentWait2{};
     bool timelineSemaphore{};
 };
 
@@ -107,6 +116,12 @@ struct SwapchainInfo {
     std::string displayCard;
     uint32_t displayConnectorId{};
     uint32_t displayCrtcId{};
+    /// VK_EXT_present_timing state for this swapchain.
+    bool presentTiming{};
+    bool presentWait2{};
+    VkTimeDomainKHR timingDomain{VK_TIME_DOMAIN_MAX_ENUM_KHR};
+    uint64_t timingDomainId{};
+    VkPresentStageFlagsEXT timingStages{};
 };
 
 bool enabled();

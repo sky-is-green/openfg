@@ -57,6 +57,14 @@ Near term (layer and control panel):
 - [x] Opt-in present-mode experiment (`present_mode = "mailbox"` rewrites
       FIFO/FIFO_RELAXED/IMMEDIATE to MAILBOX when supported; headless-tested,
       live cadence comparison on a FIFO workload still pending).
+- [x] Present-timing backend prototype: transparently prefers
+      `VK_EXT_present_timing` + `VK_KHR_present_id2`/`calibrated_timestamps`,
+      falls back to `VK_KHR_present_wait2` and legacy `present_wait`, logs
+      refresh/VRR and per-stage samples, and adds `OPENFG_PRESENT_API` A/B.
+      Local vkcube timing/wait2/legacy p50 ~42 ms; GravityMark XWayland exposes
+      only queue-end/request-dequeued stages (RADV request-dequeued timestamp
+      rejected) and wait2 matches legacy 16.66 ms. Headless validation covers
+      both timing and wait2 paths.
 - [x] Opt-in minimum-source-fps floor and fence-driven latency governor
       experiment (unit and headless tested; live threshold tuning pending).
 - [x] Opt-in FSR3-style inpainting experiment (`OPENFG_INPAINT=1`): synthetic

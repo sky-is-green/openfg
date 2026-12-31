@@ -15,6 +15,33 @@ Frame generation has three different costs, and they should not be mixed:
 
 `present_timing` is opt-in because enabling present IDs can make the
 compositor pace presents. It is a measurement mode, not a normal-play setting.
+The layer now prefers `VK_EXT_present_timing` (with `VK_KHR_present_id2` and
+`VK_KHR_calibrated_timestamps`) when supported, then `VK_KHR_present_wait2`,
+then the legacy `VK_KHR_present_id`/`VK_KHR_present_wait` path. All are
+transparently enabled by the layer only while `present_timing = true`;
+`OPENFG_PRESENT_API=timing|wait2|legacy` forces one path for A/B tests.
+
+Local probes on the RX 7900 XT / Wayland setup:
+- **vkcube 640x360, Wayland, FIFO:** `VK_EXT_present_timing` exposes
+  `IMAGE_FIRST_PIXEL_OUT` and measures p50 ~42.0 ms (p95 ~42.1 ms), matching
+  `VK_KHR_present_wait2` (p50 ~42.4 ms) and legacy `present_wait` (p50
+  ~42.4 ms). It also reports `refreshDuration = 6.058 ms` (165.08 Hz) and
+  `refreshInterval = 0` (VRR unknown) on this compositor.
+- **GravityMark 640x360, XWayland, FIFO:** the surface exposes only
+  `QUEUE_OPERATIONS_END` and `REQUEST_DEQUEUED`; RADV's `REQUEST_DEQUEUED`
+  timestamps did not convert to a valid time relative to submission (negative
+  latency), so the layer rejects them and falls back to queue-operations-end
+  (~3 ms p50, not display-complete). `wait2` matches legacy here: 16.66 vs
+  16.67 ms p50. This is a stage-availability limitation of the current XWayland
+  surface, not a timing failure; `wait2` remains the useful fallback there.
+- Headless validation tests cover the present-timing configuration and the
+  forced `wait2` path (`layer_headless_present_timing` and
+  `layer_headless_present_timing_wait2`) with zero Khronos validation
+  errors/warnings; the headless surface has no present-timing extension
+  support, so it exercises the wait2 fallback. The `VK_EXT_present_timing`
+  swapchain path itself was run on the real Wayland/XWayland surfaces in local
+  vkcube/GravityMark sessions; its validation output introduced no new VUIDs
+  beyond the layer's pre-existing API-1.0/backend-image diagnostics on vkcube.
 
 ## Measured example
 
