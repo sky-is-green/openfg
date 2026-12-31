@@ -111,9 +111,12 @@ Near term (layer and control panel):
       the worker with one share between each present. Carries common
       DXVK/Proton present chains, drains on app acquire, and passes headless
       Khronos validation for 2x/3x/4x. Live Spyro at 60 fps with MAILBOX
-      reported visibly smoother motion including fast camera movement; default
-      remains inline pending an isolated MAILBOX-only A/B, live 3x/4x tests,
-      longer sessions and VRR/teardown validation.
+      reported visibly smoother motion including fast camera movement. A local
+      throttled-vkcube trace confirms unpaced MAILBOX bursts all frames per
+      source frame (0.01–0.09 ms) while paced spreads 30 fps 2x/3x/4x to
+      16.7/11.2/8.4 ms gaps (and 60 fps 2x/4x to 8.4/4.2 ms) at equal app and
+      presented rates. Default remains inline pending an isolated live
+      MAILBOX-only A/B, longer sessions and VRR/teardown validation.
 - [ ] Reduce start/stop churn and improve frame pacing further; asynchronous
       GPU-work offload and broader live pacing measurements remain open.
 - [ ] HDR and automatic VRR-aware pacing policies.

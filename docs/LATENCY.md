@@ -166,6 +166,16 @@ contribution. Longer sessions/VRR/teardown tests remain before considering a
 default change; 3x/4x have headless validation but still need live game
 testing.
 
+Local simulated-source cadence check (vkcube 640x360, `generator = "blend"`,
+MAILBOX, a temporary source-rate throttle and present-call trace used only for
+this experiment): with the source throttled to 30 fps, 2x/3x/4x unpaced
+MAILBOX submits all frames of a source frame in a 0.01–0.09 ms burst, while
+paced presentation spreads them to 16.7 / 11.2 / 8.4 ms median gaps (first to
+last present span 16.7 / 22.4 / 25.2 ms). At 60 fps, 2x/4x paced gaps are
+8.4 / 4.2 ms. App and presented rates matched the unpaced run in every case
+(30 → 60/90/120 fps and 60 → 120/240 fps), confirming the paced holds follow
+`source_interval / (generated + 1)` without changing throughput.
+
 ### Live layer observations
 
 Real-game runs on the 165 Hz / RX 7900 XT / Wayland setup on 2026-12-31:
