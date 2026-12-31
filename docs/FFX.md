@@ -274,6 +274,27 @@ Given the localized synthetic gains, the extra ~118 MB scratch at 1440p and
 the small frame cost, it stays opt-in (`OPENFG_INPAINT=1`) and off by default
 pending a clearer real-game benefit.
 
+## Low-frame-rate live observations
+
+Spyro at a 30 fps source cap was used to test 3x/4x quality:
+
+- **3x with FFX** (performance and full-resolution) showed significant
+  camera-pan ghosting; it remained with paced presentation disabled, so the
+  new pacing sequence was not the cause.
+- **3x with full-resolution `flow`** reduced the ghosting significantly, but
+  camera pans still showed residual ghosting.
+- **`OPENFG_INPAINT=1`** made no material difference to that pan ghosting.
+- **2x with full-resolution `flow`** at 30 fps was much cleaner and left only
+  barely detectable pan ghosting, so the 30 fps source-pair motion itself is
+  the limiting factor and 3x amplifies it.
+
+On a doubled-motion synthetic pan, the existing variants only moved PSNR by
+about 0.1 dB: occlusion/bidirectional +0.10–0.15 dB for +0.2–0.5 ms, and
+inpainting +0.09–0.10 dB for +0.03 ms. That is not enough to justify enabling
+them for this case. For now, 2x at 60 fps (or native high fps) remains the
+quality recommendation; 3x/4x at a 30 fps source is an experimental
+quality/latency trade-off rather than a clean default.
+
 ## Licensing
 
 The project remains MIT. FidelityFX OF is AMD MIT code and is not clean-room

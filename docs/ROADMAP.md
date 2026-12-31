@@ -63,6 +63,11 @@ Near term (layer and control panel):
       occlusion gains and headless validation pass; live Spyro at 60 fps is
       stable with no obvious artifacts, but the visible benefit is subtle, so
       it remains off by default and needs occlusion-heavy game comparisons.
+- [x] Low-fps multiplier experiment on Spyro at 30 fps: FFX 3x ghosts on camera
+      pans (paced and unpaced, half/full-res); full-res `flow` 3x improves it
+      substantially but leaves residual pan ghosting; inpainting/occlusion
+      modes add little; 2x flow is much cleaner, showing the 30 fps source pair
+      itself is the limit. 3x/4x at 30 fps remains experimental.
 - [x] Opt-in FFX search experiments: static-block early-out (`16` is lossless
       on synthetic scenes, `128` is too aggressive) and packed int16 SAD
       (`OPENFG_SAD_INT16=1`, no PSNR change, ~20% faster at 720p synthetic).
