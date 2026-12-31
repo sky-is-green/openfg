@@ -1,0 +1,161 @@
+# Roadmap
+
+This is the working checklist for OpenFG. Checked items are implemented and tested where noted; unchecked items remain open. Hardware validation and research items are tracked separately below.
+
+Near term (layer and control panel):
+
+- [x] Per-game profiles: process-named full configs, GUI save dialog.
+- [x] Status tray: atomic layer status JSON, generating/idle/stale icon and
+      autostart.
+- [x] Live runtime control, translucent OSD, tray overlay/pause actions and
+      user-assignable GlobalShortcuts portal hotkeys.
+- [x] Click-to-window live attach, automatic saved-games list and right-click
+      per-game/video profile setup; activation gate on/off toggle.
+- [x] Removed the manual `[processes]` application filter; auto-start is now
+      driven by saved games, detected video players and profiles.
+- [x] Automatic video-player detection, video profile defaults and per-game
+      video mode; non-Vulkan windows are rejected with a clear message.
+- [x] Customizable in-game overlay bar: position, margin, opacity, scale,
+      built-in fonts, detail level and selectable items with live apply;
+      stable idle/restart rendering.
+- [x] Single-instance control panel with OSD child/command routing and clean
+      OSD close/reopen lifecycle.
+- [x] Overlay hardening: graphics-queue fallback and automated layout,
+      theme parsing and rendering tests.
+- [ ] Vulkan validation-layer smoke pass. The Khronos validation layer is now
+      available locally, but loading it below the implicit OpenFG layer crashed
+      in the validation layer when OpenFG issued internal Vulkan calls; an
+      isolated validation run or layer-order fix remains open.
+- [x] CLI runtime parity: attach/detach and overlay layout/theme commands in
+      `openfg-cli control`.
+- [x] Profile templates, overlay layout/theme fields in the profile editor
+      and shareable profile export/import (`.openfg-profile.json`).
+- [x] Local diagnostics/support bundle with file preview, optional
+      config/log/benchmark inclusion, redaction options and SHA-256 manifest.
+- [x] Optional read-only Steam/Proton library scan for saved-game process
+      discovery with confirmation-only adds and anti-cheat warnings.
+- [ ] Saved-game/profile polish: migrate legacy include-list entries (or
+      offer automatic profile creation).
+- [x] Overlay extras: single-line compact bar/preset, user-made theme files,
+      frametime graph and p50/p95/p99/jitter/ratio/1%/0.1% low telemetry
+      items; dynamic visual preview in the control panel and profile editor.
+- [ ] More overlay extras: custom TTF fonts, item ordering/per-item detail
+      and optional GPU/CPU metrics.
+- [x] Benchmark/telemetry mode: live p50/p95/p99, 1%/0.1% lows, jitter,
+      overhead, per-mode buckets, CSV/JSON export and partial checkpoints.
+- [x] Fractional adaptive pacing: auto display-refresh fill target, clamped
+      fractional fill, fill-aware gate with hysteresis, bounded deferred
+      credit and a Refresh fill preset.
+- [x] Hidden extra images for sRGB swapchains keep `vkGetSwapchainImagesKHR`
+      at the application-visible count and route hidden acquire indices into
+      the layer's spare-image pool, avoiding Path of Exile 2's
+      swapchain-count crash while keeping steady generated frames.
+- [x] Read-only DRM VRR capability/enabled detection in status, benchmark
+      metadata and UI; fixed-refresh cadence hint is suppressed under VRR.
+- [ ] Auto-tune the gate and multiplier from display refresh and frame time.
+- [ ] Reduce start/stop churn and improve frame pacing.
+- [ ] HDR and automatic VRR-aware pacing policies.
+- [ ] Compatibility profiles: community-tested per-game recommendations.
+
+Packaging and QA:
+
+- [x] Add `scripts/uninstall-local.sh` (preserves user data by default,
+      `--purge` removes config/state/runtime data).
+- [ ] Validate on NVIDIA, Intel and RDNA1/RDNA2; HDR/10-bit swapchains,
+      multi-monitor, Wayland/X11 and separate present queue families.
+- [x] `openfg-cli doctor` installation/config/layer/profile/status check and
+      `0.2.0` version bump.
+- [x] Local installer stages files and atomically replaces the installed
+      library, so reinstall/running Vulkan apps cannot be crashed by an
+      in-place overwrite of the mapped `libopenfg-layer.so`.
+- [ ] Publish AUR and Flatpak packages; verify `packaging/PKGBUILD` in a clean
+      chroot/container.
+
+Companion scaler:
+
+- [x] PipeWire ScreenCast capture (window/monitor), DMA-BUF import,
+      shared-memory fallback, restore-token persistence.
+- [x] FSR1 EASU/RCAS and SDL3 windowed/fullscreen presentation.
+- [x] Headless capture/present, RGBA dump and GPU pass timestamps.
+- [x] Click-through, non-focusable Wayland and X11 overlay, plus fullscreen
+      `--monitor` selection (X11 and Wayland).
+- [x] Native `--filter passthrough` reference.
+- [x] Real-game window validation and focus/keyboard/click-through check
+      (user-verified on Spyro/KWin Wayland; 164.8 fps over 197 s); broader
+      capture-overhead comparisons remain.
+- [x] Gamescope-style nested-compositor backend prototype (parked,
+      developer-only, not installed by default): Gamescope 3.17.4 patch
+      (`tools/scaler-gamescope/gamescope-3.17.4-openfg.patch`) and
+      `libopenfg_gamescope_upscaler.so` adding `--filter openfg` with the
+      OpenFG hybrid upscaler, EASU/RCAS baselines (any output ratio),
+      full-frame `.ofg` v1 neural upscaling, external `plugin:<id>` support
+      over the CPU RGBA8 bridge, tuning options, dedicated queue, preemptive
+      upscaling, deferred cross-frame hybrid gate selection, an output-image
+      ring, screenshot/PipeWire stream integration and explicit Control/CLI
+      Backend selection (`auto` uses the standalone overlay). The
+      stock-Gamescope Vulkan-layer spatial upscaler was assessed in
+      `docs/SCALER.md` and is not a drop-in solution today; asynchronous plugin
+      scheduling and an upstreamable generic Gamescope hook remain follow-up
+      work.
+- [x] Pipelined DMA-BUF capture with explicit `SPA_DATA_SyncObj` timeline
+      acquire/release synchronization (with fallback).
+- [ ] Configurable aspect policy and further integer-scale polish.
+- [ ] HDR and VRR in the capture/present path.
+- [x] ~~Neural spatial v0 runtime: zero-copy Vulkan backend, optional ncnn
+  validation path.~~
+- [x] Vulkan 31-feature tile-gate pass, cached and optimized to 0.67-0.72 ms GPU
+  at 720p/60 tiles; validated against the fixed vector and the 60-tile C++
+  reference.
+- [x] Runtime hybrid: legacy 31-feature gate path plus current fine-grid
+  v7 x2/x3/x4 residual hybrid (16px tiles, DCT detail attention, motion/heavy-pan
+  scheduling, optional flicker deadzone, `--detail-gain`/`--neural-sharpen`
+  tuning and EASU bit-exact fallbacks); validated on live Spyro and
+  GravityMark sequences.
+- [x] FP16 packed-weight, 2x1-pixel register-tiled direct-convolution kernel
+  for the tiled hybrid (GravityMark x2/x3/x4 GPU p50 2.74/1.23/1.29 ms;
+  FP32 fallback 4.40/1.89/1.92 ms), with further kernels (progressive halo,
+  Winograd/cooperative matrix) and a model plugin API (external upscaler and
+  frame-generator plugin ABIs now available; see [PLUGINS.md](PLUGINS.md))
+  remaining iterations.
+- [ ] Real-capture v1 model and broader game evaluation.
+- [ ] Measure capture-to-present latency against native and Lossless Scaling.
+- [ ] Capture/display path for non-Vulkan video players such as VLC 3, or a
+      player-plugin integration with PTS-aware cadence.
+
+Research:
+
+> The neural frame-generation/training lane is parked for now; these items
+> remain listed for later rather than active near-term work.
+
+- [ ] Neural frame generation: small flow/interpolation model vs FFX flow.
+- [ ] Capture-based temporal approximation: recurrent upscaler with estimated
+      flow and history, without engine motion vectors or depth.
+- [ ] Training pipeline: local high-fps captures, held-out-game evaluation and
+      synthetic data.
+- [ ] Compare upscale -> frame-gen against frame-gen -> upscale for quality and
+      latency.
+- [ ] Publish models, training code and evaluation scripts on Hugging Face.
+
+Benchmarks:
+
+- [x] Offline `scaler-lab` v0: synthetic/real pairs, nearest/bilinear/bicubic/
+      Lanczos, PSNR/SSIM and CSV reports.
+- [x] FSR1 EASU/RCAS baseline in `scaler-gpu` (Vulkan; ~0.14 ms EASU,
+      ~1.4 ms EASU+RCAS at 1440p).
+- [x] EASU/RCAS backends in `scaler-lab` via `--backend` and `--scaler-gpu`.
+- [x] `openfg-scaler` capture-to-present and per-pass GPU timestamps.
+- [x] Neural backend in `scaler-lab`; public synthetic 2x candidate packaging
+  and portable gate under `openfg-models/`.
+- [ ] Real-game neural quality evaluation of the public synthetic candidate.
+- [ ] LPIPS/DISTS/VMAF, temporal metrics and HUD-region crops.
+- [ ] Real-game window capture matrix and capture-overhead study.
+
+Needs engine integration:
+
+- [ ] True temporal upscaler with motion vectors, depth, jitter and masks.
+
+A layer cannot reliably obtain motion vectors and depth from VKD3D without
+game cooperation. Heuristic buffer detection or injection is fragile and can
+trip anti-cheat, so the engine-data path is parked until a game or engine
+partner wants the integration. The capture-based approximation is a separate
+research item with a lower ceiling.

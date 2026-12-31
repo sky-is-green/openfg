@@ -77,3 +77,11 @@ Themes are read-only overlay styling and never touch the game or DRM state.
 Queue fallback: if the application's present queue family lacks graphics
 support, the overlay is skipped (normal presentation continues) and a debug
 log line is written instead of attempting a render pass on that queue.
+
+## Limits
+
+- Fonts are the built-in bitmap `pixel` (5×7) and `compact` (3×5 uppercase)
+  faces; loading arbitrary TTF fonts is not implemented.
+- Live layout overrides are applied by the control panel's **Apply layout to
+  active game** button (or the runtime control file); editing `conf.toml` by
+  hand applies on the next game launch.

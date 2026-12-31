@@ -58,6 +58,33 @@ For lower latency, raise the source rate (30→60, 60→120, or ~82→164 on
 165 Hz) rather than raising the threshold; a higher threshold only decides
 when generation engages.
 
+### Activation gate controls
+
+| Display | 2x | 3x | 4x |
+|---:|---:|---:|---:|
+| 165 Hz | 82.5 fps | 55 fps | 41.25 fps |
+| 144 Hz | 72 fps | 48 fps | 36 fps |
+| 120 Hz | 60 fps | 40 fps | 30 fps |
+
+- Leave **Start below** at *Auto* to use the automatic threshold from **Max
+  presented FPS**.
+- Set **Start below** to a lower rate to keep generation off at lower frame
+  rates and save more GPU.
+- Set **Max presented FPS** to a custom value if display refresh detection is
+  wrong or you want a different presented cap.
+- Turn **Max presented FPS** off to use **Start below** alone; this allows a
+  threshold above refresh ÷ multiplier, which can exceed the display and add
+  delay.
+- Turn off **Activation gate** (or use the **Always 2x** / **Always 2x · Fast**
+  preset) to generate on every real frame even above the display refresh.
+
+The control panel also reports display cadence. For the cleanest motion, the
+presented rate should divide the refresh evenly: 60 and 120 fps on 120 Hz are
+exact, while 60/120 on 165 Hz alternate between two and three (or one and two)
+refresh intervals. VRR state detection is read-only: the layer never writes DRM
+properties or changes pacing policy automatically. See [CONFIG.md](CONFIG.md)
+for `max_presented_fps`, `target_fps`, `fill_fps` and `pacing`.
+
 ## Pacing modes
 
 `pacing = "adaptive"` is the default. It uses the measured-rate threshold and

@@ -21,6 +21,21 @@ seven-level pyramid in quality mode and five levels at half resolution in
 performance mode. openfg's own path uses a dense half-resolution field and a
 full-resolution refinement pass.
 
+## Generator choices
+
+| Generator | What it is | Notes |
+|---|---|---|
+| `ffx` | AMD FidelityFX Optical Flow, 8×8 block field | Default. Fastest, includes the static-UI mask. Falls back to `flow` when unsupported. |
+| `flow` | OpenFG's dense optical flow (hierarchical LK) | Compatibility path. Same static-UI mask as FFX; reverse-flow modes do not use it. |
+| `blend` | Linear A/B blend | Comparison baseline. |
+| `hold` | Repeat the current frame | Comparison baseline. |
+| `off` | Layer loaded, no generation | Latency baseline. |
+
+For normal play, use `ffx`. `flow` is the fallback/alternative; `blend` and
+`hold` are comparison baselines, and `off` is for timing. All backends use the
+same photo-consistency interpolation and visibility weighting; FidelityFX
+replaces only the per-pixel flow estimator.
+
 ## Quality and cost
 
 1440p synthetic scenes, 100 `fg-lab` iterations, RX 7900 XT:
@@ -49,6 +64,14 @@ performance mode. On the synthetic scenes it costs the flow path about
 0.11 dB on pan and 0.96 dB on static (FFX: 0.10 dB pan, 1.45 dB static); the
 mask deliberately trades that for removing doubled HUD text. The mask can be
 disabled on either backend with `OPENFG_NO_UI_MASK=1`.
+
+Real-world reference points: Monster Hunter Wilds at 1440p maximum with FFX
+ran at 75–98 application fps and presented 123–145 fps with ~1.2–1.5 ms layer
+overhead over a 4-minute capture with no faults. Helldivers 2 measured 119 fps
+cross-GPU versus 134 fps same-GPU on the dual-card test system. mpv/gpu-next
+with 24 fps H.264 at 4x produced ~96 presented fps, and the scene-cut guard
+moved a hard cut from 12.21 dB (blend) to 99 dB (current frame). Full
+present-latency measurements and caveats are in [LATENCY.md](LATENCY.md).
 
 ## How it is wired
 

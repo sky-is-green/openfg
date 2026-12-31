@@ -103,8 +103,9 @@ Gamescope plugin bridge (the v1 CPU bridge is still synchronous), a
 Vulkan-native plugin ABI, and further neural convolution kernel work (the
 FP16/register-tiled v7 sparse runtime is now 2.74/1.23/1.29 ms GPU p50, still
 above the PyTorch 6%-patch proxy). Explicit PipeWire sync is implemented for
-the DMA-BUF path; live portal/real-game validation remains user-driven.
-Automated game validation and HUD/UI coverage still need more captures.
+the DMA-BUF path. Live Spyro/KWin Wayland validation is recorded below;
+broader real-game validation and automated HUD/UI coverage still need more
+captures.
 
 ## Repository layout
 
