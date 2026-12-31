@@ -78,6 +78,29 @@ Both are implemented and covered by unit/headless checks, but live cadence and
 quality thresholds still need game testing across GPUs before any default
 changes. See [CONFIG.md](CONFIG.md) for the keys and environment overrides.
 
+### Live layer observations
+
+Real-game runs on the 165 Hz / RX 7900 XT / Wayland setup on 2026-12-31:
+
+- **Spyro, uncapped (~219 app fps):** the layer tried to insert 2x frames
+  but its zero-timeout swapchain acquire found no spare image, so generated
+  frames stayed at 0% and presented stayed ~219 fps at ~0.07 ms overhead. The
+  user reported uncapped play felt much snappier than the 60 fps cap.
+- **Spyro, 60 fps cap:** 60.0 app → 120.0 presented, 50% generated, ~0.17 ms
+  overhead. The user reported it still felt like 60 fps in responsiveness.
+  Frame generation smooths the displayed motion; it does not shorten the
+  game's input/render loop.
+- **Path of Exile 2, sRGB hidden swapchains:** stable through repeated
+  swapchain recreation. At ~164 app fps, IMMEDIATE presented ~206–214 fps
+  while the opt-in MAILBOX override presented ~222–224 fps, both at ~0.13 ms
+  overhead. At a 60 fps cap it held 60.0 → 120.0 with 50% generated; the
+  loading screen stayed at 2x from ~30 fps (59 presented).
+
+For latency-sensitive play, native uncapped fps above the display refresh is
+still preferable. Setting `max_presented_fps = -1` (or enabling the activation
+gate) keeps generation off above `refresh / multiplier` (82.5 fps at 165 Hz on
+2x), while still generating when a GPU-bound scene drops below it.
+
 ### Activation gate controls
 
 | Display | 2x | 3x | 4x |
