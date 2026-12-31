@@ -4,7 +4,7 @@ project(openfg
   DESCRIPTION "Open frame generation for Linux"
   LANGUAGES C CXX)
 
-set(OPENFG_VERSION "0.1.0-preview1")
+set(OPENFG_VERSION "0.2.0")
 
 option(OPENFG_INSTALL_GUI
   "Install the optional Python GUI files, launchers and desktop entries" ON)

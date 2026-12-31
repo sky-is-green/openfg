@@ -14,15 +14,16 @@ mask keeps HUD text sharp on generated frames.
 > The vendored FidelityFX shaders and their notices are under
 > `src/openfg/shaders/ffx/`; see [THIRD_PARTY.md](THIRD_PARTY.md).
 
-**Status:** `v0.1.0-preview1` — the layer is core feature-complete and
+**Status:** `v0.2.0` — the layer is core feature-complete and
 real-game tested on RDNA3. Current `main` has the FidelityFX default, dense
-static-UI mask, activation gate, click-to-attach saved games, per-game and
-video profiles, live runtime control, a translucent OSD/tray and a customizable
-in-game FPS overlay. The companion `openfg-scaler` has a working
-PipeWire/DMA-BUF capture, EASU/RCAS, selective-neural hybrid gate and
-click-through preview, but still needs a real-game window pass. Broader GPU
-validation and distribution packages remain open. Read the [technical white paper](docs/OPENFG-WHITEPAPER.md) for the full
-design.
+static-UI mask, activation gate, hidden-extra sRGB swapchains for native games
+such as Path of Exile 2, click-to-attach saved games, per-game and video
+profiles, live runtime control, a translucent OSD/tray and a customizable
+in-game FPS overlay with rich telemetry, graph, themes and a live GUI preview.
+The companion `openfg-scaler` has a working PipeWire/DMA-BUF capture, EASU/RCAS,
+selective-neural hybrid gate and click-through preview, validated on Spyro/KWin
+Wayland; broader GPU validation and distribution packages remain open. Read
+the [technical white paper](docs/OPENFG-WHITEPAPER.md) for the full design.
 
 ## Features
 
@@ -63,6 +64,7 @@ elsewhere. `scripts/install-gui.sh` remains available for GUI-only installs.
 
 ```sh
 openfg-gui                      # or: openfg-cli ui (terminal UI)
+openfg-cli doctor               # check install, config, layer manifest and profiles
 openfg-cli show
 ```
 
@@ -1115,6 +1117,8 @@ Packaging and QA:
       `--purge` removes config/state/runtime data).
 - [ ] Validate on NVIDIA, Intel and RDNA1/RDNA2; HDR/10-bit swapchains,
       multi-monitor, Wayland/X11 and separate present queue families.
+- [x] `openfg-cli doctor` installation/config/layer/profile/status check and
+      `0.2.0` version bump.
 - [ ] Publish AUR and Flatpak packages; verify `packaging/PKGBUILD` in a clean
       chroot/container.
 

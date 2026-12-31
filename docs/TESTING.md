@@ -279,17 +279,21 @@ between them:
     files. Check the saved entries can then get profiles/overlay settings as
     usual.
 20. **CLI/UI parity** — run `openfg-cli --help` and confirm it lists
-    `show`, `test`, `status`, `themes`, `path`, `init`, `--version` and every
-    `control` action (including attach/detach, overlay layout/theme fields,
-    fill/target/max-presented and reset). Check `openfg-cli show` prints the
-    full `[overlay]`/`[video]`/`[hotkeys]` sections plus `# profile match:`,
-    saved/video/auto-start and the effective fill/cap/overlay summary;
-    `openfg-cli test` reports saved games, video profiles, per-game profiles
+    `show`, `doctor`, `test`, `status`, `themes`, `path`, `init`, `--version`
+    and every `control` action (including attach/detach, overlay layout/theme
+    fields, fill/target/max-presented and reset). Check `openfg-cli show`
+    prints the full `[overlay]`/`[video]`/`[hotkeys]` sections plus
+    `# profile match:`, saved/video/auto-start and the effective
+    fill/cap/overlay summary; `openfg-cli test` reports saved games, video
+    profiles, per-game profiles
     (including `enabled = false`) and exits nonzero for an invalid profile.
     With a fresh `status.json` verify `openfg-cli status` shows fps, mode,
     VRR state, overlay and benchmark rolling stats/paths, `status --json`
     matches the file, and both handle missing/stale status. Verify
-    `openfg-cli themes` lists the default and user themes, `themes path`
+    `openfg-cli doctor` (and `doctor --json`) reports the config, installed
+    layer library/manifest, saved games, profiles, themes, live status and
+    optional helpers without creating a Vulkan device; `openfg-cli themes`
+    lists the default and user themes, `themes path`
     prints the folder, and `themes check` validates good themes and rejects
     bad/missing ones while agreeing with the control-panel preview (invalid
     theme files fall back to the neutral palette). Confirm a user theme with

@@ -22,7 +22,7 @@ from openfg_shared import (
     theme_path,
 )
 
-APP_VERSION = "0.1.0-preview1"
+APP_VERSION = "0.2.0"
 
 
 def find_cli():

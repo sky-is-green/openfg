@@ -1783,7 +1783,7 @@ number is a result, not a nuisance.
 
 ---
 
-*This document describes the implementation in `v0.1.0-preview1` plus the
+*This document describes the implementation in `v0.2.0` plus the
 companion scaler preview. Numbers are from the reference system and will vary
 with GPU, driver, resolution and scene. Corrections and reproduction reports
 are welcome as issues.*

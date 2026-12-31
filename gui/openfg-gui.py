@@ -75,7 +75,7 @@ from openfg_shared import (
 )
 
 APP_NAME = "OpenFG Control"
-VERSION = "0.1.0-preview1"
+VERSION = "0.2.0"
 
 OVERLAY_ITEMS = (
     ("fps", "FPS summary",
