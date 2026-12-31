@@ -113,11 +113,22 @@ mode where the half-frame spacing is fully realized.
 
 `layer_headless_paced` runs the headless Khronos-validation smoke test with
 `OPENFG_PACED_PRESENT=1`, a 2 ms hold and 20 frames; it passes with zero
-validation errors/warnings. This is a prototype, not a default pacing mode;
-real-game cadence, VRR, destruction-race and latency measurements are still
-needed. Debug logs show `experimental paced presentation enabled` and
+validation errors/warnings. This is a prototype, not a default pacing mode.
+Debug logs show `experimental paced presentation enabled` and
 `paced present: first deferred real frame, hold ... ms` when the worker is
-actually used.
+actually used; common DXVK/Proton present chains are carried into the job and
+unknown chains log `paced present fallback`.
+
+Live Spyro at the 60 fps cap with `OPENFG_PRESENT_MODE=mailbox` and
+`OPENFG_PACED_PRESENT=1`: the worker engaged with an 8.34 ms hold, held
+60 → 120 fps at ~0.16–0.17 ms overhead with frame p50 ~16.66 ms and p95
+~16.86–17.04 ms, and the tester reported visibly smoother motion, including
+during fast camera movement. That run changed both the present mode and pacing
+at once (the earlier Spyro MAILBOX launch was still IMMEDIATE before the
+rewrite), so a MAILBOX-only A/B is still needed to isolate the worker's
+contribution. Multiplier 2x is the only mode where the spacing is fully
+realized; 3x/4x generated frames are still presented inline, and longer
+sessions/VRR/teardown tests remain before considering a default change.
 
 ### Live layer observations
 

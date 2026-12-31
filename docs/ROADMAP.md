@@ -68,11 +68,15 @@ Near term (layer and control panel):
       (`OPENFG_SAD_INT16=1`, no PSNR change, ~20% faster at 720p synthetic).
       Defaults remain off pending real-game A/B and broader hardware checks.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
-- [ ] Reduce start/stop churn and improve frame pacing. An opt-in
-      `OPENFG_PACED_PRESENT=1` worker-thread prototype defers the real-frame
-      present by half a source-frame share and passes headless validation; live
-      cadence/VRR/destruction measurements and asynchronous work offload remain
-      open.
+- [x] Opt-in worker-thread half-frame paced presentation prototype
+      (`OPENFG_PACED_PRESENT=1`): defers the real-frame present by half a
+      source-frame share, carries common DXVK/Proton present chains, and passed
+      headless Khronos validation. Live Spyro at 60 fps with MAILBOX reported
+      visibly smoother motion including fast camera movement; default remains
+      inline pending an isolated MAILBOX-only A/B, 3x/4x spacing, longer
+      sessions and VRR/teardown validation.
+- [ ] Reduce start/stop churn and improve frame pacing further; asynchronous
+      GPU-work offload and broader live pacing measurements remain open.
 - [ ] HDR and automatic VRR-aware pacing policies.
 - [ ] Compatibility profiles: community-tested per-game recommendations.
 
