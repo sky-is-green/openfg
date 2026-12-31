@@ -112,11 +112,27 @@ inline bool parsePacedPresentExtras(
     return true;
 }
 
-/// Experimental half-frame presentation worker. It owns only the final
-/// real-frame vkQueuePresentKHR call; all GPU work and generated presents
-/// still happen on the application's present call. One job is pending at a
-/// time, and the next present/device wait drains it before touching queue or
-/// swapchain state again.
+struct PacedPresentEntry {
+    VkSemaphore wait{};
+    uint32_t imageIndex{};
+    PacedPresentExtras extras;
+};
+
+struct PacedPresentJob {
+    std::array<PacedPresentEntry, openfg::kMaxInterpolatedFrames + 1> entries{};
+    uint32_t count{};
+    double holdMs{};
+    /// 2x keeps the generated present inline and holds before the deferred
+    /// real frame. 3x/4x hand the whole sequence to the worker and hold
+    /// between each pair of presents.
+    bool holdBeforeFirst{false};
+};
+
+/// Experimental half-frame presentation worker. For 2x it owns only the
+/// final real-frame vkQueuePresentKHR call; for 3x/4x it also presents the
+/// generated frames one half-share apart. All GPU work stays on the
+/// application's present call. One job is pending at a time and the next
+/// present/device wait drains it before touching queue or swapchain state.
 class PacedPresenter {
 public:
     PacedPresenter(
@@ -133,21 +149,11 @@ public:
     PacedPresenter(const PacedPresenter&) = delete;
     PacedPresenter& operator=(const PacedPresenter&) = delete;
 
-    void submit(
-        VkSemaphore wait,
-        uint32_t imageIndex,
-        double holdMs,
-        const PacedPresentExtras& extras
-    ) {
+    void submit(const PacedPresentJob& job) {
         (void)waitIdle();
         {
             std::lock_guard lock(m_mutex);
-            m_wait = wait;
-            m_imageIndex = imageIndex;
-            m_extras = extras;
-            m_readyAt = std::chrono::steady_clock::now() +
-                std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double, std::milli>(holdMs));
+            m_job = job;
             m_result = VK_SUCCESS;
             m_hasJob = true;
         }
@@ -174,46 +180,39 @@ public:
     }
 
 private:
-    struct Job {
-        VkSemaphore wait{};
-        uint32_t imageIndex{};
-        PacedPresentExtras extras;
-        std::chrono::steady_clock::time_point readyAt{};
-    };
-
-    VkResult presentJob(const Job& job) {
+    VkResult presentEntry(const PacedPresentEntry& entry) {
         VkPresentIdKHR presentId{};
         presentId.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
         presentId.swapchainCount = 1;
-        presentId.pPresentIds = &job.extras.presentId;
+        presentId.pPresentIds = &entry.extras.presentId;
         VkSwapchainPresentModeInfoEXT presentMode{};
         presentMode.sType =
             VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT;
         presentMode.swapchainCount = 1;
-        presentMode.pPresentModes = &job.extras.presentMode;
+        presentMode.pPresentModes = &entry.extras.presentMode;
         VkSwapchainPresentFenceInfoEXT presentFence{};
         presentFence.sType =
             VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT;
         presentFence.swapchainCount = 1;
-        presentFence.pFences = &job.extras.presentFence;
+        presentFence.pFences = &entry.extras.presentFence;
 
         VkPresentInfoKHR info{};
         info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         info.waitSemaphoreCount = 1;
-        info.pWaitSemaphores = &job.wait;
+        info.pWaitSemaphores = &entry.wait;
         info.swapchainCount = 1;
         info.pSwapchains = &m_swapchain;
-        info.pImageIndices = &job.imageIndex;
+        info.pImageIndices = &entry.imageIndex;
         const void* tail = nullptr;
-        if (job.extras.havePresentId) {
+        if (entry.extras.havePresentId) {
             presentId.pNext = tail;
             tail = &presentId;
         }
-        if (job.extras.havePresentMode) {
+        if (entry.extras.havePresentMode) {
             presentMode.pNext = tail;
             tail = &presentMode;
         }
-        if (job.extras.havePresentFence) {
+        if (entry.extras.havePresentFence) {
             presentFence.pNext = tail;
             tail = &presentFence;
         }
@@ -231,18 +230,33 @@ private:
                     break;
                 continue;
             }
-            const Job job{m_wait, m_imageIndex, m_extras, m_readyAt};
+            const PacedPresentJob job = m_job;
             m_hasJob = false;
             m_busy = true;
-            if (!m_stop) {
-                while (!m_stop &&
-                    std::chrono::steady_clock::now() < job.readyAt) {
-                    m_cv.wait_until(lock, job.readyAt);
+            VkResult result = VK_SUCCESS;
+            for (uint32_t i = 0; i < job.count; i++) {
+                const bool shouldHold = job.holdMs > 0.0 &&
+                    (i > 0 || job.holdBeforeFirst);
+                if (shouldHold && !m_stop) {
+                    const auto until = std::chrono::steady_clock::now() +
+                        std::chrono::duration_cast<
+                            std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double, std::milli>(
+                                job.holdMs));
+                    while (!m_stop &&
+                        std::chrono::steady_clock::now() < until) {
+                        m_cv.wait_until(lock, until);
+                    }
+                }
+                const PacedPresentEntry entry = job.entries[i];
+                lock.unlock();
+                const VkResult entryResult = presentEntry(entry);
+                lock.lock();
+                if (entryResult != VK_SUCCESS &&
+                    (result == VK_SUCCESS || (entryResult < 0 && result >= 0))) {
+                    result = entryResult;
                 }
             }
-            lock.unlock();
-            const VkResult result = presentJob(job);
-            lock.lock();
             m_result = result;
             m_busy = false;
             m_cv.notify_all();
@@ -260,10 +274,7 @@ private:
     bool m_stop{false};
     bool m_hasJob{false};
     bool m_busy{false};
-    VkSemaphore m_wait{};
-    uint32_t m_imageIndex{};
-    PacedPresentExtras m_extras;
-    std::chrono::steady_clock::time_point m_readyAt{};
+    PacedPresentJob m_job;
     VkResult m_result{VK_SUCCESS};
 };
 
@@ -2868,6 +2879,16 @@ VkResult present(
     state->fencePending = generatedCount == 0;
     const auto sourceEnd = std::chrono::steady_clock::now();
 
+    openfg_layer::PacedPresentExtras pacedExtras;
+    const bool pacedRequested = openfg_layer::pacedPresentRequested();
+    const bool pacedInfoSupported = pacedRequested &&
+        openfg_layer::parsePacedPresentExtras(presentInfo, pacedExtras);
+    const bool paceEligible = pacedRequested && generatedCount > 0 &&
+        pacedInfoSupported && !config.presentTiming && !fns.presentId &&
+        !state->failed;
+    bool usePacedSequence = paceEligible && generatedCount > 1;
+    openfg_layer::PacedPresentJob pacedJob;
+
     uint64_t generatedSync = sourceSync;
     try {
         state->context->dispatch(generatedCount);
@@ -2933,6 +2954,13 @@ VkResult present(
             if (last)
                 state->fencePending = true;
 
+            if (usePacedSequence) {
+                pacedJob.entries[pacedJob.count++] = {
+                    generatedSyncState.copyDone[0], generatedIndices[i], {}
+                };
+                continue;
+            }
+
             VkPresentInfoKHR generatedPresent = *presentInfo;
             // The application's pNext chains describe its own present (IDs,
             // damage regions, modes); they do not apply to inserted frames.
@@ -2968,23 +2996,65 @@ VkResult present(
     bench.sample.generated = generatedCount;
     state->adaptive.reportGenerated += generatedCount;
 
+    // A failed copy/generation cannot leave already-copied generated images
+    // without a presentation; flush the submitted entries inline before the
+    // real frame and fall back to the synchronous path.
+    if (usePacedSequence &&
+        (state->failed || pacedJob.count != generatedCount)) {
+        for (uint32_t i = 0; i < pacedJob.count; i++) {
+            VkPresentInfoKHR flush{};
+            flush.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+            flush.waitSemaphoreCount = 1;
+            flush.pWaitSemaphores = &pacedJob.entries[i].wait;
+            flush.swapchainCount = 1;
+            flush.pSwapchains = &swapchain;
+            flush.pImageIndices = &pacedJob.entries[i].imageIndex;
+            (void)presentNext(fns, queue, &flush, nextPresent);
+        }
+        pacedJob.count = 0;
+        usePacedSequence = false;
+    }
+
     VkPresentInfoKHR originalPresent = *presentInfo;
     originalPresent.waitSemaphoreCount = 1;
     originalPresent.pWaitSemaphores = &imageSync.sourceDone;
     uint64_t appPresentId{};
     const auto copyEnd = std::chrono::steady_clock::now();
     VkResult originalResult = VK_SUCCESS;
-    openfg_layer::PacedPresentExtras pacedExtras;
-    const bool pacedInfoSupported = openfg_layer::pacedPresentRequested() &&
-        openfg_layer::parsePacedPresentExtras(presentInfo, pacedExtras);
-    const bool paceRealFrame = openfg_layer::pacedPresentRequested() &&
-        generatedCount > 0 &&
-        pacedInfoSupported &&
-        !config.presentTiming && !fns.presentId &&
-        !state->failed;
-    if (openfg_layer::pacedPresentRequested() && generatedCount > 0 &&
-        !paceRealFrame && !state->paced && !state->pacedFallbackLogged &&
-        config.debug) {
+    bool pacedSequenceSubmitted = false;
+    if (usePacedSequence) {
+        double holdMs = pacedHoldOverrideMs();
+        if (!(holdMs > 0.0)) {
+            const double frameMs = state->adaptive.intervalMs > 0.0
+                ? state->adaptive.intervalMs : 16.67;
+            holdMs = frameMs / static_cast<double>(generatedCount + 1);
+        }
+        holdMs = std::clamp(holdMs, 0.5, 25.0);
+        pacedJob.entries[pacedJob.count++] = {
+            imageSync.sourceDone, presentInfo->pImageIndices[0], pacedExtras
+        };
+        pacedJob.holdMs = holdMs;
+        pacedJob.holdBeforeFirst = false;
+        if (!state->paced) {
+            state->paced = std::make_unique<openfg_layer::PacedPresenter>(
+                nextPresent, queue, swapchain);
+            if (config.debug) {
+                logLine("%s paced present: first deferred sequence "
+                    "(%u presents), hold %.2f ms\n", TAG,
+                    pacedJob.count, holdMs);
+            }
+        }
+        state->paced->submit(pacedJob);
+        if (presentInfo->pResults)
+            presentInfo->pResults[0] = VK_SUCCESS;
+        originalResult = VK_SUCCESS;
+        pacedSequenceSubmitted = true;
+    }
+    const bool paceRealFrame = !pacedSequenceSubmitted &&
+        paceEligible && !state->failed && generatedCount == 1;
+    if (pacedRequested && generatedCount > 0 && !paceRealFrame &&
+        !pacedSequenceSubmitted && !state->paced &&
+        !state->pacedFallbackLogged && config.debug) {
         state->pacedFallbackLogged = true;
         logLine("%s paced present fallback: pNext=%p pResults=%p "
             "infoSupported=%d timing=%d presentId=%d failed=%d\n", TAG,
@@ -2997,7 +3067,7 @@ VkResult present(
         if (!(holdMs > 0.0)) {
             const double frameMs = state->adaptive.intervalMs > 0.0
                 ? state->adaptive.intervalMs : 16.67;
-            holdMs = frameMs / static_cast<double>(generatedCount + 1);
+            holdMs = frameMs / 2.0;
         }
         holdMs = std::clamp(holdMs, 0.5, 25.0);
         if (!state->paced) {
@@ -3008,12 +3078,18 @@ VkResult present(
                     "hold %.2f ms\n", TAG, holdMs);
             }
         }
-        state->paced->submit(imageSync.sourceDone,
-            presentInfo->pImageIndices[0], holdMs, pacedExtras);
+        openfg_layer::PacedPresentJob job;
+        job.entries[0] = {
+            imageSync.sourceDone, presentInfo->pImageIndices[0], pacedExtras
+        };
+        job.count = 1;
+        job.holdMs = holdMs;
+        job.holdBeforeFirst = true;
+        state->paced->submit(job);
         if (presentInfo->pResults)
             presentInfo->pResults[0] = VK_SUCCESS;
         originalResult = VK_SUCCESS;
-    } else {
+    } else if (!pacedSequenceSubmitted) {
         originalResult = presentNext(
             fns, queue, &originalPresent, nextPresent, &appPresentId);
         if (appPresentId)

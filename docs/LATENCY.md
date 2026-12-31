@@ -90,13 +90,19 @@ still needs a slower-device or heavier-workload live check.
 
 ### Experimental paced presentation
 
-`OPENFG_PACED_PRESENT=1` enables a first, deliberately narrow half-frame
-pacing prototype: all GPU work and generated-frame presents stay on the
-application's present call, but the final real-frame `vkQueuePresentKHR` is
-handed to a per-swapchain worker thread. That worker delays the real frame by
-roughly one source-frame share (`frame interval / (generated frames + 1)`,
-clamped to 0.5–25 ms) so the generated and real presents are not submitted
-back-to-back. `OPENFG_PACED_HOLD_MS` overrides the hold for experiments.
+`OPENFG_PACED_PRESENT=1` enables the opt-in half-frame pacing prototype. All
+GPU work still happens on the application's present call, while presentation
+is paced by a per-swapchain worker thread. The target spacing is one
+source-frame share (`frame interval / (generated frames + 1)`, clamped to
+0.5–25 ms); `OPENFG_PACED_HOLD_MS` overrides the hold for experiments.
+
+- **2x:** the single generated frame is presented inline and the worker defers
+  the real frame by one share.
+- **3x/4x:** the generated copies are submitted inline, then the generated
+  frames and real frame are handed to the worker as one sequence; it presents
+  the first immediately and holds one share between each subsequent present
+  (three presents for 3x at ~5.56 ms spacing at 60 fps, four for 4x at
+  ~4.17 ms).
 
 The app and worker serialize all queue/swapchain host calls through a layer
 mutex; the next present, `vkQueueWaitIdle`, `vkDeviceWaitIdle`, swapchain
@@ -108,11 +114,14 @@ incremental-present regions are treated as full-frame damage hints, while
 present IDs, per-present modes and present fences are copied, and `pResults`
 is filled with success. Unknown `pNext` structures fall back to the inline
 path and log a one-time `paced present fallback` diagnostic in debug mode.
-Generated frames beyond 2x are still presented together, so 2x is the only
-mode where the half-frame spacing is fully realized.
+Application `vkAcquireNextImageKHR`/`2` calls drain the worker while pacing is
+enabled, so the app cannot over-acquire swapchain images while deferred
+presents are still pending; this fixed the 3x hidden-swapchain validation VUID
+in the headless test.
 
-`layer_headless_paced` runs the headless Khronos-validation smoke test with
-`OPENFG_PACED_PRESENT=1`, a 2 ms hold and 20 frames; it passes with zero
+`layer_headless_paced`, `layer_headless_paced_3x` and
+`layer_headless_paced_4x` run the headless Khronos-validation smoke tests with
+`OPENFG_PACED_PRESENT=1`, short holds and 20 frames; all pass with zero
 validation errors/warnings. This is a prototype, not a default pacing mode.
 Debug logs show `experimental paced presentation enabled` and
 `paced present: first deferred real frame, hold ... ms` when the worker is
@@ -126,9 +135,9 @@ Live Spyro at the 60 fps cap with `OPENFG_PRESENT_MODE=mailbox` and
 during fast camera movement. That run changed both the present mode and pacing
 at once (the earlier Spyro MAILBOX launch was still IMMEDIATE before the
 rewrite), so a MAILBOX-only A/B is still needed to isolate the worker's
-contribution. Multiplier 2x is the only mode where the spacing is fully
-realized; 3x/4x generated frames are still presented inline, and longer
-sessions/VRR/teardown tests remain before considering a default change.
+contribution. Longer sessions/VRR/teardown tests remain before considering a
+default change; 3x/4x have headless validation but still need live game
+testing.
 
 ### Live layer observations
 

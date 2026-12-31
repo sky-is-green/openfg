@@ -43,6 +43,7 @@ namespace {
         VkPresentModeKHR requestedPresentMode{VK_PRESENT_MODE_FIFO_KHR};
         unsigned minSourceFps{0};
         bool latencyGovernor{false};
+        uint32_t multiplier{2};
         bool performance{true};
         uint32_t frames{24};
         uint32_t width{160};
@@ -157,7 +158,7 @@ namespace {
             << "enabled = true\n"
             << "gpu = \"auto\"\n"
             << "cross_gpu = false\n"
-            << "multiplier = 2\n"
+            << "multiplier = " << settings.multiplier << "\n"
             << "fill_fps = 0\n"
             << "overlay = false\n"
             << "target_fps = 0\n"
@@ -787,6 +788,9 @@ namespace {
             } else if (arg == "--latency-governor" && i + 1 < argc) {
                 settings.latencyGovernor =
                     std::string_view(argv[++i]) != "0";
+            } else if (arg == "--multiplier" && i + 1 < argc) {
+                settings.multiplier = static_cast<uint32_t>(std::clamp(
+                    std::atoi(argv[++i]), 2, 4));
             } else if (arg == "--frames" && i + 1 < argc) {
                 settings.frames = static_cast<uint32_t>(
                     std::max(1, std::atoi(argv[++i])));
@@ -815,7 +819,7 @@ int main(int argc, char** argv) {
             "[--present-mode keep|mailbox] "
             "[--request-present-mode fifo|fifo-relaxed|immediate] "
             "[--min-source-fps N] [--latency-governor 0|1] "
-            "[--frames N] [--size W H]\n",
+            "[--multiplier 2|3|4] [--frames N] [--size W H]\n",
             argv[0]);
         return 2;
     }

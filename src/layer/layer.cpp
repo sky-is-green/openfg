@@ -1051,6 +1051,8 @@ namespace {
         VkFence fence,
         uint32_t* pImageIndex
     ) {
+        if (openfg_layer::pacedPresentRequested())
+            openfg_layer::drainDevicePacing(device);
         std::shared_ptr<HiddenSwapchain> hidden;
         {
             std::lock_guard lock(g_mutex);
@@ -1077,6 +1079,8 @@ namespace {
     ) {
         if (!info || !pImageIndex)
             return VK_ERROR_INITIALIZATION_FAILED;
+        if (openfg_layer::pacedPresentRequested())
+            openfg_layer::drainDevicePacing(device);
         std::shared_ptr<HiddenSwapchain> hidden;
         {
             std::lock_guard lock(g_mutex);

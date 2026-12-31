@@ -69,12 +69,14 @@ Near term (layer and control panel):
       Defaults remain off pending real-game A/B and broader hardware checks.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [x] Opt-in worker-thread half-frame paced presentation prototype
-      (`OPENFG_PACED_PRESENT=1`): defers the real-frame present by half a
-      source-frame share, carries common DXVK/Proton present chains, and passed
-      headless Khronos validation. Live Spyro at 60 fps with MAILBOX reported
-      visibly smoother motion including fast camera movement; default remains
-      inline pending an isolated MAILBOX-only A/B, 3x/4x spacing, longer
-      sessions and VRR/teardown validation.
+      (`OPENFG_PACED_PRESENT=1`): 2x defers the real-frame present by half a
+      source-frame share; 3x/4x hand the generated+real present sequence to
+      the worker with one share between each present. Carries common
+      DXVK/Proton present chains, drains on app acquire, and passes headless
+      Khronos validation for 2x/3x/4x. Live Spyro at 60 fps with MAILBOX
+      reported visibly smoother motion including fast camera movement; default
+      remains inline pending an isolated MAILBOX-only A/B, live 3x/4x tests,
+      longer sessions and VRR/teardown validation.
 - [ ] Reduce start/stop churn and improve frame pacing further; asynchronous
       GPU-work offload and broader live pacing measurements remain open.
 - [ ] HDR and automatic VRR-aware pacing policies.
