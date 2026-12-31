@@ -638,6 +638,7 @@ int main(int argc, char** argv) {
         };
         constexpr vk::ImageUsageFlags DEST_USAGE{
             vk::ImageUsageFlagBits::eStorage |
+            vk::ImageUsageFlagBits::eSampled |
             vk::ImageUsageFlagBits::eTransferSrc
         };
 

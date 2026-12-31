@@ -203,6 +203,16 @@ private:
         uint32_t destinationLayer
     );
 
+    // Experimental FSR3-style inpainting pass. It is only allocated and
+    // dispatched when OPENFG_INPAINT is set, so the default path is untouched.
+    static constexpr uint32_t kInpaintLevels{8};
+    void createInpaintResources();
+    void createInpaintDescriptors();
+    void runInpaint(
+        const vk::CommandBuffer& cmdbuf,
+        uint32_t destinationLayer
+    );
+
     const vk::detail::DispatchLoaderDynamic& m_dld;
     const vk::PhysicalDevice m_physdev;
     const vk::Device m_device;
@@ -215,6 +225,10 @@ private:
     bool m_flowUiMask{false};
     bool m_performanceMode{false};
     bool m_videoSafe{false};
+    bool m_inpaintEnabled{false};
+    int m_inpaintLo{80};
+    int m_inpaintHi{450};
+    int m_inpaintEc{300};
     int m_blockRadius{8};
     int m_refineIterations{4};
     int m_refineRadius{2};
@@ -242,6 +256,24 @@ private:
     vk::UniqueImageView m_srcView;
     vk::UniqueImageView m_dstView;
     std::array<vk::UniqueImageView, 2> m_srcLayerView{};
+
+    // Inpainting scratch: one RGBA16F image, one mip chain, three array
+    // layers (one per generated output layer), holding premultiplied colour
+    // and validity coverage.
+    std::array<vk::Extent2D, kInpaintLevels> m_inpaintExtent{};
+    vk::UniqueImage m_inpaintImage;
+    vk::UniqueDeviceMemory m_inpaintMemory;
+    vk::UniqueImageView m_inpaintSampledView;
+    std::array<
+        std::array<vk::UniqueImageView, kInpaintLevels>,
+        openfg::kMaxInterpolatedFrames
+    > m_inpaintLevelViews{};
+    std::array<vk::DescriptorSet, openfg::kMaxInterpolatedFrames> m_inpaintSeedSets{};
+    std::array<
+        std::array<vk::DescriptorSet, kInpaintLevels>,
+        openfg::kMaxInterpolatedFrames
+    > m_inpaintDownSets{};
+    std::array<vk::DescriptorSet, openfg::kMaxInterpolatedFrames> m_inpaintApplySets{};
 
     Image m_dummyR8;
     Image m_dummyRg16f;
@@ -300,7 +332,7 @@ private:
     vk::UniqueDescriptorSetLayout m_setLayout;
     vk::UniquePipelineLayout m_pipelineLayout;
     vk::UniqueDescriptorPool m_pool;
-    std::array<vk::UniquePipeline, 17> m_pipelines{};
+    std::array<vk::UniquePipeline, 21> m_pipelines{};
     std::vector<vk::UniqueShaderModule> m_modules;
 
     vk::DescriptorSet m_setLumaA{};
