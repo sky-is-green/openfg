@@ -788,6 +788,8 @@ namespace {
             getDeviceProc("vkDestroyImage"));
         fns.getImageMemoryRequirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
             getDeviceProc("vkGetImageMemoryRequirements"));
+        fns.getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
+            getDeviceProc("vkGetMemoryFdKHR"));
         fns.getMemoryFdProperties = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(
             getDeviceProc("vkGetMemoryFdPropertiesKHR"));
         fns.allocateMemory = reinterpret_cast<PFN_vkAllocateMemory>(

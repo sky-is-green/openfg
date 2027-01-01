@@ -35,7 +35,7 @@ sudo cmake --install build --prefix /usr/local
 The build produces:
 
 - `libopenfg-layer.so` and the implicit-layer manifest
-- `openfg-cli`, `openfg-gpu-probe`, `fg-lab`, `scaler-gpu`
+- `openfg-cli`, `openfg-gpu-probe`, `fg-lab`, `fg-cross-lab`, `scaler-gpu`
 - `openfg-scaler` (headless without SDL3/PipeWire; full capture/present with
   them)
 - optional `openfg-gui`, `openfg-tray` and `openfg-osd` (PySide6; global

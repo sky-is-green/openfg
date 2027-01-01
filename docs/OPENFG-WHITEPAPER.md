@@ -888,6 +888,17 @@ the display GPU:
 On the reference system, cross-GPU was slower than same-GPU in Helldivers 2
 (119 vs 134 fps), so same-GPU is the default.
 
+The description above is the default **push** transport. An opt-in **pull**
+transport reverses image ownership: the layer allocates the shared DMA-BUF
+images on the application GPU and the generator imports them, performing the
+PCIe copies to/from its local device-local images on its own queue. On the
+same two-RX-7900-XT system this reduces application-GPU copy work from 2.38
+to 0.15 ms per real frame at 1440p RGBA8 2x (from 8.88 to 0.72 ms at 1440p
+RGBA16F 4x), with second-card pair cycles of 3.62 and 11.96 ms respectively
+(see `docs/GPU-SUPPORT.md`). The application GPU still pays only local VRAM
+copies; the second card must fit the PCIe transport plus interpolation into
+its frame budget. Pull stays opt-in pending live-game and iGPU validation.
+
 ### 8.2 HDR and 10-bit
 
 If the swapchain uses a 10-bit format or an HDR colour space, the layer

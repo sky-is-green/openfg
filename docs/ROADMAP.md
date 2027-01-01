@@ -122,6 +122,21 @@ Near term (layer and control panel):
       16.7/11.2/8.4 ms gaps (and 60 fps 2x/4x to 8.4/4.2 ms) at equal app and
       presented rates. Default remains inline pending an isolated live
       MAILBOX-only A/B, longer sessions and VRR/teardown validation.
+- [x] Opt-in cross-GPU pull transport (`OPENFG_CROSS_PULL=1`): the layer
+      allocates the shared DMA-BUF images on the application GPU and the
+      generator imports them, copies to/from its local images on its own
+      queue, and signals the timeline after each copy-out. Local `fg-cross-lab`
+      measurements on two RX 7900 XT cards cut application-GPU copy work from
+      2.38 to 0.15 ms per real frame at 1440p RGBA8 2x (8.88 to 0.72 ms at
+      1440p RGBA16F 4x), with second-card pair cycles of 1.17–11.96 ms across
+      720p/1440p, 2x/4x and flow/FFX; pull output is byte-identical to push
+      and validated in throttled `vkcube` at 60→120 fps (2x) and 30→120 fps
+      (4x, 10-bit path). Setup sweep: generator system-memory allocation
+      regresses the full cycle 3.50→9.21 ms; DRM-modifier shared images cut
+      push transport 2.45→2.14 ms but not the full cycle; copy vs blit and
+      GPU role swap are neutral. Default remains push pending real-game A/B
+      and an iGPU measurement (this machine exposes no iGPU); mixed-vendor
+      sync still needs a sync_file handshake.
 - [ ] Reduce start/stop churn and improve frame pacing further; asynchronous
       GPU-work offload and broader live pacing measurements remain open.
 - [ ] HDR and automatic VRR-aware pacing policies.

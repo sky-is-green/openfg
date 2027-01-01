@@ -85,7 +85,9 @@ Environment overrides: `OPENFG_ENABLE`, `OPENFG_GPU`, `OPENFG_CROSS_GPU`,
 `OPENFG_INPAINT`, `OPENFG_INPAINT_LO`, `OPENFG_INPAINT_HI`,
 `OPENFG_INPAINT_EC`, `OPENFG_FLOW_MULTIHYP`, `OPENFG_FLOW_WIDE`,
 `OPENFG_PACED_PRESENT`, `OPENFG_PACED_HOLD_MS`, `OPENFG_PRESENT_API`
-(`timing`/`wait2`/`legacy` with `present_timing = true`) and `OPENFG_OVERLAY`.
+(`timing`/`wait2`/`legacy` with `present_timing = true`),
+`OPENFG_CROSS_PULL` (pull DMA-BUF transport with `cross_gpu = true`;
+see [GPU-SUPPORT.md](GPU-SUPPORT.md)) and `OPENFG_OVERLAY`.
 
 ### Launch options
 
@@ -120,6 +122,9 @@ OPENFG_FILL_FPS=-1 %command%
 # Show real and generated frames per second over the game
 OPENFG_OVERLAY=1 %command%
 
+# Cross-GPU pull transport: second card pulls frames and copies on its queue
+OPENFG_CROSS_GPU=1 OPENFG_GPU=0000:07:00.0 OPENFG_CROSS_PULL=1 %command%
+
 # Write the layer log to a file
 OPENFG_LOG=/path/to/openfg.log %command%
 
@@ -153,9 +158,12 @@ panel has the same examples behind **Launch options**.
   sandbox hides `/dev/dri/card*`.
 - **Multiplier.** 2x has the lowest added delay. Generated frames are shown
   before the current real frame, so 3x/4x add more display delay.
-- **Cross-GPU.** Same-vendor only. It removes work from the render card but
-  adds two DMA-BUF copies and cross-device semaphore round-trips; it was
-  slower than same-GPU in Helldivers 2 (119 vs 134 fps).
+- **Cross-GPU.** Same-vendor only. Push transport (default) copies on the
+  render/display card and was slower than same-GPU in Helldivers 2 (119 vs
+  134 fps). Pull transport (`OPENFG_CROSS_PULL=1`) moves both DMA-BUF copies
+  to the second card's queue and cuts render-card copy work from 2.38 to
+  0.15 ms at 1440p RGBA8 2x (8.88 to 0.72 ms at 1440p RGBA16F 4x); see
+  [GPU-SUPPORT.md](GPU-SUPPORT.md) for measurements and iGPU caveats.
 - **HDR.** 10-bit and HDR swapchains use the RGBA16F path. FidelityFX optical
   flow decodes HDR10 PQ and scRGB luma using the swapchain colour space and
   `VkHdrMetadataEXT` when present, but interpolation/thresholds remain in code

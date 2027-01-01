@@ -6,6 +6,7 @@
 #include "plugin/plugin_registry.hpp"
 
 #include <cstring>
+#include <unistd.h>
 #include <dlfcn.h>
 #include <stdexcept>
 #include <string>
@@ -219,12 +220,19 @@ GeneratorContext::GeneratorContext(
     bool videoSafe,
     uint32_t colorFormat,
     const std::string& generator,
-    openfg::HdrTransfer hdrTransfer
+    openfg::HdrTransfer hdrTransfer,
+    openfg::PullFds pull
 ) {
     if (!instance.m_impl)
         throw std::runtime_error("generator instance is not initialized");
     auto impl = std::make_unique<Impl>();
     if (generator.starts_with("plugin:")) {
+        if (pull.sourceFd >= 0 || pull.destinationFd >= 0) {
+            if (pull.sourceFd >= 0) ::close(pull.sourceFd);
+            if (pull.destinationFd >= 0) ::close(pull.destinationFd);
+            throw std::runtime_error(
+                "external generator plugins do not support pull transport");
+        }
         auto& owner = *instance.m_impl;
         if (!owner.plugin || !owner.pluginInstance || !owner.library)
             throw std::runtime_error(
@@ -267,7 +275,8 @@ GeneratorContext::GeneratorContext(
             videoSafe,
             static_cast<vk::Format>(colorFormat),
             builtinGenerator,
-            hdrTransfer
+            hdrTransfer,
+            pull
         );
     }
     m_impl = std::move(impl);

@@ -120,7 +120,11 @@ between them:
    half-resolution flow (narrower refine for `flow`, half-size pyramid for
    `ffx`). At 1440p: 1.71 → 0.99 ms with flow, 0.90 → 0.48 ms with FFX.
 6. **Cross-GPU** — only with two GPUs from the same vendor/driver. Set
-   `cross_gpu = true` and `gpu` to the second card's PCI address.
+   `cross_gpu = true` and `gpu` to the second card's PCI address. Compare
+   push (default, log says `cross-GPU`) and pull (`OPENFG_CROSS_PULL=1`, log
+   says `cross-GPU (pull)`); both should present the same rate, while pull
+   removes the copy work from the display card and can raise GPU-bound game
+   fps. If pull setup fails, the log falls back to push automatically.
 7. **Video** — the `[video]` profile with mpv (`--vo=gpu-next --gpu-api=vulkan`),
    including a scene cut. Common video players are auto-detected even with an
    empty games list (25 fps test source → ~100 presented at 4x, video-safe).
@@ -478,6 +482,30 @@ FidelityFX optical-flow backend and is the one to compare against `flow` on
 real games; it is the shipped default. `tools/hud_bench.py` is the targeted
 regression test for the static-UI mask that removes doubled HUD text on
 generated frames.
+
+For cross-GPU transport measurements without a game, use `fg-cross-lab`:
+
+```sh
+# Same-GPU baseline, push transport, and pull transport
+./build/fg-cross-lab --local-gpu 0000:03:00.0 --gen-gpu 0000:03:00.0 \
+  -w 2560 -h 1440 --format rgba8 --generator ffx --performance
+./build/fg-cross-lab --local-gpu 0000:03:00.0 --gen-gpu 0000:07:00.0 \
+  -w 2560 -h 1440 --format rgba8 --generator ffx --performance \
+  --transport push
+./build/fg-cross-lab --local-gpu 0000:03:00.0 --gen-gpu 0000:07:00.0 \
+  -w 2560 -h 1440 --format rgba8 --generator ffx --performance \
+  --transport pull
+
+# Setup matrix flags: --tiling modifier, --memory system|cached,
+# --copy copy, --format rgba16f, --multiplier 4, --mode transport,
+# --force-cross (single-GPU protocol test) and --out frame.rgba
+```
+
+The tool reports source/destination copy timestamps, sync gap and pair cycle
+time. `--transport pull` is the selected second-card coprocessor setup:
+the display GPU only does local copies. See [GPU-SUPPORT.md](GPU-SUPPORT.md)
+for the measured matrix and iGPU notes. `ctest -R cross_lab_pull` verifies
+that pull and push produce identical frames.
 
 Local neural actions: `tools/test_hybrid_v7.py` validates the three v7
 x2/x3/x4 packages against their fixed test vectors (within 1 LSB), rejects a

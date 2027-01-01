@@ -130,6 +130,13 @@ target_include_directories(fg-lab PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(fg-lab PRIVATE openfg vkutil)
 
+add_executable(fg-cross-lab
+  "tools/fg-cross-lab/main.cpp")
+target_include_directories(fg-cross-lab PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(fg-cross-lab PRIVATE openfg vkutil)
+
 add_executable(scaler-gpu
   "tools/scaler-gpu/main.cpp"
   "src/scaler/upscale/fsr1_constants.cpp")
@@ -395,7 +402,12 @@ if(OPENFG_VULKAN_LOADER)
     ENVIRONMENT "OPENFG_PRESENT_API=wait2")
 endif()
 
-install(TARGETS fg-lab scaler-gpu openfg-cli openfg-gpu-probe
+add_test(NAME cross_lab_pull
+  COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_fg_cross_test.sh"
+          "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:fg-cross-lab>")
+set_tests_properties(cross_lab_pull PROPERTIES SKIP_RETURN_CODE 77)
+
+install(TARGETS fg-lab fg-cross-lab scaler-gpu openfg-cli openfg-gpu-probe
   openfg-gate-test RUNTIME DESTINATION bin)
 
 find_package(PkgConfig QUIET)

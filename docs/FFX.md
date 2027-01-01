@@ -70,7 +70,8 @@ disabled on either backend with `OPENFG_NO_UI_MASK=1`.
 Real-world reference points: Monster Hunter Wilds at 1440p maximum with FFX
 ran at 75–98 application fps and presented 123–145 fps with ~1.2–1.5 ms layer
 overhead over a 4-minute capture with no faults. Helldivers 2 measured 119 fps
-cross-GPU versus 134 fps same-GPU on the dual-card test system. mpv/gpu-next
+cross-GPU (push transport) versus 134 fps same-GPU on the dual-card test
+system; the opt-in pull transport is measured in [GPU-SUPPORT.md](GPU-SUPPORT.md). mpv/gpu-next
 with 24 fps H.264 at 4x produced ~96 presented fps, and the scene-cut guard
 moved a hard cut from 12.21 dB (blend) to 99 dB (current frame). Full
 present-latency measurements and caveats are in [LATENCY.md](LATENCY.md).

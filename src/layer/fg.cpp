@@ -649,6 +649,95 @@ namespace {
         return fallback < 0 ? 0u : static_cast<uint32_t>(fallback);
     }
 
+    bool pullCrossRequested() {
+        static const bool value = [] {
+            const char* text = std::getenv("OPENFG_CROSS_PULL");
+            return text && *text && std::strcmp(text, "0") != 0;
+        }();
+        return value;
+    }
+
+    bool createExportedImage(
+        const LayerDeviceFns& fns,
+        VkExtent2D extent,
+        VkFormat format,
+        uint32_t layers,
+        VkImageUsageFlags usage,
+        VkImage& image,
+        VkDeviceMemory& memory,
+        int& fd,
+        std::string& error
+    ) {
+        VkExternalMemoryImageCreateInfo external{};
+        external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+        external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VkImageCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        info.pNext = &external;
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = format;
+        info.extent = { extent.width, extent.height, 1 };
+        info.mipLevels = 1;
+        info.arrayLayers = layers;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_LINEAR;
+        info.usage = usage;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (fns.createImage(fns.device, &info, nullptr, &image) != VK_SUCCESS) {
+            error = "failed to create exported shared image";
+            return false;
+        }
+        VkMemoryRequirements requirements{};
+        fns.getImageMemoryRequirements(fns.device, image, &requirements);
+
+        VkExportMemoryAllocateInfo exportInfo{};
+        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+        exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VkMemoryDedicatedAllocateInfo dedicated{};
+        dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+        dedicated.pNext = &exportInfo;
+        dedicated.image = image;
+
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.pNext = &dedicated;
+        alloc.allocationSize = requirements.size;
+        alloc.memoryTypeIndex = findMemoryType(
+            fns, requirements.memoryTypeBits, false);
+        if (fns.allocateMemory(fns.device, &alloc, nullptr, &memory) !=
+            VK_SUCCESS) {
+            fns.destroyImage(fns.device, image, nullptr);
+            image = VK_NULL_HANDLE;
+            error = "failed to allocate exported shared image memory";
+            return false;
+        }
+        if (fns.bindImageMemory(fns.device, image, memory, 0) != VK_SUCCESS) {
+            fns.freeMemory(fns.device, memory, nullptr);
+            fns.destroyImage(fns.device, image, nullptr);
+            memory = VK_NULL_HANDLE;
+            image = VK_NULL_HANDLE;
+            error = "failed to bind exported shared image memory";
+            return false;
+        }
+        VkMemoryGetFdInfoKHR getFd{};
+        getFd.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+        getFd.memory = memory;
+        getFd.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        if (!fns.getMemoryFd ||
+            fns.getMemoryFd(fns.device, &getFd, &fd) != VK_SUCCESS ||
+            fd < 0) {
+            fns.freeMemory(fns.device, memory, nullptr);
+            fns.destroyImage(fns.device, image, nullptr);
+            memory = VK_NULL_HANDLE;
+            image = VK_NULL_HANDLE;
+            fd = -1;
+            error = "failed to export shared image DMA-BUF descriptor";
+            return false;
+        }
+        return true;
+    }
+
     std::string devicePciAddress(const LayerDeviceFns& fns) {
         if (!fns.getPhysDevProperties2 ||
             !hasExtension(fns, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME))
@@ -802,6 +891,7 @@ namespace {
         std::chrono::steady_clock::time_point vrrRefresh{};
         VkFormat colorFormat{VK_FORMAT_R8G8B8A8_UNORM};
         bool crossGpu{};
+        bool pullCross{};
         bool timingLogged{};
         bool ready{};
         bool failed{};
@@ -903,6 +993,8 @@ namespace {
             fns.waitForFences(fns.device, 1, &state.fence, VK_TRUE, UINT64_MAX);
             state.fencePending = false;
         }
+        if (state.pullCross && state.context)
+            state.context.reset();
 
         if (fns.destroySemaphore) {
             for (VkSemaphore sem : state.overlayDone) {
@@ -1679,9 +1771,20 @@ namespace {
         }
 
         const std::string deviceId = identifyPhysicalDevice(fns, activeConfig().gpu);
-        logLine("%s backend on %s, %s, %ux, %s%s\n", TAG,
-            deviceId.c_str(), state.crossGpu ? "cross-GPU" : "same-GPU",
-            state.multiplier, activeConfig().generator.c_str(),
+        const std::string generatorName = activeConfig().generator;
+        const bool pullEligible = state.crossGpu &&
+            !generatorName.starts_with("plugin:") &&
+            pullCrossRequested();
+        bool usePull = pullEligible && fns.getMemoryFd;
+        if (pullEligible && !usePull) {
+            logLine("%s pull cross-GPU transport unavailable; using push\n",
+                TAG);
+        }
+        logLine("%s backend on %s, %s%s, %ux, %s%s\n", TAG,
+            deviceId.c_str(),
+            state.crossGpu ? "cross-GPU" : "same-GPU",
+            usePull ? " (pull)" : "",
+            state.multiplier, generatorName.c_str(),
             activeConfig().videoSafe ? ", video-safe" : "");
         if (const char* inpaint = std::getenv("OPENFG_INPAINT");
             inpaint && *inpaint && std::strcmp(inpaint, "0") != 0) {
@@ -1693,7 +1796,6 @@ namespace {
                 "(OPENFG_PACED_PRESENT)\n", TAG);
         }
 
-        const std::string generatorName = activeConfig().generator;
         auto& generatorInstances = g_instances[fns.device];
         auto& instance = generatorInstances[generatorName];
         if (!instance) {
@@ -1725,29 +1827,119 @@ namespace {
             }
         }
         state.instance = instance;
-        state.context = std::make_unique<openfg_layer::GeneratorContext>(
-            *instance,
-            swapchain.extent.width,
-            swapchain.extent.height,
-            activeConfig().performanceMode,
-            activeConfig().videoSafe,
-            state.colorFormat,
-            generatorName,
-            hdrTransfer
-        );
+        openfg::PullFds pullFds{};
+        VkImage sharedSource{};
+        VkImage sharedDestination{};
+        VkDeviceMemory sharedSourceMemory{};
+        VkDeviceMemory sharedDestinationMemory{};
+        if (usePull) {
+            std::string exportError;
+            bool exported = createExportedImage(fns, swapchain.extent,
+                state.colorFormat, 2, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                sharedSource, sharedSourceMemory, pullFds.sourceFd,
+                exportError);
+            if (exported) {
+                exported = createExportedImage(fns, swapchain.extent,
+                    state.colorFormat, openfg::kMaxInterpolatedFrames,
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    sharedDestination, sharedDestinationMemory,
+                    pullFds.destinationFd, exportError);
+                if (!exported && sharedSource) {
+                    fns.freeMemory(fns.device, sharedSourceMemory, nullptr);
+                    fns.destroyImage(fns.device, sharedSource, nullptr);
+                    sharedSource = VK_NULL_HANDLE;
+                    sharedSourceMemory = VK_NULL_HANDLE;
+                }
+            }
+            if (!exported) {
+                logLine("%s pull cross-GPU transport setup failed (%s); "
+                    "using push\n", TAG, exportError.c_str());
+                usePull = false;
+                if (pullFds.sourceFd >= 0) closeFd(pullFds.sourceFd);
+                if (pullFds.destinationFd >= 0)
+                    closeFd(pullFds.destinationFd);
+                pullFds = {};
+            }
+        }
+        try {
+            state.context = std::make_unique<openfg_layer::GeneratorContext>(
+                *instance,
+                swapchain.extent.width,
+                swapchain.extent.height,
+                activeConfig().performanceMode,
+                activeConfig().videoSafe,
+                state.colorFormat,
+                generatorName,
+                hdrTransfer,
+                pullFds
+            );
+        } catch (const std::exception& exception) {
+            if (usePull) {
+                if (sharedSource) {
+                    fns.freeMemory(fns.device, sharedSourceMemory, nullptr);
+                    fns.destroyImage(fns.device, sharedSource, nullptr);
+                }
+                if (sharedDestination) {
+                    fns.freeMemory(fns.device, sharedDestinationMemory, nullptr);
+                    fns.destroyImage(fns.device, sharedDestination, nullptr);
+                }
+                logLine("%s pull cross-GPU backend failed (%s); "
+                    "using push\n", TAG, exception.what());
+                usePull = false;
+                sharedSource = VK_NULL_HANDLE;
+                sharedSourceMemory = VK_NULL_HANDLE;
+                sharedDestination = VK_NULL_HANDLE;
+                sharedDestinationMemory = VK_NULL_HANDLE;
+                try {
+                    state.context = std::make_unique<
+                        openfg_layer::GeneratorContext>(
+                        *instance,
+                        swapchain.extent.width,
+                        swapchain.extent.height,
+                        activeConfig().performanceMode,
+                        activeConfig().videoSafe,
+                        state.colorFormat,
+                        generatorName,
+                        hdrTransfer
+                    );
+                } catch (const std::exception& fallbackError) {
+                    setError(state,
+                        std::string("backend initialization failed: ") +
+                        fallbackError.what());
+                    return false;
+                }
+            } else {
+                setError(state,
+                    std::string("backend initialization failed: ") +
+                    exception.what());
+                return false;
+            }
+        }
+        if (usePull) {
+            state.source = sharedSource;
+            state.sourceMemory = sharedSourceMemory;
+            state.destination = sharedDestination;
+            state.destinationMemory = sharedDestinationMemory;
+            state.pullCross = true;
+        }
 
         const auto fds = state.context->exportFds();
-        if (!importImage(state, fds.sourceFd, 2, false)) {
-            closeFd(fds.destinationFd);
-            closeFd(fds.syncFd);
-            return false;
+        if (usePull) {
+            if (!importSyncSemaphore(state, fds.syncFd))
+                return false;
+        } else {
+            if (!importImage(state, fds.sourceFd, 2, false)) {
+                closeFd(fds.destinationFd);
+                closeFd(fds.syncFd);
+                return false;
+            }
+            if (!importImage(state, fds.destinationFd, openfg::kMaxInterpolatedFrames, true)) {
+                closeFd(fds.syncFd);
+                return false;
+            }
+            if (!importSyncSemaphore(state, fds.syncFd))
+                return false;
         }
-        if (!importImage(state, fds.destinationFd, openfg::kMaxInterpolatedFrames, true)) {
-            closeFd(fds.syncFd);
-            return false;
-        }
-        if (!importSyncSemaphore(state, fds.syncFd))
-            return false;
 
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;

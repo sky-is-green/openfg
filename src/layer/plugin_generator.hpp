@@ -56,7 +56,8 @@ public:
         bool videoSafe,
         uint32_t colorFormat,
         const std::string& generator,
-        openfg::HdrTransfer hdrTransfer = {}
+        openfg::HdrTransfer hdrTransfer = {},
+        openfg::PullFds pull = {}
     );
     ~GeneratorContext();
 
