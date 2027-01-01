@@ -185,20 +185,11 @@ QListWidget#nav::item:selected {
     border: 1px solid #2e4359;
 }
 QGroupBox {
-    background-color: #1a1f26;
-    border: 1px solid #2b333d;
-    border-radius: 8px;
-    margin-top: 8px;
+    background: transparent;
+    border: none;
+    margin-top: 9px;
     padding: 16px 12px 12px 12px;
     font-weight: 600;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 12px;
-    padding: 0 6px;
-    background-color: #1a1f26;
-    color: #aab3bf;
 }
 QLabel { background: transparent; }
 QCheckBox { background: transparent; spacing: 8px; }
@@ -673,6 +664,51 @@ OVERLAY_COMPACT_GLYPHS = {
     '(': (1, 2, 2, 2, 1), ')': (4, 2, 2, 2, 4),
     '%': (5, 1, 2, 4, 5), '|': (2, 2, 2, 2, 2),
 }
+
+
+class GroupBox(QtWidgets.QGroupBox):
+    """Group box with the title embedded in the top border, TUI-style."""
+
+    def paintEvent(self, _event) -> None:
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        metrics = self.fontMetrics()
+        top = max(9.0, metrics.height() / 2.0)
+        rect = QtCore.QRectF(
+            0.5, top + 0.5, max(1.0, self.width() - 1.0),
+            max(1.0, self.height() - top - 1.0))
+        panel = QtGui.QColor("#1a1f26")
+        border = QtGui.QColor("#2b333d")
+        path = QtGui.QPainterPath()
+        path.addRoundedRect(rect, 8.0, 8.0)
+        painter.fillPath(path, panel)
+        pen = QtGui.QPen(border)
+        pen.setWidthF(1.0)
+        painter.setPen(pen)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.drawPath(path)
+
+        title = self.title()
+        if title:
+            height = metrics.height()
+            width = metrics.horizontalAdvance(title)
+            x = 18.0
+            y = top - height / 2.0
+            gap = 6.0
+            # Open a gap in the top border around the title. The top half of
+            # the text sits over the page background and the bottom half over
+            # the panel, so there is no boxed background around the title.
+            painter.fillRect(
+                QtCore.QRectF(x - gap, y, width + 2.0 * gap, height / 2.0),
+                QtGui.QColor("#12161b"))
+            painter.fillRect(
+                QtCore.QRectF(x - gap, top, width + 2.0 * gap, height / 2.0),
+                panel)
+            painter.setPen(QtGui.QColor("#aab3bf"))
+            painter.drawText(
+                QtCore.QRectF(x, y, width + 2.0, height),
+                QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, title)
+        painter.end()
 
 
 class OverlayPreview(QtWidgets.QWidget):
@@ -1220,7 +1256,7 @@ class ProfileDialog(QtWidgets.QDialog):
         self.video_panel.setVisible(video_on)
         self.video_mode.toggled.connect(self.video_panel.setVisible)
 
-        overlay_group = QtWidgets.QGroupBox("Overlay layout and theme")
+        overlay_group = GroupBox("Overlay layout and theme")
         overlay_group_layout = QtWidgets.QVBoxLayout(overlay_group)
         overlay_group_layout.addWidget(hint(
             "Per-game overlay layout, items and user-made theme. Theme files "
@@ -2268,7 +2304,7 @@ class MainWindow(QtWidgets.QMainWindow):
         home_page.addWidget(self.summary)
 
         # Games picker and stored list
-        games_group = QtWidgets.QGroupBox("Games")
+        games_group = GroupBox("Games")
         games_layout = QtWidgets.QVBoxLayout(games_group)
         games_layout.addWidget(hint(
             "Click Pick game window, then click the running game or Vulkan "
@@ -2341,7 +2377,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh_games_list()
 
         # Presets
-        presets = QtWidgets.QGroupBox("Presets")
+        presets = GroupBox("Presets")
         preset_layout = QtWidgets.QGridLayout(presets)
         preset_layout.setHorizontalSpacing(8)
         preset_layout.setVerticalSpacing(8)
@@ -2388,7 +2424,7 @@ class MainWindow(QtWidgets.QMainWindow):
         home_page.addWidget(presets)
 
         # Frame generation settings
-        settings = QtWidgets.QGroupBox("Frame generation")
+        settings = GroupBox("Frame generation")
         settings_layout = QtWidgets.QVBoxLayout(settings)
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
@@ -2500,7 +2536,7 @@ class MainWindow(QtWidgets.QMainWindow):
         frame_page.addWidget(settings)
 
         # Companion scaler baseline (separate standalone app; no model needed)
-        scaler_baseline = QtWidgets.QGroupBox(
+        scaler_baseline = GroupBox(
             "Companion scaler baseline · EASU + RCAS")
         scaler_baseline_layout = QtWidgets.QVBoxLayout(scaler_baseline)
         scaler_baseline_layout.addWidget(hint(
@@ -2581,7 +2617,7 @@ class MainWindow(QtWidgets.QMainWindow):
         upscaler_page.addWidget(scaler_baseline)
 
         # Neural upscaling is a separate, explicit opt-in.
-        neural_group = QtWidgets.QGroupBox(
+        neural_group = GroupBox(
             "Neural upscaling · experimental opt-in")
         neural_layout = QtWidgets.QVBoxLayout(neural_group)
         neural_layout.setSpacing(8)
@@ -2783,7 +2819,7 @@ class MainWindow(QtWidgets.QMainWindow):
         upscaler_page.addWidget(neural_group)
 
         # External framework plugins and import management
-        plugins_group = QtWidgets.QGroupBox("External frameworks and plugins")
+        plugins_group = GroupBox("External frameworks and plugins")
         plugins_layout = QtWidgets.QVBoxLayout(plugins_group)
         plugins_layout.addWidget(hint(
             "Plugins are shared libraries implementing the documented OpenFG "
@@ -2840,7 +2876,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._update_scaler_model_status)
 
         # In-game overlay customization
-        overlay_group = QtWidgets.QGroupBox("In-game overlay")
+        overlay_group = GroupBox("In-game overlay")
         overlay_layout = QtWidgets.QVBoxLayout(overlay_group)
         overlay_layout.setSpacing(8)
         self.overlay = QtWidgets.QCheckBox(
@@ -3005,7 +3041,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_overlay_preview()
 
         # Activation gate
-        gate = QtWidgets.QGroupBox("Activation gate")
+        gate = GroupBox("Activation gate")
         gate_layout = QtWidgets.QVBoxLayout(gate)
         self.gate_enabled = QtWidgets.QCheckBox("Enable activation gate")
         self.gate_enabled.setStyleSheet(
@@ -3114,7 +3150,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.gate_enabled.toggled.connect(self._gate_toggled)
 
         # Video profile
-        video = QtWidgets.QGroupBox("Video profile")
+        video = GroupBox("Video profile")
         video_layout = QtWidgets.QGridLayout(video)
         video_layout.addWidget(hint(
             "Vulkan video players (mpv --vo=gpu-next --gpu-api=vulkan, VLC "
@@ -3164,7 +3200,7 @@ class MainWindow(QtWidgets.QMainWindow):
         frame_page.addWidget(video)
 
         # Benchmarking and logs
-        diagnostics = QtWidgets.QGroupBox("Benchmarking and logs")
+        diagnostics = GroupBox("Benchmarking and logs")
         diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
         self.debug = QtWidgets.QCheckBox(
             "Debug logging (per-frame layer log)")
@@ -3272,7 +3308,7 @@ class MainWindow(QtWidgets.QMainWindow):
         diagnostics_page.addWidget(diagnostics)
 
         # Live OSD and global hotkeys
-        live = QtWidgets.QGroupBox("Live OSD and hotkeys")
+        live = GroupBox("Live OSD and hotkeys")
         live_layout = QtWidgets.QVBoxLayout(live)
         live_layout.addWidget(hint(
             "OpenFG OSD is a small translucent always-on-top helper that "
