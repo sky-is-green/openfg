@@ -188,8 +188,8 @@ QGroupBox {
     background-color: #1a1f26;
     border: 1px solid #2b333d;
     border-radius: 8px;
-    margin-top: 16px;
-    padding: 14px 12px 12px 12px;
+    margin-top: 8px;
+    padding: 16px 12px 12px 12px;
     font-weight: 600;
 }
 QGroupBox::title {
@@ -197,6 +197,7 @@ QGroupBox::title {
     subcontrol-position: top left;
     left: 12px;
     padding: 0 6px;
+    background-color: #1a1f26;
     color: #aab3bf;
 }
 QLabel { background: transparent; }
@@ -768,32 +769,48 @@ class OverlayPreview(QtWidgets.QWidget):
             painter.end()
             return
 
+        # Shrink the panel uniformly when all items (or a long single line)
+        # exceed the preview bounds, so the whole layout remains visible
+        # instead of being clipped by the widget edge.
+        fit = 1.0
+        max_width = max(1.0, width - 8.0)
+        max_height = max(1.0, height - 8.0)
+        if panel_width > max_width:
+            fit = min(fit, max_width / panel_width)
+        if panel_height > max_height:
+            fit = min(fit, max_height / panel_height)
+        fit = max(0.01, fit)
+        logical_width = max(1, int(width / fit))
+        logical_height = max(1, int(height / fit))
+
         auto_margin = glyph_height * scale
         margin = model["margin"] if model["margin"] > 0 else auto_margin
-        margin_x = min(margin, max(0, (width - panel_width) // 2))
-        margin_y = min(margin, max(0, (height - panel_height) // 2))
+        margin_x = min(margin, max(0, (logical_width - panel_width) // 2))
+        margin_y = min(margin, max(0, (logical_height - panel_height) // 2))
         position = model["position"]
         x = margin_x
         y = margin_y
         if "center" in position:
-            x = max(0, (width - panel_width) // 2)
+            x = max(0, (logical_width - panel_width) // 2)
             if "middle" in position:
-                y = max(0, (height - panel_height) // 2)
+                y = max(0, (logical_height - panel_height) // 2)
             elif "bottom" in position:
-                y = max(0, height - panel_height - margin_y)
+                y = max(0, logical_height - panel_height - margin_y)
         else:
             if "right" in position:
-                x = max(0, width - panel_width - margin_x)
+                x = max(0, logical_width - panel_width - margin_x)
             if "middle" in position:
-                y = max(0, (height - panel_height) // 2)
+                y = max(0, (logical_height - panel_height) // 2)
             elif "bottom" in position:
-                y = max(0, height - panel_height - margin_y)
+                y = max(0, logical_height - panel_height - margin_y)
 
         opacity = model["opacity"] / 100.0
         theme = model["theme"]
         background = self._color(theme["background"], opacity)
         text_color = self._color(theme["text"], opacity)
         graph_color = self._color(theme["graph"], opacity)
+        painter.save()
+        painter.scale(fit, fit)
         painter.setPen(QtCore.Qt.NoPen)
         painter.setBrush(background)
         painter.drawRect(x, y, panel_width, panel_height)
@@ -851,6 +868,7 @@ class OverlayPreview(QtWidgets.QWidget):
                     else:
                         painter.drawLine(previous, point)
                     previous = point
+        painter.restore()
         painter.end()
 
 
