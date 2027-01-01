@@ -53,6 +53,8 @@ cmake --build build-clang -j"$(nproc)"
 
 ```sh
 ctest --test-dir build --output-on-failure
+VK_LAYER_PATH=/path/to/vulkan/explicit_layer.d \
+  ctest --test-dir build -R layer_headless --output-on-failure
 ./build/openfg-cli validate
 ./build/openfg-cli test mpv game.exe
 python3 -m py_compile gui/*.py tools/*.py tools/scaler-lab/*.py
@@ -61,7 +63,9 @@ git diff --check
 
 CI runs the build, `ctest`, CLI smoke tests and Python syntax checks. It does
 not have SDL3, PipeWire, Wayland, ncnn or a GPU, so runtime changes still need
-local testing.
+local testing. The `layer_headless_*` tests run on a real GPU with
+`VK_EXT_headless_surface` and automatically load the Khronos validation layer
+when it is installed.
 
 ### Runtime testing
 

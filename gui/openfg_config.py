@@ -26,6 +26,9 @@ def default_config() -> dict:
         "overlay_single_line": False,
         "overlay_items": ["fps", "mode", "state"],
         "extra_swapchain_images": "auto",
+        "present_mode": "keep",
+        "min_source_fps": 0,
+        "latency_governor": False,
         "target_fps": 0,
         "max_presented_fps": 0,
         "performance_mode": False,
@@ -45,6 +48,7 @@ def default_config() -> dict:
         "hotkey_toggle_osd": "Meta+Shift+F",
         # Companion openfg-scaler defaults. Neural upscaling is experimental
         # and opt-in; the EASU+RCAS baseline never needs a model package.
+        "scaler_backend": "auto",
         "scaler_neural_enabled": False,
         "scaler_filter": "easu+rcas",
         "scaler_preset": "balanced",
@@ -76,7 +80,7 @@ def load_config(path: Path | None = None) -> dict:
         config["gpu"] = str(section.get("gpu", config["gpu"]))
         config["cross_gpu"] = bool(section.get("cross_gpu", config["cross_gpu"]))
         for key in ("multiplier", "fill_fps", "target_fps",
-                    "max_presented_fps"):
+                    "max_presented_fps", "min_source_fps"):
             try:
                 config[key] = int(section.get(key, config[key]))
             except (TypeError, ValueError):
@@ -84,6 +88,10 @@ def load_config(path: Path | None = None) -> dict:
         config["overlay"] = bool(section.get("overlay", config["overlay"]))
         config["extra_swapchain_images"] = str(section.get(
             "extra_swapchain_images", config["extra_swapchain_images"]))
+        config["present_mode"] = str(section.get(
+            "present_mode", config["present_mode"]))
+        config["latency_governor"] = bool(section.get(
+            "latency_governor", config["latency_governor"]))
         config["performance_mode"] = bool(
             section.get("performance_mode", config["performance_mode"]))
         config["generator"] = str(section.get("generator", config["generator"]))
@@ -145,7 +153,7 @@ def load_config(path: Path | None = None) -> dict:
     if isinstance(scaler, dict):
         config["scaler_neural_enabled"] = bool(
             scaler.get("neural_enabled", config["scaler_neural_enabled"]))
-        for key in ("filter", "preset", "model", "gate"):
+        for key in ("backend", "filter", "preset", "model", "gate"):
             if key in scaler:
                 config["scaler_" + key] = str(scaler[key])
         try:
@@ -200,6 +208,9 @@ performance_mode = {'true' if config['performance_mode'] else 'false'}
 generator = {quote(config['generator'])}
 pacing = {quote(config['pacing'])}
 extra_swapchain_images = {quote(config['extra_swapchain_images'])}
+present_mode = {quote(config.get('present_mode', 'keep'))}
+min_source_fps = {int(config.get('min_source_fps', 0))}
+latency_governor = {'true' if config.get('latency_governor', False) else 'false'}
 present_timing = {'true' if config['present_timing'] else 'false'}
 benchmark = {'true' if config['benchmark'] else 'false'}
 benchmark_path = {quote(config['benchmark_path'])}
@@ -224,8 +235,11 @@ performance_mode = {'true' if config['video_performance_mode'] else 'false'}
 safe = {'true' if config['video_safe'] else 'false'}
 
 [scaler]
-# Companion openfg-scaler defaults. Neural upscaling is experimental and
-# opt-in; it needs a compatible Vulkan GPU and a downloaded model package.
+# Companion openfg-scaler defaults. backend = auto uses the standalone
+# PipeWire overlay; gamescope selects the parked developer-only prototype.
+# Neural upscaling is experimental and opt-in; it needs a compatible Vulkan
+# GPU and a downloaded model package.
+backend = {quote(str(config.get('scaler_backend', 'auto')))}
 neural_enabled = {'true' if config.get('scaler_neural_enabled', False) else 'false'}
 filter = {quote(str(config.get('scaler_filter', 'easu+rcas')))}
 preset = {quote(str(config.get('scaler_preset', 'balanced')))}

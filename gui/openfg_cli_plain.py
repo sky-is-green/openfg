@@ -831,7 +831,8 @@ def config_editor_menu() -> None:
         print(f"  overlay={'on' if config.get('overlay') else 'off'}  "
               f"theme={config.get('overlay_theme', 'default')}  "
               f"items={','.join(str(i) for i in config.get('overlay_items', []))}")
-        print(f"  neural={'on' if config.get('scaler_neural_enabled') else 'off'}  "
+        print(f"  backend={config.get('scaler_backend', 'auto')}  "
+              f"neural={'on' if config.get('scaler_neural_enabled') else 'off'}  "
               f"filter={config.get('scaler_filter')}  "
               f"preset={config.get('scaler_preset')}  "
               f"model={config.get('scaler_model') or '(none)'}")
@@ -1305,7 +1306,7 @@ def switch_to_gui() -> bool:
         print("Opening OpenFG Control...")
         return True
     print(error_text("Cannot launch openfg-gui; install the GUI helpers "
-                     "(scripts/install-gui.sh)."))
+                     "(scripts/install-local.sh)."))
     pause()
     return False
 

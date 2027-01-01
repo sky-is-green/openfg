@@ -31,6 +31,9 @@ multiplier = 2
 fill_fps = 165
 overlay = true
 extra_swapchain_images = "auto"
+present_mode = "mailbox"
+min_source_fps = 20
+latency_governor = true
 target_fps = 120
 max_presented_fps = -1
 performance_mode = false
@@ -60,6 +63,7 @@ performance_mode = false
 safe = true
 
 [scaler]
+backend = "gamescope"
 neural_enabled = true
 filter = "hybrid"
 preset = "quality"
@@ -95,6 +99,8 @@ int main() {
     expect(parsed.config.video.safe, "video safe parsed");
     expect(parsed.config.multiplier == 2, "global multiplier stays separate");
     expect(parsed.config.generator == "blend", "generator parsed");
+    expect(parsed.config.scaler.backend == "gamescope",
+        "scaler backend parsed");
     expect(parsed.config.pacing == "capped", "pacing parsed");
     expect(parsed.config.presentTiming, "present timing parsed");
     expect(parsed.config.benchmark, "benchmark parsed");
@@ -104,6 +110,12 @@ int main() {
     expect(parsed.config.overlay, "overlay parsed");
     expect(parsed.config.extraSwapchainImages == "auto",
         "extra swapchain image mode parsed");
+    expect(parsed.config.presentMode == "mailbox",
+        "present mode policy parsed");
+    expect(parsed.config.minSourceFps == 20,
+        "minimum source fps floor parsed");
+    expect(parsed.config.latencyGovernor,
+        "latency governor parsed");
     expect(parsed.config.hotkeys.toggleOverlay == "Meta+Shift+O",
         "overlay hotkey parsed");
     expect(parsed.config.hotkeys.pauseGeneration.empty(),
@@ -142,12 +154,14 @@ int main() {
     expect(parsed.config.scaler.gate == "/models/v6/gate.json", "scaler gate parsed");
     const auto newItems = parse(
         "[overlay]\ntheme = \"mine\"\nsingle_line = true\n"
-        "items = [\"p99\", \"low1\", \"low01\", \"graph\"]\n",
+        "items = [\"p50\", \"p95\", \"p99\", \"jitter\", \"ratio\", "
+        "\"low1\", \"low01\", \"graph\"]\n",
         "new-overlay-items.toml");
     expect(newItems.error.empty() &&
-        newItems.config.overlayOptions.items.size() == 4 &&
-        newItems.config.overlayOptions.items[3] == "graph",
-        "telemetry and graph overlay items parse");
+        newItems.config.overlayOptions.items.size() == 8 &&
+        newItems.config.overlayOptions.items[4] == "ratio" &&
+        newItems.config.overlayOptions.items[7] == "graph",
+        "rich telemetry and graph overlay items parse");
 
     std::string ffxConfig{CONFIG};
     const auto ffxPosition = ffxConfig.find("generator = \"blend\"");
@@ -247,6 +261,11 @@ int main() {
     expect(roundTrip.config.overlay, "round-trip keeps overlay");
     expect(roundTrip.config.extraSwapchainImages == "auto",
         "round-trip keeps extra swapchain image mode");
+    expect(roundTrip.config.presentMode == "mailbox",
+        "round-trip keeps present mode policy");
+    expect(roundTrip.config.minSourceFps == 20 &&
+        roundTrip.config.latencyGovernor,
+        "round-trip keeps source floor and latency governor");
     expect(roundTrip.config.hotkeys.toggleOverlay == "Meta+Shift+O",
         "round-trip keeps the overlay hotkey");
     expect(roundTrip.config.hotkeys.pauseGeneration.empty(),
@@ -306,6 +325,21 @@ int main() {
     expect(!parse(badImages, "bad-images.toml").error.empty(),
         "an invalid swapchain image mode is rejected");
 
+    std::string badPresentMode{CONFIG};
+    const auto presentModePosition = badPresentMode.find("present_mode = \"mailbox\"");
+    badPresentMode.replace(presentModePosition,
+        std::string("present_mode = \"mailbox\"").size(),
+        "present_mode = \"immediate\"");
+    expect(!parse(badPresentMode, "bad-present-mode.toml").error.empty(),
+        "an invalid present mode policy is rejected");
+
+    std::string badFloor{CONFIG};
+    const auto floorPosition = badFloor.find("min_source_fps = 20");
+    badFloor.replace(floorPosition, std::string("min_source_fps = 20").size(),
+        "min_source_fps = 500");
+    expect(!parse(badFloor, "bad-floor.toml").error.empty(),
+        "an out-of-range minimum source fps is rejected");
+
     std::string badPacing{CONFIG};
     const auto pacingPosition = badPacing.find("pacing = \"capped\"");
     badPacing.replace(pacingPosition,
@@ -333,6 +367,14 @@ int main() {
         "detail_gain = 9.0");
     expect(!parse(badScaler, "bad-scaler.toml").error.empty(),
         "an out-of-range scaler detail gain is rejected");
+
+    std::string badBackend{CONFIG};
+    const auto backendPosition = badBackend.find("backend = \"gamescope\"");
+    badBackend.replace(backendPosition,
+        std::string("backend = \"gamescope\"").size(),
+        "backend = \"other\"");
+    expect(!parse(badBackend, "bad-backend.toml").error.empty(),
+        "an invalid scaler backend is rejected");
 
     std::string missingModel{CONFIG};
     const auto modelPosition = missingModel.find(

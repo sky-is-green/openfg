@@ -30,7 +30,9 @@ public:
         vk::Extent2D inputExtent
     ) = 0;
     virtual vk::ImageView view() const = 0;
+    virtual vk::Image image() const = 0;
     virtual vk::Extent2D outputExtent() const = 0;
+    virtual uint32_t scale() const = 0;
 
     /// True when record() performs the inference in the caller's command
     /// buffer, so the main loop should use GPU timestamps for its latency.

@@ -55,4 +55,30 @@ private:
     double m_owed{0.0};
 };
 
+/// True when generation should stay off because the measured source rate is
+/// below the configured floor. `minSourceFps == 0` disables the floor.
+bool sourceBelowFloor(double sourceFps, unsigned minSourceFps);
+
+/// Adaptive generated-frame governor for opt-in latency relief.
+///
+/// It watches whether the previous generated frame's fence was still busy at
+/// the next present. A short run of late frames lowers the maximum number of
+/// inserted frames (down to zero); a run of calm frames restores one step at
+/// a time. The state machine is deliberately small and deterministic so it is
+/// covered by unit tests before the live heuristic is tuned.
+class LatencyGovernor {
+public:
+    void reset();
+    [[nodiscard]] uint32_t level() const { return m_level; }
+    [[nodiscard]] uint32_t limit(uint32_t maxFrames) const;
+
+    /// Record one frame verdict. Returns true when the throttle level changed.
+    bool observe(bool late, uint32_t maxFrames);
+
+private:
+    uint32_t m_level{0};
+    uint32_t m_lateScore{0};
+    uint32_t m_calmFrames{0};
+};
+
 } // namespace openfg_layer

@@ -75,6 +75,28 @@ outside the MIT/public-weights boundary.
 | FidelityFX Optical Flow 1.1.2 | FidelityFX SDK v1.1.4 (MIT, commit `c6efa6bf...`) | Default layer flow backend; GLSL portability edits documented in `src/openfg/shaders/ffx/NOTICE.md` |
 | FidelityFX SPD | inside the FFX optical-flow tree (MIT) | Luminance pyramid for FFX optical flow; identical to SDK 2.4.0 |
 
+## Orochi and general GPUOpen material
+
+- **Orochi** (MIT, `GPUOpen-LibrariesAndSDKs/Orochi`) dynamically loads the
+  HIP and CUDA driver APIs at runtime so one native binary can run on AMD or
+  NVIDIA GPUs. It is a GPGPU/ROCm/CUDA helper, not a Vulkan library. OpenFG's
+  layer and scaler are Vulkan-only, and `tools/scaler-lab` already uses
+  PyTorch for its ROCm/CUDA training and evaluation paths, so Orochi is not
+  needed in the runtime or current tooling. It could only become useful if a
+  future native C++ training/benchmark tool needed one HIP/CUDA binary, at the
+  cost of CUDA SDK includes and a second compute stack; park it until that
+  need exists.
+- **Guides and reference material** on GPUOpen (RDNA performance guide,
+  machine-readable ISAs, Vulkan developer guides, Cauldron/Capsaicin samples,
+  AMD Lab Notes and publications) are useful background for shader/kernel and
+  pacing work, but are not runtime dependencies.
+- **FSR SDK 2.4** adds Vulkan parity for FSR Upscaling 4.1.2 and FSR Frame
+  Generation 4.0.2/3.1.6/3.1.7, but the ML FSR4 implementations remain
+  Windows signed SDK binaries/limited source outside the native-Linux
+  MIT/public-weights boundary. The useful design cues remain the documented
+  model tiers, color/exposure contract, resource-query API and swapchain
+  pacing split; see the audit below.
+
 ## GPUOpen-Effects (22 repositories)
 
 | Repository | Licence | Verdict |
@@ -294,16 +316,73 @@ photon latency from captured frames), but its DXGI/AMF codecs are Windows
 only. OpenFG stays with present-latency reporting and marks input-to-photon
 latency as unmeasured until a Linux capture or hardware method is chosen.
 
+## Present-timing probe (local RADV)
+
+A standalone Vulkan/SDL3 probe (`/tmp/opencode/present_probe.cpp`, temporary)
+tested `VK_EXT_present_timing` with `VK_KHR_present_id2`,
+`VK_KHR_present_wait2`, `VK_KHR_swapchain_maintenance1` and the present-timing
+swapchain flags on Mesa RADV 26.3.3 (RX 7900 XT, DP-1 2560x1440 @ 165 Hz, KDE
+Wayland session). `DISABLE_OPENFG=1` was set so OpenFG's layer did not modify
+the probe swapchain. A 320x180 window was presented at FIFO with a clear
+colour, waiting on `vkWaitForPresent2KHR` each frame for deterministic
+measurement.
+
+Device capabilities were all present: `VK_EXT_present_timing` (features
+`presentTiming`, `presentAtAbsoluteTime`, `presentAtRelativeTime`),
+`VK_KHR_present_id2`, `VK_KHR_present_wait2`,
+`VK_KHR_swapchain_maintenance1`, `VK_KHR_calibrated_timestamps`,
+`VK_EXT_hdr_metadata`, `VK_EXT_physical_device_drm`,
+`VK_KHR_shader_integer_dot_product` and `VK_KHR_cooperative_matrix`.
+
+Surface capabilities and measured behaviour:
+
+| Surface | presentTiming | abs | rel | stages | refresh props | result |
+|---|---:|---:|---:|---|---|---|
+| Wayland (KWin) | yes | no | no | `queue_end`, `first_pixel_out` | 6.058 ms duration, interval 0 | feedback only; `first_pixel_out` intervals were 6.058 ms (165 Hz). Target-time scheduling unavailable on this surface. |
+| X11/XWayland | yes | no | yes | `queue_end`, `dequeued` | 6.061 ms duration, interval 0 | relative target scheduling works: 3 ms / 6 ms targets produced ~6.0 ms intervals; 12 ms produced ~12.1–12.4 ms intervals. |
+
+Observations for the layer design:
+
+- Only `VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT` was offered (no
+  `VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT`). Stage timestamps are stage-local, so
+  calibrate them to CPU time with `vkGetCalibratedTimestampsKHR` plus
+  `VkSwapchainCalibratedTimestampInfoEXT`; do not compare raw times between
+  stages. The probe did not implement calibration.
+- `refreshInterval` was 0 on both surfaces: present timing supplied the
+  current `refreshDuration` (matching 165 Hz) but not a fixed-vs-VRR
+  indication. Keep DRM/EDID read-only VRR detection as the fallback for now.
+- The Wayland surface in this session does not expose target-time scheduling
+  (`presentAtRelativeTimeSupported = false`), consistent with needing
+  compositor support for `wp_commit_timing_v1` + `wp_fifo_v1` (or Gamescope).
+  X11/XWayland exposes relative scheduling and actually paced to the
+  requested refresh multiples.
+- `VK_KHR_present_id2` + `vkWaitForPresent2KHR` worked with timing feedback;
+  the swapchain needed the present-timing/id2/wait2 create flags. The timing
+  results queue was sized to 64 and drained each frame. The probe waited for
+  each present for determinism; the real layer must not block inside
+  `vkQueuePresentKHR`.
+- OpenFG's current `VK_KHR_present_id/present_wait` path can be extended with
+  an optional `VK_EXT_present_timing` branch: attach stage queries, query
+  refresh/timing properties, and issue relative target times on surfaces that
+  advertise them. Keep the current fallback and DRM path for Wayland/KWin and
+  other drivers.
+
+`openfg-gpu-probe` now reports the relevant device extensions/features in its
+`wsi`, `present-timing` and `neural` lines.
+
 ## Suggested order of work
 
 1. Keep HDR luma transfer plumbing for FFX; add a synthetic regression for
    PQ/scRGB luma output and validate on an HDR10 swapchain. Do not enable a
    neural HDR path: HDR/10-bit remains EASU/RCAS in the scaler, and layer
    interpolation stays code-value/luma-transfer only.
-2. Prototype FSR3-inspired inpainting on the existing `flow`/`ffx` output
-   (optional flag first), measure `fg-lab` occlusion/ghost and HUD benches,
-   and keep it only if it improves both synthetic and real-game checks at
-   acceptable cost. This does not require game MVs/depth.
+2. FSR3-inspired inpainting prototype is implemented behind
+   `OPENFG_INPAINT=1` (see [FFX.md](FFX.md)): it builds a weighted
+   coverage colour pyramid and fills low-confidence/high-disagreement holes.
+   Synthetic 1440p occlude gains +0.61/+0.85 dB (`flow`/`ffx`) for ~0.2 ms;
+   ghost excess and HUD benches improve or hold. Live Spyro at 60 fps showed
+   no obvious artifacts but a subtle difference, so it remains opt-in/off by
+   default while more occlusion-heavy real-game comparisons are collected.
 3. For a future HDR scaler path, evaluate FidelityFX LPM plus FSR1's
    SRTM/TEPD utilities; keep FSR1 EASU/RCAS as the HDR fallback.
 4. Use RGA/RenderDoc/RMV/GPU PerfAPI for the v7 neural kernel optimisation

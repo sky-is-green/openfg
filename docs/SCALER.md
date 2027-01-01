@@ -8,13 +8,20 @@ Implemented in `openfg-scaler`:
 
 - `CaptureSource` with a deterministic test pattern and a PipeWire ScreenCast
   source (monitor or window, DMA-BUF import with a shared-memory fallback).
-  The source fixates the negotiated DRM modifier and announces a single
-  buffer block; `--no-dmabuf` forces the shared-memory path.
+  The source fixates the negotiated DRM modifier and, when a DRM render node
+  with syncobj timeline support is available, negotiates
+  `SPA_META_SyncTimeline` explicit sync (three data blocks: one DMA-BUF plane
+  plus acquire/release syncobj fds) with a one-block fallback. `--no-dmabuf`
+  forces the shared-memory path.
 - FSR1 EASU with optional RCAS, reusing the embedded shaders and constants.
 - SDL3 Vulkan swapchain presenter with aspect-fit letterboxing, windowed or
-  fullscreen. In fullscreen PipeWire mode the window is non-focusable and, on
-  Wayland, has an empty input region so mouse clicks pass through to the game.
-  `--no-click-through` disables this for debugging.
+  fullscreen. `--monitor N` selects an SDL display index; fullscreen monitor
+  selection works on X11 and Wayland, windowed positioning works on X11, and
+  Wayland windowed placement remains compositor-controlled. In fullscreen
+  PipeWire mode the window is non-focusable and click-through by default:
+  Wayland gets an empty input region and X11 gets `WM_HINTS.input = False`
+  plus an empty `ShapeInput` region, so the game keeps keyboard focus and
+  mouse clicks pass through. `--no-click-through` disables this for debugging.
 - Optional `--present-timing` using `VK_KHR_present_id` and
   `VK_KHR_present_wait` for capture-to-display latency.
 - `--crop WxH+X+Y` for window decorations and monitor sub-rectangles.
@@ -46,23 +53,59 @@ Implemented in `openfg-scaler`:
 - A reusable cached Vulkan tile-gate pass (`openfg-gate-test` for standalone
   parity/benchmarks, `GateFeaturePass` inside the scaler).
 - Portal restore-token persistence (`--forget-token` to clear it).
-- Async pipeline: three-image PipeWire capture ring, gate prepare on a
-  compute queue with a timeline semaphore, EASU recorded in the main present
-  command on the motion path, deferred previous-frame present fence wait, and
-  a rotating capture ring with explicit copy fences.
+- Async pipeline: three-image PipeWire capture ring, pipelined DMA-BUF copies
+  with a copy timeline semaphore and per-slot copy fences, held PipeWire
+  buffers returned only after copy completion (and explicit release points
+  signaled when negotiated), gate prepare on a compute queue with a timeline
+  semaphore, EASU recorded in the main present command on the motion path, and
+  a deferred previous-frame present fence wait. The shared-memory
+  (`--no-dmabuf`) path remains synchronous.
 - Diagnostic capture/replay helpers: `--record-input PATH` (PipeWire
   `--no-dmabuf` raw BGRA stream plus timestamp sidecar) and
   `--source-timestamps PATH` (file-source timestamp replay) for deterministic
   offline selection analysis.
 - Frame/CPU timing summary, per-pass GPU timestamps, hybrid prepare/selection
   counts and optional progress output.
+- **Gamescope backend prototype (parked, developer-only; not installed by default):** `openfg-gamescope-upscaler` shared library
+  (C ABI in `include/openfg/gamescope_upscaler.h`) runs the existing
+  `HybridUpscaler`, full-frame `NeuralUpscaler`, `PluginUpscaler` or
+  EASU/RCAS `EasuUpscaler` on Gamescope's borrowed Vulkan device with
+  `VK_IMAGE_LAYOUT_GENERAL` images. `tools/scaler-gamescope/` contains the
+  Gamescope 3.17.4 patch adding `--filter openfg` plus baseline
+  (`--openfg-baseline`, `--openfg-easu-only`), full-frame neural
+  (`--openfg-neural`), external plugin (`--openfg-plugin ID`) and tuning
+  options. Hybrid selection is deferred cross-frame: the gate motion pass is
+  recorded into the compositor command buffer and its results are consumed a
+  frame later, so the compositor thread never waits on a gate fence (debug CSV
+  `wait_ms = 0`). Hybrid and baseline use a 3-slot output-frame ring
+  (`OPENFG_GAMESCOPE_RING`, default 3) with per-slot outputs, host buffers and
+  descriptors; Gamescope waits only when a ring slot is still in flight.
+  Preemptive upscaling is enabled for OpenFG, and Gamescope's
+  `vulkan_screenshot()`/PipeWire stream path runs OpenFG too. Hybrid neural
+  refinement requires an exact 2x/3x/4x model scale; other output ratios use
+  the EASU/RCAS baseline inside OpenFG. Full-frame neural requires a v1
+  spatial `.ofg` model at exact model scale; v2 residual models are rejected
+  with a clear error (use hybrid). External plugins use the portable CPU RGBA8
+  bridge (synchronous readback, host process and upload on the OpenFG queue).
+  SDR RGBA8/BGRA8 input is supported; HDR/10-bit, YCbCr and
+  library/model/gate/record errors fall back to Gamescope's built-in
+  EASU/RCAS. `OPENFG_GAMESCOPE_DEFERRED_GATE=0` and
+  `OPENFG_GAMESCOPE_RING=1` retain the synchronous single-slot/separate-queue
+  paths for compatibility testing. OpenFG Control exposes a Backend selector
+  (`auto` selects the standalone PipeWire overlay; `gamescope` explicitly
+  selects this parked developer prototype) and supports hybrid, neural, plugin
+  and baseline filters on both backends. See
+  [`tools/scaler-gamescope/README.md`](../tools/scaler-gamescope/README.md).
 
-Not in this slice: HDR/VRR, explicit PipeWire sync, the Gamescope capture
-backend, and further neural convolution kernel work (the FP16/register-tiled
-v7 sparse runtime is now 2.74/1.23/1.29 ms GPU p50, still above the PyTorch
-6%-patch proxy). Real-game
-debug and clean passes have been run manually; automated game validation and
-HUD/UI coverage still need more captures.
+Not in this slice: HDR/VRR in the standalone capture/present path, an
+asynchronous shared-memory (`--no-dmabuf`) copy path, an asynchronous
+Gamescope plugin bridge (the v1 CPU bridge is still synchronous), a
+Vulkan-native plugin ABI, and further neural convolution kernel work (the
+FP16/register-tiled v7 sparse runtime is now 2.74/1.23/1.29 ms GPU p50, still
+above the PyTorch 6%-patch proxy). Explicit PipeWire sync is implemented for
+the DMA-BUF path. Live Spyro/KWin Wayland validation is recorded below;
+broader real-game validation and automated HUD/UI coverage still need more
+captures.
 
 ## Repository layout
 
@@ -94,12 +137,18 @@ src/scaler/
   present/pipeline.*             fullscreen present pass
   present/sdl_presenter.*        SDL3 swapchain presenter
   present/headless_presenter.*   offscreen presenter and dump
+  gamescope/gamescope_upscaler.cpp  C ABI used by patched Gamescope
 ```
 
-The CMake target is `openfg-scaler` and installs alongside `openfg-layer`,
-`openfg-gui` and `openfg-tray`. PipeWire is an optional build dependency; the
-core layer remains dependency-free. Gamescope remains an external compositor
-that the scaler can launch or integrate with.
+The CMake targets are `openfg-scaler` and the optional developer-only shared
+`openfg-gamescope-upscaler` (`libopenfg_gamescope_upscaler.so`, built with
+`-DOPENFG_BUILD_GAMESCOPE_PROTOTYPE=ON` and not installed); `openfg-scaler`
+installs alongside `openfg-layer`, `openfg-gui` and `openfg-tray`. The
+Gamescope patch and wrapper live under `tools/scaler-gamescope/`. PipeWire is
+an optional build dependency; the core layer remains dependency-free.
+Gamescope remains an external compositor that the developer wrapper can
+launch; the patched Gamescope build loads the OpenFG library lazily and falls
+back to its built-in EASU/RCAS if the library or model package is unavailable.
 
 ## Build and run
 
@@ -125,10 +174,13 @@ cmake --build build --target openfg-scaler
 ```
 
 The SDL3 presenter is built when `sdl3` is available through pkg-config.
-PipeWire capture is built when `libpipewire-0.3` and `dbus-1` are available;
-Wayland (`wayland-client`) enables the mouse click-through input region.
-The native `.ofg` neural path needs only Vulkan. ncnn is optional and enables
-the `.param` validation path. The test-pattern/headless path needs only Vulkan.
+PipeWire capture is built when `libpipewire-0.3` and `dbus-1` are available.
+Wayland (`wayland-client`) enables the Wayland click-through input region and
+X11 (`x11`, `xext`) enables the X11 input shape; `libdrm` enables DRM syncobj
+timeline explicit sync. Without `libdrm`, DMA-BUF capture still works with
+the one-block implicit-sync layout. The native `.ofg` neural path needs only
+Vulkan. ncnn is optional and enables the `.param` validation path. The
+test-pattern/headless path needs only Vulkan.
 
 `--input` is the requested capture size and the test-pattern size. The portal
 may negotiate a different size (a monitor stream is usually the monitor's
@@ -198,25 +250,76 @@ The pipeline should be usable without the OpenFG layer. When the layer is
 active, it runs at the game's internal resolution and the scaler upscales the
 already-generated output.
 
-## Capture backends
+## Capture and compositor backends
 
-The capture backend is the only part that differs between the Gamescope and
-PipeWire modes.
+The capture backend is the main part that differs between the Gamescope and
+PipeWire modes; the Gamescope integration additionally moves the upscale pass
+inside the compositor.
 
-### Gamescope-style (recommended core, not implemented)
+### Gamescope-style (implemented prototype, Gamescope 3.17.4 patch)
 
-- The game runs inside a nested compositor at a lower internal resolution.
-- The capture source is the compositor's composed output texture.
-- Input, present, VRR and HDR stay inside the compositor.
-- Integration options: fork/patch Gamescope and add an upscale pass, or build a
-  small compositor around the same model. Verify the license and maintenance
-  cost before forking.
-- This is the recommended core because it solves the hard capture, input and
-  display problems in one place.
-- A prototype wrapper lives in
-  [`tools/scaler-gamescope/`](../tools/scaler-gamescope/README.md). It uses
-  Gamescope's built-in FSR/NIS/SGSR to validate the workflow before the
-  custom pass is wired in.
+- The game runs inside a nested Gamescope session at a lower internal
+  resolution.
+- Gamescope handles input, present, VRR and HDR; the OpenFG filter uses
+  Gamescope's already-imported game texture instead of an external capture.
+- `gamescope-3.17.4-openfg.patch` adds `GamescopeUpscaleFilter::OPENFG`, a
+  composite shader (`cs_composite_openfg.comp`), CLI options
+  (`--openfg-model`, `--openfg-gate`, `--openfg-preset`,
+  `--openfg-sharpness`) and lazy `dlopen` integration with
+  `libopenfg_gamescope_upscaler.so`.
+- The OpenFG shared library borrows Gamescope's `VkInstance`, physical
+  device, logical device and queues, uses `VK_IMAGE_LAYOUT_GENERAL` throughout
+  to share command buffers with the compositor, and records the same
+  `HybridUpscaler` / `NeuralUpscaler` / `PluginUpscaler` / `EasuUpscaler`
+  pass into Gamescope's composite command buffer. The result is wrapped as a
+  borrowed `CVulkanTexture` for the OpenFG composite shader with no extra copy
+  for the Vulkan-native modes. Gamescope requests a second queue in its
+  compute family for OpenFG gate preparation and plugin readback/upload;
+  `CVulkanCmdBuffer` and the compositor output ring are untouched.
+- Supported path: SDR RGBA8/BGRA8 input (UNORM or sRGB views normalised to raw
+  sRGB sampling). Hybrid neural refinement runs at exact 2x/3x/4x model scales
+  and falls back to EASU/RCAS inside OpenFG at fractional ratios; full-frame
+  neural runs a v1 spatial `.ofg` model at exact scale (output `RGBA8_UNORM`);
+  baseline mode (`--openfg-baseline`/`--openfg-easu-only`) runs EASU/RCAS
+  without a model (output `RGBA32F`). External `plugin:<id>` uses the portable
+  CPU RGBA8 bridge: Gamescope passes the input image and acquire timeline; the
+  plugin library waits on the OpenFG queue, reads back RGBA8, runs process()
+  on the host, uploads the RGBA8 output and keeps it in `GENERAL` layout for
+  the composite shader. The ABI reports the output format so Gamescope wraps
+  the borrowed texture correctly. HDR/10-bit, YCbCr, unsupported formats and
+  library/model/gate/plugin/record errors fall back to Gamescope's built-in
+  EASU/RCAS.
+- Preemptive upscaling is enabled for `OPENFG` commits with the commit
+  acquire point carried into the prepare wait. Hybrid/baseline replace the
+  previous single output image with a configurable frame ring (default 3
+  slots): `EasuUpscaler`, `NeuralTileRenderer` and `MaskRenderer` each ring
+  their per-frame output images, host-written buffers (active/indirect/mask),
+  and descriptor sets, while heavy neural planes/weights stay shared and are
+  ordered by compute barriers. The compositor tracks one completion sequence
+  per slot and only waits if a slot is reused while still in flight; hybrid
+  gate results are deferred one frame via a gate recorded into the same
+  compositor command, read once the completion counter confirms it finished.
+  Gamescope's `vulkan_screenshot()` path, including PipeWire stream output and
+  all-real-layers screenshots, runs the OpenFG composite too; screenshots skip
+  recording a new gate pass so they cannot perturb the game frame schedule.
+- This backend is a parked developer-only prototype and is not installed by
+  default; the standalone PipeWire overlay is the primary no-patch product
+  path. Stock Gamescope remains usable with its built-in FSR/NIS/SGSR filters
+  through the wrapper. OpenFG Control's Backend choice is stored as
+  `[scaler] backend = "auto" | "gamescope" | "standalone"`; `auto` selects
+  the standalone overlay and `gamescope` explicitly selects this prototype.
+- Remaining prototype limits: hybrid gate selection is one frame deferred and
+  its CPU scoring pass still runs on the compositor thread after the previous
+  gate command completes (no fence wait); the v1 plugin bridge remains a
+  synchronous readback/process/upload path on the paint/commit thread; external
+  plugins run inference on the CPU through the portable RGBA8 bridge; the
+  library mapping is not `dlclose`d on exit; the integration is not yet
+  upstreamed as a generic Gamescope hook. The local patch is self-contained
+  and does not require a Gamescope PR to use.
+- Build, wrapper options, tuning flags and validation details are in
+  [`tools/scaler-gamescope/`](../tools/scaler-gamescope/README.md). The
+  wrapper's stock-Gamescope path uses Gamescope's built-in FSR/NIS/SGSR to
+  validate the render-scale workflow.
 
 ### PipeWire (implemented drop-in)
 
@@ -237,14 +340,90 @@ PipeWire modes.
   `~/.local/state/openfg/`, mode `0600`). The token is single-use and is
   refreshed after every successful start. `--forget-token` deletes the saved
   token so the portal prompts again.
-- Click-through is Wayland-only for mouse input. On X11 the window is still
-  non-focusable but does not pass clicks through. Because the overlay never
-  takes keyboard focus, Escape cannot close it; stop the process from the
-  terminal until an OSD/tray control exists.
-- Still missing: real-game input/focus validation and waiting on
-  `SPA_DATA_SyncObj` for explicit synchronization.
+- Click-through is implemented on both Wayland (empty `wl_surface` input
+  region) and X11 (`WM_HINTS.input = False` plus an empty `ShapeInput`
+  region). `--click-through` forces it for any source/mode; fullscreen
+  PipeWire enables it by default and `--no-click-through` keeps the window
+  focusable. Because the overlay is non-focusable and input-empty, Escape is
+  not delivered to it; stop the process from the terminal/tray until an OSD
+  control exists.
+- `--monitor N` selects SDL display index `N`. Fullscreen monitor selection is
+  verified on X11 and Wayland; windowed X11 positions the window on the target
+  display, while Wayland windowed placement is controlled by the compositor
+  (clients cannot position xdg-toplevel windows).
+- Explicit sync: when `SPA_META_SyncTimeline` and the release feature are
+  negotiated, the acquire syncobj timeline point is waited via libdrm before
+  the DMA-BUF copy is submitted, and the release point is signaled after the
+  copy fence completes and before the buffer is queued back. The copy itself
+  is pipelined: a per-frame copy timeline semaphore and per-slot fences let the
+  main loop return a `Frame` immediately, and the upscaler/presenter waits on
+  the copy timeline at GPU submission. Ring slots wait for their previous copy
+  fence before reuse; buffers without explicit sync still use the one-block
+  layout. Acquire waiting is currently CPU-side because Vulkan has no standard
+  DRM syncobj timeline import; the copy/present pipeline itself is GPU-timelined.
+  The DRM syncobj timeline wait uses an absolute `CLOCK_MONOTONIC` deadline.
+- Live validation (KWin 6.8.4 Wayland/XWayland, RX 7900 XT, Spyro window at
+  2560x1440): the portal restored the window capture, the producer negotiated
+  the three-block SyncTimeline layout (`planes=3`, two syncobj fds), acquire
+  and release points on KWin's shared syncobj timeline worked, headless capture
+  ran 60 frames at ~161 fps, and a fullscreen click-through overlay on DP-1 ran
+  300 frames at ~163 fps (EASU+RCAS GPU p50 ~0.25 ms). A longer interactive
+  session ran 32,529 frames over 197 s at 164.8 fps; the user verified that
+  mouse input passed through the empty Wayland input region and keyboard focus
+  stayed with Spyro. `--present-timing` completed 120 frames at ~58 fps with
+  capture-to-display p50 ~42 ms; that mode serializes the loop and is
+  diagnostic only.
+- Still missing: non-KWin portal producers and an automated PipeWire test
+  without a portal picker.
 - The scaler window is created hidden and shown only after capture starts, so
   it does not appear in the portal's window picker.
+
+### Stock Gamescope without patching: Vulkan-layer feasibility
+
+The only no-patch route into stock Gamescope is a Vulkan layer, so it only
+covers Vulkan applications (native Vulkan, DXVK and vkd3d-proton; OpenGL/GLES
+games are not covered unless they go through Zink). This is a feasibility
+assessment, not an implemented path.
+
+What stock Gamescope exposes to a Vulkan game is the implicit
+`VK_LAYER_FROG_gamescope_wsi` layer (enabled with `ENABLE_GAMESCOPE_WSI=1`).
+It hooks surface capabilities, `CreateSwapchainKHR` and `QueuePresentKHR`,
+creates a Wayland surface plus a `gamescope_swapchain_factory_v2` protocol
+object, and lets Mesa's Wayland WSI allocate and commit the swapchain images.
+`GetPhysicalDeviceSurfaceCapabilitiesKHR` reports the game window extent as
+`currentExtent`. On the X11 bypass path, `QueuePresentKHR` compares the cached
+window rect against the swapchain extent and returns `VK_ERROR_OUT_OF_DATE_KHR`
+when they differ (unless the Gamescope force-extent flag is set); the native
+Wayland path relies on the Wayland surface commit and Gamescope protocol
+feedback.
+
+A spatial-upscaler layer would therefore need to:
+
+1. Report the lower render extent to the game while creating a larger
+   output-resolution swapchain/present buffer, or wrap/replace the Gamescope
+   WSI presentation path.
+2. Intercept `QueuePresentKHR`, run the OpenFG upscale from the game-rendered
+   region into the output image, and forward synchronized present semaphores
+   to the downstream WSI layer. Because the source and output overlap in the
+   same swapchain image, this needs a temporary image and an extra copy or
+   pass.
+3. Coexist with `VK_LAYER_FROG_gamescope_wsi` (implicit-layer ordering is
+   fragile) or disable it and reimplement its `gamescope_swapchain` protocol
+   interaction, feedback, present timing and X11-bypass behavior.
+4. Obtain the output resolution/scale (for example an explicit user setting)
+   and keep HDR/10-bit out of scope.
+
+The main blockers are not the upscaler shader: they are the Gamescope WSI
+extent/window check on the X11 bypass path, ownership of presentation by
+Mesa's Wayland WSI plus the Gamescope protocol, layer ordering with the
+implicit Gamescope WSI layer, and the extra copy/synchronization for
+in-place upscaling. A stock-Gamescope layer is therefore not a drop-in
+solution today. A realistic prototype would either wrap/replace the Gamescope
+WSI layer for Vulkan apps (still no Gamescope binary patch, but a separate
+layer with a large maintenance surface) or upstream a small generic
+compositor upscaler hook. Until then, the standalone PipeWire overlay is the
+primary no-patch product path, and the patched Gamescope prototype stays
+parked as developer-only.
 
 ## Interfaces
 
@@ -256,6 +435,8 @@ struct Frame {
     vk::Format format;
     uint64_t sequence;
     uint64_t timestampNs;
+    vk::Semaphore readySemaphore;  // optional capture-copy timeline
+    uint64_t readyValue;
 };
 
 class CaptureSource {
@@ -284,10 +465,15 @@ The capture source owns its image. The source leaves a frame in
 image and leaves it in the same layout for the presenter. The presenter owns
 the swapchain (or offscreen image), window, fences and semaphores.
 
-The production PipeWire source uses a three-image ring. The main thread copies
-an imported DMA-BUF into a ring image, waits for the copy fence, then returns
-the buffer to PipeWire. This keeps buffer ownership and synchronization
-explicit and avoids doing Vulkan work on the PipeWire data thread.
+The production PipeWire source uses a three-image ring. For DMA-BUF frames the
+main thread submits a GPU copy into the next ring slot and returns a `Frame`
+carrying `readySemaphore`/`readyValue`; the upscaler/presenter submit waits on
+that timeline semaphore. The PipeWire buffer stays checked out until the
+slot's copy fence completes, then its release point is signaled (when
+negotiated) and the buffer is queued back. The shared-memory path copies
+through staging and waits synchronously. This keeps buffer ownership and
+synchronization explicit and avoids doing Vulkan work on the PipeWire data
+thread.
 
 ## Upscalers
 
@@ -438,11 +624,14 @@ off until tuned per preference.
 `openfg-scaler` loads `[scaler]` defaults from the OpenFG config file
 (`$OPENFG_CONFIG`, else `$XDG_CONFIG_HOME/openfg/conf.toml`) with
 `CLI > config > preset/default` precedence. Supported keys:
-`neural_enabled`, `filter`, `preset`, `tile_size`, `sharpness`, `detail_gain`,
-`neural_sharpen`, `flicker_weight`, `max_neural_area`, `model`, and `gate`.
-Config-sourced hybrid model/gate/tuning values are cleared or reset when CLI
-flags override `--filter` to a non-hybrid path; explicit CLI tuning flags on a
-non-hybrid filter still error.
+`backend`, `neural_enabled`, `filter`, `preset`, `tile_size`, `sharpness`,
+`detail_gain`, `neural_sharpen`, `flicker_weight`, `max_neural_area`, `model`,
+and `gate`. `backend` is `auto` (standalone PipeWire overlay), `gamescope`
+(parked developer prototype), or `standalone` for Control/CLI launches; the
+standalone `openfg-scaler` process itself always runs its own pipeline. Config-sourced
+hybrid model/gate/tuning values are cleared or reset when CLI flags override
+`--filter` to a non-hybrid path; explicit CLI tuning flags on a non-hybrid
+filter still error.
 
 **Opt-in separation.** EASU+RCAS is the safe baseline. Neural upscaling is
 experimental and requires `neural_enabled = true` before a config-sourced
@@ -454,19 +643,22 @@ lacks the needed features, on the baseline. No model weights or game captures
 are bundled.
 
 `openfg Control`'s **Upscaler** page now separates the baseline and neural
-controls into two groups: **Companion scaler baseline · EASU + RCAS** (baseline
-filter and RCAS sharpness) and **Neural upscaling · experimental opt-in** (opt-in checkbox,
-package selector scanning `~/.local/share/openfg/models` or
-`OPENFG_MODELS_DIR`, model/gate browse, detected scale/package status, preset,
-max neural area, detail gain, neural sharpen, flicker weight and tile size).
-"Check setup" runs a short animated synthetic test of the selected path on the
-local GPU; "Launch scaler…" opens a capture-geometry dialog (PipeWire game
-window or monitor, input/crop/output sizes, fullscreen, optional GPU) and
-starts `openfg-scaler` with explicit current settings, logging to
-`$XDG_STATE_HOME/openfg/scaler.log`. The plain and TUI CLI config editors expose
-the same keys in a Companion scaler / neural upscaling group. GUI saves write
-all `[scaler]` keys, and profiles preserve them. Tray controls do not configure
-the scaler.
+controls into two groups: **Companion scaler baseline · EASU + RCAS** (backend
+selector `auto`/`gamescope`/`standalone`, baseline filter and RCAS sharpness)
+and **Neural upscaling · experimental opt-in** (opt-in checkbox, package
+selector scanning `~/.local/share/openfg/models` or `OPENFG_MODELS_DIR`,
+model/gate browse, detected scale/package status, preset, max neural area,
+detail gain, neural sharpen, flicker weight and tile size). "Check setup"
+validates the selected backend (short headless synthetic test for standalone,
+or wrapper/patched-Gamescope/library/model prerequisites for Gamescope);
+"Launch scaler…" opens a geometry dialog. The standalone path takes a
+PipeWire game window or monitor, input/crop/output sizes, fullscreen and
+optional GPU and starts `openfg-scaler`; the Gamescope path adds a **Game
+command** field and launches `openfg-scaler-gamescope` with the explicit
+current settings. Logs go to `$XDG_STATE_HOME/openfg/scaler.log`. The plain
+and TUI CLI config editors expose the same keys (including `scaler_backend`)
+in a Companion scaler / neural upscaling group. GUI saves write all `[scaler]`
+keys, and profiles preserve them. Tray controls do not configure the scaler.
 
 ### Integer scales x2 / x3 / x4
 
@@ -628,16 +820,70 @@ permissively licensed benchmark.
   or published.
 - Window capture uses the same portal/PipeWire code with `types = 2`; the
   window is selected in the portal dialog.
+- Gamescope prototype (patched Gamescope 3.17.4, nested Wayland backend,
+  RADV 26.3.3 / RX 7900 XT, v7 2x model):
+  - `vkcube` 1280x720 -> 2560x1440 ran with OpenFG hybrid selection active
+    (216 of 3600 16px tiles at the 6% cap).
+  - A static 1280x720 test frame upscaled to a 2560x1440 full-composition
+    screenshot matched standalone `openfg-scaler --filter hybrid` EASU/RCAS
+    output within 1 LSB (PSNR 60.84 dB, max diff 1; 5.35% of pixels differ by
+    1 LSB from Gamescope's output/colour rounding).
+  - Alternating two 1280x720 frames reported `hybrid=1 selected=216`; its
+    screenshot matched the matching hybrid reference frame at PSNR 48.35 dB
+    versus 13.10 dB for the other frame and 47.21 dB for EASU-only. The
+    remaining difference is localized to tile-selection history differences.
+    With the deferred gate + 3-slot ring active, a slow alternating run matched
+    the matching hybrid reference at 48.25 dB versus 13.10 dB for the wrong
+    frame; debug CSV reported `wait_ms = 0` (max selection CPU ~0.52 ms).
+    Sync fallbacks (`RING=1, DEFERRED_GATE=0` and ring 3 with deferred gate
+    off) also matched (48.35 / 48.27 dB).
+  - Missing model/gate uses the OpenFG EASU/RCAS baseline and matched
+    standalone EASU/RCAS within 1 LSB; a missing library falls back to
+    Gamescope's built-in EASU/RCAS with a clear log message and no crash.
+  - All-real-layers (type 2) screenshot through `vulkan_screenshot()` also
+    matched standalone EASU/RCAS within 1 LSB; a fractional 1920x1080 ->
+    2560x1440 run logged the hybrid EASU/RCAS scale fallback and rendered
+    normally.
+  - Full-frame neural with a synthetic v1 2x `.ofg` model matched standalone
+    `openfg-scaler --filter neural` pixel-for-pixel (mean 0, max diff 0) at
+    1280x720 -> 2560x1440; a v2 residual model was rejected with
+    `residual .ofg models require --filter hybrid` and fell back safely.
+  - The example `plugin:example.upscaler` plugin through Gamescope matched
+    standalone `openfg-scaler --filter plugin:example.upscaler` and 2x
+    nearest-neighbour output pixel-for-pixel (mean 0, max diff 0); the host
+    readback/process/upload bridge is synchronous and for compatibility rather
+    than high-refresh use.
+  - Gamescope enables `storageBuffer16BitAccess` when supported so OpenFG
+    uses its packed FP16 weight path (the initial FP32-only prototype dropped
+    the same 300-frame FIFO smoke from ~150 to ~80 fps). With FP16 and the
+    earlier dedicated-queue/preemptive update, `vkcube` 300-frame FIFO at
+    1280x720 -> 2560x1440 measured ~2.16 s versus ~1.98 s FSR. With the
+    deferred gate + 3-slot ring it now measures ~2.00 s
+    (1.993/2.000/2.006 s) versus ~1.99 s FSR (1.996/1.989/1.995 s) — parity
+    in this artificial smoke, not a real-game benchmark.
+  - A fractional 1920x1080 -> 2560x1440 `vkcube` run logged
+    `fallback=unsupported output scale or tile count` on every frame and
+    rendered normally. Missing model/gate, missing plugin, missing library
+    and v2 neural residual fallback all logged clear errors and produced valid
+    frames; baseline ring and type-2 all-real-layers screenshots matched
+    standalone EASU/RCAS within 1 LSB.
 
 ## Milestones
 
 1. ~~PipeWire capture + EASU/RCAS + windowed/fullscreen present~~ (first
-   slice; Gamescope capture is still a separate backend).
+   slice).
 2. Integer scaling, aspect ratio, sharpness, present timing.
 3. HDR and VRR.
 4. Neural spatial backend behind the same interface.
 5. ~~PipeWire capture backend behind the same interface.~~
 6. Upscale/FG ordering study.
+7. ~~Gamescope-style backend prototype (3.17.4 patch, C ABI shared library,
+   `--filter openfg` with EASU/RCAS baseline, full-frame neural, plugin
+   bridge, dedicated queue, preemptive upscaling, deferred cross-frame hybrid
+   gate selection, output-image ring, screenshot/PipeWire stream integration
+   and Backend selector).~~ Asynchronous plugin scheduling, a Vulkan-native
+   plugin ABI and an upstreamable generic hook remain follow-up work; the
+   local patch needs no Gamescope PR to use.
 
 ## Licensing
 

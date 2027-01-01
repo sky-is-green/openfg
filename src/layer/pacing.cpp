@@ -100,4 +100,58 @@ void FractionalPacer::returnCredit(uint32_t missed) {
     m_owed = std::clamp(m_owed + static_cast<double>(missed), 0.0, 1.0);
 }
 
+bool sourceBelowFloor(double sourceFps, unsigned minSourceFps) {
+    return minSourceFps > 0 && sourceFps > 0.0 &&
+        sourceFps < static_cast<double>(minSourceFps);
+}
+
+namespace {
+    constexpr uint32_t kLateEventsPerThrottleStep = 3;
+    constexpr uint32_t kCalmFramesPerRecoveryStep = 60;
+}
+
+void LatencyGovernor::reset() {
+    m_level = 0;
+    m_lateScore = 0;
+    m_calmFrames = 0;
+}
+
+uint32_t LatencyGovernor::limit(uint32_t maxFrames) const {
+    return maxFrames > m_level ? maxFrames - m_level : 0;
+}
+
+bool LatencyGovernor::observe(bool late, uint32_t maxFrames) {
+    const uint32_t previousLevel = m_level;
+    if (m_level > maxFrames) {
+        m_level = maxFrames;
+        m_calmFrames = 0;
+    }
+    if (maxFrames == 0) {
+        reset();
+        return previousLevel != 0;
+    }
+
+    if (late) {
+        m_calmFrames = 0;
+        if (m_level < maxFrames) {
+            if (++m_lateScore >= kLateEventsPerThrottleStep) {
+                m_lateScore = 0;
+                m_level++;
+            }
+        } else {
+            m_lateScore = 0;
+        }
+    } else if (m_level > 0) {
+        if (m_lateScore > 0)
+            m_lateScore--;
+        if (++m_calmFrames >= kCalmFramesPerRecoveryStep) {
+            m_calmFrames = 0;
+            m_level--;
+        }
+    } else if (m_lateScore > 0) {
+        m_lateScore--;
+    }
+    return m_level != previousLevel;
+}
+
 } // namespace openfg_layer

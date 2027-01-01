@@ -2,8 +2,29 @@
 
 openfg is early and the useful reports are the ones that say exactly what
 hardware, driver and workload produced the result. This page is the checklist
-to run before opening an issue. For contributing code, see
+to run before opening an issue. Build/install details live in
+[BUILDING.md](BUILDING.md); for contributing code, see
 [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Automated headless check
+
+`ctest --test-dir build --output-on-failure` includes `layer_headless_srgb`
+and `layer_headless_unorm`: each renders a short animated sequence to a
+`VK_EXT_headless_surface` swapchain through the build-tree layer. When the
+Khronos validation layer is installed, the test enables it below OpenFG and
+fails on any validation error. To point CTest at a validation manifest outside
+the standard Vulkan layer directories:
+
+```sh
+VK_LAYER_PATH=/path/to/validation/manifest-dir \
+  ctest --test-dir build -R layer_headless --output-on-failure
+```
+
+The test uses a unique test-only layer manifest, disables the installed
+implicit OpenFG manifest and keeps its config and logs in a temporary
+directory, so it does not touch `~/.local` or a running desktop game. For a manual smoke run, invoke `./build/openfg-layer-headless-test` directly
+with `--srgb 0|1 --generator NAME --frames N` (set `VK_ADD_LAYER_PATH` to the
+build directory if the test manifest is not on your layer path).
 
 ## Before you start
 
@@ -26,9 +47,12 @@ cd openfg
 scripts/install-local.sh
 ```
 
-This builds with CMake/Ninja and installs under `~/.local`. It creates
+This checks the build dependencies, reports optional feature availability,
+builds with CMake/Ninja and installs under `~/.local`, including GUI files and
+desktop entries when PySide6 is present. It creates
 `~/.config/openfg/conf.toml` if missing; frame generation stays disabled until
-you set `enabled = true`. `scripts/uninstall-local.sh` removes the per-user
+you set `enabled = true`. Use `--no-gui` to skip GUI files or `--prefix DIR`
+to install elsewhere. `scripts/uninstall-local.sh` removes the per-user
 layer, CLI/tool binaries, docs/licenses and GUI files while preserving your
 config, saved games, profiles, themes and state; pass `--purge` to remove
 those user-data directories too. Restart running Vulkan applications after
@@ -96,7 +120,11 @@ between them:
    half-resolution flow (narrower refine for `flow`, half-size pyramid for
    `ffx`). At 1440p: 1.71 → 0.99 ms with flow, 0.90 → 0.48 ms with FFX.
 6. **Cross-GPU** — only with two GPUs from the same vendor/driver. Set
-   `cross_gpu = true` and `gpu` to the second card's PCI address.
+   `cross_gpu = true` and `gpu` to the second card's PCI address. Compare
+   push (default, log says `cross-GPU`) and pull (`OPENFG_CROSS_PULL=1`, log
+   says `cross-GPU (pull)`); both should present the same rate, while pull
+   removes the copy work from the display card and can raise GPU-bound game
+   fps. If pull setup fails, the log falls back to push automatically.
 7. **Video** — the `[video]` profile with mpv (`--vo=gpu-next --gpu-api=vulkan`),
    including a scene cut. Common video players are auto-detected even with an
    empty games list (25 fps test source → ~100 presented at 4x, video-safe).
@@ -142,8 +170,12 @@ between them:
    saved `[overlay]` layout persists; verify at least one item is required
    and invalid values are rejected by `openfg-cli validate`. Exercise the
    **Compact one-line preset** (single-line pipe-separated text), add
-   `p99`/`low1`/`low01` and `graph` items (values should populate after a
-   few seconds and the line graph should draw), and create a user theme in
+   `p50`/`p95`/`p99`/`jitter`/`ratio`/`low1`/`low01` and `graph` items
+   (values should populate after a few seconds and the line graph should
+   draw). Confirm the visual preview updates immediately while changing
+   anchor, margin, opacity, size, font, detail, items, single-line mode and
+   theme, and that the profile editor shows the same live preview. Then create
+   a user theme in
    `$XDG_CONFIG_HOME/openfg/themes/` (see `docs/THEMING.md`), press
    **Refresh**, select it, and verify background/text/graph colors apply
    live in both stacked and single-line modes. Confirm an invalid/missing
@@ -161,11 +193,49 @@ between them:
     resume, and check there is no ghost frame interpolated across the pause
     gap (the layer resets the pair on resume).
 12. **Swapchain image mode** — the default `extra_swapchain_images = "auto"`
-    adds extra swapchain images to non-sRGB swapchains and leaves sRGB ones at
-    the app's requested count. Verify a native sRGB title (Path of Exile 2 is
-    the reference) starts and runs without crashing; try `"never"` if a game
-    still crashes and `"always"` to compare 3x/4x/fill acquisition on a game
-    that tolerates extra images.
+    adds visible extra images on non-sRGB swapchains and hidden extra images
+    on sRGB swapchains while keeping `vkGetSwapchainImagesKHR` and application
+    acquire indices at the requested visible count. Verify a native sRGB title
+    (Path of Exile 2 is the reference) starts and runs without crashing and
+    generates a steady stream of 2x frames instead of intermittently skipping
+    generated frames when its swapchain has only three visible images; check
+    the debug log line reports `images=... visible=...`. Try `"never"` if a
+    game still crashes and `"always"` to compare direct extra-image exposure
+    on a game that tolerates it.
+12b. **Present mode experiment** — set `present_mode = "mailbox"` (or
+    `OPENFG_PRESENT_MODE=mailbox`) on a compositor/surface that offers MAILBOX.
+    The debug log should print `present mode: MAILBOX`; compare app/presented
+    fps, frame cadence, tearing, input latency and VRR behavior against
+    `present_mode = "keep"` on the same workload. FIFO, FIFO_RELAXED and
+    IMMEDIATE are rewritten when MAILBOX is offered; on compositors without
+    MAILBOX the layer must leave the app's swapchain mode working unchanged.
+12c. **Minimum source floor and latency governor** — set
+    `min_source_fps = 24` and confirm generation stops with a debug log line
+    `below min source floor` when the source drops below 24 fps (loading
+    screen or GPU-bound scene) and resumes after recovery. Set
+    `latency_governor = true` under a heavy GPU load and confirm debug log
+    lines `governor: level ...` reduce inserted frames under repeated late
+    fences and recover after calm frames; compare latency and presented
+    cadence with the governor off. Both default off; use a per-game profile
+    for experiments.
+12d. **Paced presentation prototype** — set `OPENFG_PACED_PRESENT=1` (or
+    `OPENFG_PACED_HOLD_MS=4` to compare holds) and relaunch a game. The debug
+    log should say `experimental paced presentation enabled` and either
+    `paced present: first deferred real frame, hold ... ms` (2x) or
+    `paced present: first deferred sequence (N presents), hold ... ms`
+    (3x/4x). Try `OPENFG_MULTIPLIER=3` and `4`; at 60 fps vsync the source cap
+    gives 180/240 presented on a 165 Hz display, so a ~40 fps cap gives
+    120/160 presented for clean spacing tests. Compare cadence, smoothness,
+    latency and frame pacing with the default inline path; watch for
+    dropped/black frames, swapchain teardown hangs and VRR behavior. This is
+    an opt-in experiment and falls back to inline present for present timing
+    or unknown `pNext` structures; a debug log line `paced present fallback`
+    reports when that happens.
+12e. **FFX kernel experiments** — compare `fg-lab` synthetic or real frame pairs
+    with `OPENFG_STATIC_BLOCK_SAD=16` and `OPENFG_SAD_INT16=1` against the
+    baseline on a shaderInt16-capable GPU. Check GPU average and PSNR; then
+    test the same knobs in a real game for motion and HUD artifacts. Defaults
+    stay off until those results are available.
 13. **Dormant start, saved-game auto-start and live attach** — run a Vulkan
     game that is not yet saved/profile-matched (or with `enabled = false`).
     Confirm the game starts normally and no `status.json` is written while
@@ -268,17 +338,21 @@ between them:
     files. Check the saved entries can then get profiles/overlay settings as
     usual.
 20. **CLI/UI parity** — run `openfg-cli --help` and confirm it lists
-    `show`, `test`, `status`, `themes`, `path`, `init`, `--version` and every
-    `control` action (including attach/detach, overlay layout/theme fields,
-    fill/target/max-presented and reset). Check `openfg-cli show` prints the
-    full `[overlay]`/`[video]`/`[hotkeys]` sections plus `# profile match:`,
-    saved/video/auto-start and the effective fill/cap/overlay summary;
-    `openfg-cli test` reports saved games, video profiles, per-game profiles
+    `show`, `doctor`, `test`, `status`, `themes`, `path`, `init`, `--version`
+    and every `control` action (including attach/detach, overlay layout/theme
+    fields, fill/target/max-presented and reset). Check `openfg-cli show`
+    prints the full `[overlay]`/`[video]`/`[hotkeys]` sections plus
+    `# profile match:`, saved/video/auto-start and the effective
+    fill/cap/overlay summary; `openfg-cli test` reports saved games, video
+    profiles, per-game profiles
     (including `enabled = false`) and exits nonzero for an invalid profile.
     With a fresh `status.json` verify `openfg-cli status` shows fps, mode,
     VRR state, overlay and benchmark rolling stats/paths, `status --json`
     matches the file, and both handle missing/stale status. Verify
-    `openfg-cli themes` lists the default and user themes, `themes path`
+    `openfg-cli doctor` (and `doctor --json`) reports the config, installed
+    layer library/manifest, saved games, profiles, themes, live status and
+    optional helpers without creating a Vulkan device; `openfg-cli themes`
+    lists the default and user themes, `themes path`
     prints the folder, and `themes check` validates good themes and rejects
     bad/missing ones while agreeing with the control-panel preview (invalid
     theme files fall back to the neutral palette). Confirm a user theme with
@@ -408,6 +482,30 @@ FidelityFX optical-flow backend and is the one to compare against `flow` on
 real games; it is the shipped default. `tools/hud_bench.py` is the targeted
 regression test for the static-UI mask that removes doubled HUD text on
 generated frames.
+
+For cross-GPU transport measurements without a game, use `fg-cross-lab`:
+
+```sh
+# Same-GPU baseline, push transport, and pull transport
+./build/fg-cross-lab --local-gpu 0000:03:00.0 --gen-gpu 0000:03:00.0 \
+  -w 2560 -h 1440 --format rgba8 --generator ffx --performance
+./build/fg-cross-lab --local-gpu 0000:03:00.0 --gen-gpu 0000:07:00.0 \
+  -w 2560 -h 1440 --format rgba8 --generator ffx --performance \
+  --transport push
+./build/fg-cross-lab --local-gpu 0000:03:00.0 --gen-gpu 0000:07:00.0 \
+  -w 2560 -h 1440 --format rgba8 --generator ffx --performance \
+  --transport pull
+
+# Setup matrix flags: --tiling modifier, --memory system|cached,
+# --copy copy, --format rgba16f, --multiplier 4, --mode transport,
+# --force-cross (single-GPU protocol test) and --out frame.rgba
+```
+
+The tool reports source/destination copy timestamps, sync gap and pair cycle
+time. `--transport pull` is the selected second-card coprocessor setup:
+the display GPU only does local copies. See [GPU-SUPPORT.md](GPU-SUPPORT.md)
+for the measured matrix and iGPU notes. `ctest -R cross_lab_pull` verifies
+that pull and push produce identical frames.
 
 Local neural actions: `tools/test_hybrid_v7.py` validates the three v7
 x2/x3/x4 packages against their fixed test vectors (within 1 LSB), rejects a
@@ -549,9 +647,25 @@ group must not load a model while the neural group is unchecked; Check setup
 exercises the selected path on an animated synthetic test; Launch scaler
 passes explicit geometry/settings. The left sidebar switches topics without
 scrolling through one long page; Home contains Games, presets and the
-**Upscale window…** quick action. GUI save/reload should round-trip all `[scaler]` keys, and
-`tools/test_openfg_config.py` covers that plus package discovery and argument
-construction without a GPU.
+**Upscale window…** quick action. The Backend selector (`auto`, `gamescope`,
+`standalone`) defaults `auto` to the standalone PipeWire overlay; `gamescope`
+explicitly selects the parked developer-only prototype and requires an
+optional developer build (`-DOPENFG_BUILD_GAMESCOPE_PROTOTYPE=ON`), a patched
+Gamescope reporting `openfg` in `--help`, the wrapper and
+`libopenfg_gamescope_upscaler.so`. Both backends accept the EASU/RCAS
+baselines, `hybrid`, full-frame `neural` (v1 model on Gamescope) and installed
+`plugin:<id>` filters when the selected backend supports them. The Launch
+dialog should show a Game command field for Gamescope and launch
+`openfg-scaler-gamescope`; standalone launches `openfg-scaler` with
+`--monitor` for multi-monitor fullscreen selection and click-through enabled
+by default for fullscreen PipeWire. On Gamescope, hybrid selection is deferred
+one frame (gate recorded into the compositor command and read on the next
+frame; debug CSV `wait_ms = 0`) and hybrid/baseline use a 3-slot output ring
+(`OPENFG_GAMESCOPE_RING`, default 3); `OPENFG_GAMESCOPE_DEFERRED_GATE=0` and
+ring 1 exercise the synchronous fallback paths. GUI save/reload should
+round-trip all `[scaler]` keys including `backend`, and
+`tools/test_openfg_config.py` covers that plus package discovery, backend
+resolution and argument construction without a GPU.
 
 ## Neural model package
 

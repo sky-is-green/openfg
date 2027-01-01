@@ -31,6 +31,8 @@ struct HybridOptions {
     float detailGain{1.0F};
     float neuralSharpen{0.0F};
     bool asyncPrepare{false};
+    bool deferredGate{false};
+    uint32_t frameRingSize{1};
     bool debugTiles{false};
     std::string debugCsvPath;
     std::string debugMotionCsvPath;
@@ -63,7 +65,9 @@ public:
         vk::Extent2D inputExtent
     ) override;
     vk::ImageView view() const override;
+    vk::Image image() const override;
     vk::Extent2D outputExtent() const override;
+    uint32_t scale() const;
 
     /// Diagnostics for tests and logs.
     bool hybridActive() const;
@@ -73,6 +77,14 @@ public:
     bool lastSceneCut() const;
     uint32_t tileCount() const;
     const char* fallbackReason() const;
+
+    /// Frame-ring / deferred-gate state for the compositor backend.
+    uint32_t frameRingSize() const;
+    uint32_t nextFrameSlot() const;
+    uint32_t currentFrameSlot() const;
+    bool deferredGate() const;
+    bool gateConsumed() const;
+    bool gateWillRecord() const;
 
 private:
     struct Impl;

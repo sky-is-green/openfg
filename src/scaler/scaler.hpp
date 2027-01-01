@@ -21,6 +21,16 @@ struct Frame {
     uint64_t timestampNs{};
     vk::Semaphore gateSemaphore{};
     uint64_t gateValue{};
+    /// Optional GPU readiness dependency for the capture image. Async
+    /// PipeWire DMA-BUF copies signal this timeline when the ring image is
+    /// ready for the upscaler and presenter.
+    vk::Semaphore readySemaphore{};
+    uint64_t readyValue{};
+    /// Deferred/cross-frame gate scheduling hints for compositor backends.
+    /// gateComplete: the previous frame's recorded gate command has finished.
+    /// recordGate: allow recording this frame's gate pass in record().
+    bool gateComplete{false};
+    bool recordGate{false};
 };
 
 /// Capture backends produce frames at the game/render resolution. The
@@ -69,6 +79,9 @@ public:
         vk::Extent2D inputExtent
     ) = 0;
     virtual vk::ImageView view() const = 0;
+    /// Backing image for view(); empty for pass-through shims that do not own
+    /// a Vulkan image.
+    virtual vk::Image image() const { return {}; }
     virtual vk::Extent2D outputExtent() const = 0;
 };
 

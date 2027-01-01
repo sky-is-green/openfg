@@ -306,8 +306,18 @@ also requested when available.
 The layer copies the application's `VkSwapchainCreateInfoKHR` and changes:
 
 - `imageUsage |= TRANSFER_SRC | TRANSFER_DST`.
-- `minImageCount = max(original, min(original + multiplier, maxImageCount))`.
+- `minImageCount = max(original, min(original + multiplier, maxImageCount))`
+  for non-sRGB swapchains in `auto` mode or every swapchain in `always` mode.
   If surface capabilities are unavailable, the fallback cap is 8.
+- On sRGB swapchains in `auto` mode, the layer still requests extra images
+  but hides them from the application: `vkGetSwapchainImagesKHR` reports the
+  original visible count, and `vkAcquireNextImageKHR`/`AcquireNextImage2KHR`
+  route hidden indices either into a reserved spare-image pool or through a
+  temporary semaphore transfer, so application-visible indices and image
+  handles stay unchanged. This avoids the swapchain-count crash in native
+  games such as Path of Exile 2 while still giving 3x/4x/fill spare images.
+  Hidden images require timeline semaphores and a present queue; otherwise
+  the layer leaves the sRGB swapchain count unchanged.
 
 The multiplier is clamped to 2–4. The layer then requests one queue family
 that supports transfer **and** surface presentation. If the application
@@ -878,6 +888,20 @@ the display GPU:
 On the reference system, cross-GPU was slower than same-GPU in Helldivers 2
 (119 vs 134 fps), so same-GPU is the default.
 
+The description above is the default **push** transport. An opt-in **pull**
+transport reverses image ownership: the layer allocates the shared DMA-BUF
+images on the application GPU and the generator imports them, performing the
+PCIe copies to/from its local device-local images on its own queue. On the
+same two-RX-7900-XT system this reduces application-GPU copy work from 2.38
+to 0.15 ms per real frame at 1440p RGBA8 2x (from 8.88 to 0.72 ms at 1440p
+RGBA16F 4x), with second-card pair cycles of 3.62 and 11.96 ms respectively
+(see `docs/GPU-SUPPORT.md`). The application GPU still pays only local VRAM
+copies; the second card must fit the PCIe transport plus interpolation into
+its frame budget. On the same machine's Radeon 610M iGPU, FFX performance pull
+ran at 4.53 ms (720p RGBA8 2x) and 9.86 ms (1080p 2x) per real pair, and
+offloading an iGPU application's 720p 2x generation to a dGPU cut its pair
+cycle from 3.97 ms to 1.64 ms. Pull stays opt-in pending live-game validation.
+
 ### 8.2 HDR and 10-bit
 
 If the swapchain uses a 10-bit format or an HDR colour space, the layer
@@ -910,7 +934,7 @@ override individual values.
 | `multiplier` | `2` | 2, 3 or 4 |
 | `fill_fps` | `0` | Fractional fill target: 0 = off, -1 = display refresh, or explicit presented fps |
 | `overlay` | `false` | Diagnostic in-game FPS overlay (live toggle) |
-| `[overlay]` | defaults | Customizable HUD: position, margin, opacity, size, built-in font, detail, items |
+| `[overlay]` | defaults | Customizable HUD: position, margin, opacity, size, built-in font, detail, items, graph, live preview |
 | `generator` | `"ffx"` | `ffx`, `flow`, `blend`, `hold`, `off` |
 | `performance_mode` | `false` | Half-resolution flow |
 | `pacing` | `"adaptive"` | `adaptive` or `capped` |
@@ -980,8 +1004,11 @@ The in-game overlay is configurable through `[overlay]` and live control
 overrides: nine screen anchors with an automatic/fixed pixel margin, whole-bar
 opacity, bitmap scale, built-in `pixel` (5×7) or `compact` (3×5) fonts, a
 detail level, and an ordered list of selectable items (`fps`, `real_fps`,
-`gen_fps`, `frametime`, `mode`, `state`, `fill`, `gate`, `overhead`) with one
-line per item. Text is rendered into a host-coherent RGBA texel buffer and
+`gen_fps`, `frametime`, `p50`, `p95`, `p99`, `jitter`, `ratio`, `low1`,
+`low01`, `mode`, `state`, `fill`, `gate`, `overhead`, `graph`) with one line
+per item. The control panel and profile editor show a live mock-frame preview
+matching the selected layout, fonts, theme and graph. Text is rendered into a
+host-coherent RGBA texel buffer and
 composited into the swapchain by a small alpha-blended graphics pipeline over
 a load/store render pass, so opacity is real blending rather than an opaque
 box; the previous transfer-copy overlay path is replaced. The control panel's
@@ -1049,23 +1076,30 @@ modifier unfixed and did not announce a buffer layout; KDE then allocated an
 ambiguous two-plane DMA-BUF and the captured image was scrambled — wrong
 colours and content in the wrong places. The fix parses the modifier choice,
 fixates one value (linear preferred), sends a fixated `SPA_PARAM_EnumFormat`,
-and announces `SPA_PARAM_Buffers` with one block, the stride and size, and
-`SPA_DATA_DmaBuf`. The repaired capture matches the shared-memory frame.
+and announces `SPA_PARAM_Buffers` with one DMA-BUF block (or a three-block
+layout with two syncobj fds and `SPA_META_SyncTimeline` when explicit sync is
+negotiated), the stride and size, and `SPA_DATA_DmaBuf`. The repaired capture
+matches the shared-memory frame.
 
 **Import, do not allocate, per frame.** Each `spa_buffer` is imported once and
 cached by fd, offset, stride, size, modifier, extent and format. The source
-copies the imported image into a three-image ring, waits for the copy fence
-and returns the buffer to PipeWire. Creating a new Vulkan image and device
-memory every frame was measurably slower at 1080p and is unnecessary: the
-producer reuses its buffer pool.
+copies the imported image into a three-image ring; on the DMA-BUF path the
+copy is pipelined on a timeline semaphore and the PipeWire buffer stays held
+until its per-slot copy fence completes, then its release point is signaled
+(when negotiated) and the buffer is queued back. Creating a new Vulkan image
+and device memory every frame was measurably slower at 1080p and is
+unnecessary: the producer reuses its buffer pool.
 
 The selected window or monitor is remembered with a portal restore token.
 `SelectSources` receives the single-use token and `persist_mode = 2`; `Start`
 returns a fresh token, which is stored in
 `$XDG_STATE_HOME/openfg/portal-<capture>-token` with mode `0600`.
 `--forget-token` removes it. The token is a capture permission, not screen
-content. Explicit `SPA_DATA_SyncObj` synchronization is not waited on yet; the
-current path relies on PipeWire's buffer ownership and implicit ordering.
+content. When explicit sync is negotiated, the acquire `SPA_DATA_SyncObj`
+timeline point is waited via libdrm before submitting the copy and the release
+point is signaled after the copy fence completes; without explicit sync the
+path falls back to PipeWire's one-block implicit-sync layout and buffer
+ownership.
 
 ### 10.3 Spatial upscaling and modes
 
@@ -1293,15 +1327,16 @@ default when image quality matters.
 ### 10.6 Overlay input and portal UX
 
 The fullscreen PipeWire overlay is hidden until capture starts, so it does not
-appear as a selectable window in the portal picker. On Wayland it is created
-non-focusable and given an empty `wl_surface` input region; mouse clicks pass
-through to the game while the overlay stays visible. A background test window
-received a left click under the fullscreen overlay. Keyboard focus uses
-`SDL_WINDOW_NOT_FOCUSABLE` and `SDL_SetWindowFocusable(false)`; a real-game
-keyboard/focus check remains. On X11 the window is non-focusable but has no
-empty input region, so mouse pass-through is Wayland-only. Because the overlay
-never takes keyboard focus, Escape cannot close it; stopping is done from the
-terminal until an OSD or tray control exists.
+appear as a selectable window in the portal picker. It is created
+non-focusable and click-through: Wayland gets an empty `wl_surface` input
+region and X11 gets `WM_HINTS.input = False` plus an empty `ShapeInput`
+region, so mouse clicks pass through to the game while the overlay stays
+visible. Keyboard focus uses `SDL_WINDOW_NOT_FOCUSABLE` and
+`SDL_SetWindowFocusable(false)`; a real-game keyboard/focus check remains.
+`--monitor N` selects an SDL display for fullscreen presentation on X11 and
+Wayland (windowed Wayland placement stays compositor-controlled). Because the
+overlay never takes keyboard focus, Escape cannot close it; stopping is done
+from the terminal until an OSD or tray control exists.
 
 `--crop WxH+X+Y` removes window decorations or selects a monitor sub-rectangle.
 A 1280×720 GravityMark window is 1280×748 including the KDE title bar;
@@ -1343,12 +1378,19 @@ The companion scaler is not finished:
   (`generator = "plugin:<id>"`); see `docs/PLUGINS.md`. They are user-installed
   and unsandboxed; no third-party weights are bundled. Generator-plugin live
   validation remains open.
-- Click-through mouse input is Wayland-only; keyboard focus still needs a
-  dedicated real-game test.
-- No HDR, VRR or explicit sync-object wait.
-- The Gamescope-style nested compositor is still the recommended long-term
-  backend for input, VRR/HDR and capture cost; the PipeWire path is the
-  drop-in preview.
+- Click-through mouse input is implemented on Wayland and X11; keyboard
+  focus still needs a dedicated real-game test.
+- No HDR or VRR in the standalone capture/present path. Pipelined PipeWire
+  DMA-BUF capture uses explicit `SPA_DATA_SyncObj` acquire/release timeline
+  sync with fallback; live portal/real-game validation remains user-driven.
+- The standalone PipeWire overlay is the primary no-patch product path. The
+  Gamescope-style nested-compositor backend is a parked developer-only
+  prototype (not installed by default); a self-contained Gamescope 3.17.4
+  `--filter openfg` patch prototype with explicit Control/CLI backend
+  selection, full-frame neural and the external plugin bridge lives under
+  `tools/scaler-gamescope/` on the experimental branch (no Gamescope PR
+  required). A stock-Gamescope Vulkan-layer upscaler feasibility assessment is
+  in `docs/SCALER.md`; it is not a drop-in solution today.
 - Full-board LPIPS re-validation of the newer fine-grid DCT attention path is
   still pending; residual history was rejected on GravityMark and removed.
 
@@ -1512,8 +1554,14 @@ the claim would be most useful. This section separates the two.
   improves detail on validated scales and local GravityMark frames but is not
   a universal real-game model. Native resolution remains the reference.
 - **Not that the scaler is ready for every game.** Broader real-game capture,
-  HUD coverage, HDR/VRR, explicit sync, faster v7 convolution kernels and the
-  Gamescope backend remain open.
+  HUD coverage, HDR/VRR, live explicit-sync validation, faster v7 convolution
+  kernels and the parked Gamescope backend's asynchronous plugin
+  scheduling/upstreaming remain open; a local patched Gamescope 3.17.4
+  prototype with `--filter openfg` (baseline, hybrid, deferred cross-frame
+  gate selection, output ring, full-frame neural, plugin bridge, dedicated
+  queue, preemptive upscaling, screenshots/stream, explicit Backend selection)
+  exists under `tools/scaler-gamescope/` as a developer-only prototype and
+  needs no Gamescope PR to use.
 
 ---
 
@@ -1541,11 +1589,21 @@ the claim would be most useful. This section separates the two.
 9. **Real-game window capture.** Measure capture overhead, frame pacing, focus
    and click-through across several games and window managers. The GravityMark
    results are a synthetic stand-in.
-10. **A Gamescope-style backend.** The nested compositor remains the
-    recommended long-term path for input, VRR/HDR and capture cost; the
-    PipeWire ScreenCast path is the drop-in preview.
-11. **Explicit PipeWire synchronization.** Wait on `SPA_DATA_SyncObj` rather
-    than relying on buffer ownership and implicit ordering.
+10. **A Gamescope-style backend.** A self-contained Gamescope 3.17.4 patch
+    prototype exists on the experimental branch (`--filter openfg`,
+    baseline/hybrid/full-frame neural/plugin modes, tuning options, dedicated
+    queue, preemptive upscaling, deferred cross-frame hybrid gate selection,
+    output-image ring, screenshot/stream path and explicit Control/CLI Backend
+    selection). It is parked as a developer-only prototype and is not
+    installed by default; the standalone PipeWire ScreenCast overlay is the
+    primary no-patch product path. Asynchronous plugin scheduling and an
+    upstreamable generic upscaler hook remain; a stock-Gamescope Vulkan-layer
+    spatial upscaler feasibility assessment is in `docs/SCALER.md`.
+11. **Explicit PipeWire synchronization.** Pipelined DMA-BUF capture waits on
+    the `SPA_DATA_SyncObj` acquire timeline point and signals the release
+    point after the copy completes, with a one-block fallback when explicit
+    sync is not negotiated. Live portal/real-game validation remains
+    user-driven.
 12. **A real-game neural quality gate.** The package and fixed test vector
     are wired. Compare the native runtime against EASU and native on
     real-game couples, and record the sharpening/fidelity trade-off.
@@ -1739,7 +1797,9 @@ number is a result, not a nuisance.
 
 ---
 
-*This document describes the implementation in `v0.1.0-preview1` plus the
+*This document describes the implementation in `v0.2.0` plus the
 companion scaler preview. Numbers are from the reference system and will vary
 with GPU, driver, resolution and scene. Corrections and reproduction reports
+are welcome as issues.*
+ion and scene. Corrections and reproduction reports
 are welcome as issues.*

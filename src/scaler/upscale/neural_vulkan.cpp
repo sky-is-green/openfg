@@ -201,13 +201,15 @@ public:
 
         updatePrepareImage(input);
 
+        const vk::ImageLayout readLayout = runtime_.imageReadLayout;
+        const bool generalLayout = readLayout == vk::ImageLayout::eGeneral;
         const vk::ImageMemoryBarrier begin{
             .srcAccessMask = initialized_
                 ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
                 : vk::AccessFlags{},
             .dstAccessMask = vk::AccessFlagBits::eShaderWrite,
             .oldLayout = initialized_
-                ? vk::ImageLayout::eShaderReadOnlyOptimal
+                ? readLayout
                 : vk::ImageLayout::eUndefined,
             .newLayout = vk::ImageLayout::eGeneral,
             .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
@@ -221,8 +223,10 @@ public:
         };
         command.pipelineBarrier(
             initialized_
-                ? vk::PipelineStageFlagBits::eFragmentShader
-                : vk::PipelineStageFlagBits::eTopOfPipe,
+                ? (generalLayout
+                    ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+                    : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader})
+                : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eTopOfPipe},
             vk::PipelineStageFlagBits::eComputeShader,
             {}, {}, {}, { begin }, runtime_.dld);
 
@@ -312,7 +316,7 @@ public:
             .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
             .dstAccessMask = vk::AccessFlagBits::eShaderRead,
             .oldLayout = vk::ImageLayout::eGeneral,
-            .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+            .newLayout = readLayout,
             .srcQueueFamilyIndex = vk::QueueFamilyIgnored,
             .dstQueueFamilyIndex = vk::QueueFamilyIgnored,
             .image = *outputImage_,
@@ -324,7 +328,9 @@ public:
         };
         command.pipelineBarrier(
             vk::PipelineStageFlagBits::eComputeShader,
-            vk::PipelineStageFlagBits::eFragmentShader,
+            generalLayout
+                ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+                : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader},
             {}, {}, {}, { end }, runtime_.dld);
         initialized_ = true;
     }
@@ -334,9 +340,19 @@ public:
         return outputView_ ? *outputView_ : vk::ImageView{};
     }
 
+    vk::Image image() const override
+    {
+        return outputImage_ ? *outputImage_ : vk::Image{};
+    }
+
     vk::Extent2D outputExtent() const override
     {
         return outputExtent_;
+    }
+
+    uint32_t scale() const override
+    {
+        return scale_;
     }
 
     bool gpuTimed() const override
@@ -713,7 +729,7 @@ private:
     {
         const vk::DescriptorImageInfo inputInfo{
             .imageView = input,
-            .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+            .imageLayout = runtime_.imageReadLayout
         };
         const vk::WriteDescriptorSet write{
             .dstSet = prepareSet_,

@@ -113,7 +113,8 @@ void main() {
         f += clamp(d, vec2(-1.0), vec2(1.0));
     }
 
-    float maxFlow = 128.0 / float(1 << pc.level);
+    float maxFlow = ((pc.flags & 4194304) != 0 ? 512.0 : 128.0) /
+        float(1 << pc.level);
     f = clamp(f, vec2(-maxFlow), vec2(maxFlow));
     imageStore(uOut, p, vec4(f, 0.0, 1.0));
 }

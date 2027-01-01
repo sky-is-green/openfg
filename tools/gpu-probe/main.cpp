@@ -199,15 +199,69 @@ namespace {
 
         const bool timeline = device.apiVersion >= VK_API_VERSION_1_2 ||
             hasExtension(extensions, vk::KHRTimelineSemaphoreExtensionName);
+        const bool presentTimingExt = hasExtension(
+            extensions, vk::EXTPresentTimingExtensionName);
+        const bool presentId2 = hasExtension(
+            extensions, vk::KHRPresentId2ExtensionName);
+        const bool presentWait2 = hasExtension(
+            extensions, vk::KHRPresentWait2ExtensionName);
+        const bool swapchainMaintenance1 = hasExtension(
+            extensions, vk::KHRSwapchainMaintenance1ExtensionName);
+        const bool calibratedTimestamps = hasExtension(
+            extensions, vk::KHRCalibratedTimestampsExtensionName) ||
+            hasExtension(extensions, vk::EXTCalibratedTimestampsExtensionName);
+        const bool hdrMetadata = hasExtension(
+            extensions, vk::EXTHdrMetadataExtensionName);
+        const bool physicalDrm = hasExtension(
+            extensions, vk::EXTPhysicalDeviceDrmExtensionName);
+        const bool integerDotProduct = device.apiVersion >= VK_API_VERSION_1_3 ||
+            hasExtension(extensions, vk::KHRShaderIntegerDotProductExtensionName);
+        const bool cooperativeMatrix = hasExtension(
+            extensions, vk::KHRCooperativeMatrixExtensionName);
 
         VkPhysicalDeviceSynchronization2Features sync2Features{};
         sync2Features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
         VkPhysicalDeviceTimelineSemaphoreFeatures timelineFeatures{};
         timelineFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
         timelineFeatures.pNext = &sync2Features;
+        void* featureTail = &timelineFeatures;
+        auto addFeature = [&](auto& feature) {
+            feature.pNext = featureTail;
+            featureTail = &feature;
+        };
+        VkPhysicalDevicePresentTimingFeaturesEXT presentTimingFeatures{};
+        presentTimingFeatures.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT;
+        if (presentTimingExt)
+            addFeature(presentTimingFeatures);
+        VkPhysicalDevicePresentId2FeaturesKHR presentId2Features{};
+        presentId2Features.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR;
+        if (presentId2)
+            addFeature(presentId2Features);
+        VkPhysicalDevicePresentWait2FeaturesKHR presentWait2Features{};
+        presentWait2Features.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR;
+        if (presentWait2)
+            addFeature(presentWait2Features);
+        VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR swapchainMaintenance1Features{};
+        swapchainMaintenance1Features.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR;
+        if (swapchainMaintenance1)
+            addFeature(swapchainMaintenance1Features);
+        VkPhysicalDeviceShaderIntegerDotProductFeatures dotProductFeatures{};
+        dotProductFeatures.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
+        if (integerDotProduct)
+            addFeature(dotProductFeatures);
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR cooperativeMatrixFeatures{};
+        cooperativeMatrixFeatures.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+        if (cooperativeMatrix)
+            addFeature(cooperativeMatrixFeatures);
         VkPhysicalDeviceFeatures2 features{};
         features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-        features.pNext = &timelineFeatures;
+        features.pNext = featureTail;
         dld.vkGetPhysicalDeviceFeatures2(physdev, &features);
 
         std::printf("  extensions    : mem-fd=%s sem-fd=%s dma-buf=%s sync2=%s\n",
@@ -216,6 +270,20 @@ namespace {
         std::printf("  features      : timeline=%s sync2=%s\n",
             boolText(timeline && timelineFeatures.timelineSemaphore),
             boolText(sync2 && sync2Features.synchronization2));
+        std::printf("  wsi           : present-timing=%s id2=%s wait2=%s swapchain-maint1=%s calibrated-ts=%s hdr-metadata=%s physical-drm=%s\n",
+            boolText(presentTimingExt && presentTimingFeatures.presentTiming),
+            boolText(presentId2 && presentId2Features.presentId2),
+            boolText(presentWait2 && presentWait2Features.presentWait2),
+            boolText(swapchainMaintenance1 &&
+                swapchainMaintenance1Features.swapchainMaintenance1),
+            boolText(calibratedTimestamps), boolText(hdrMetadata),
+            boolText(physicalDrm));
+        std::printf("  present-timing: abs=%s rel=%s\n",
+            boolText(presentTimingExt && presentTimingFeatures.presentAtAbsoluteTime),
+            boolText(presentTimingExt && presentTimingFeatures.presentAtRelativeTime));
+        std::printf("  neural        : int8-dot=%s coop-matrix=%s\n",
+            boolText(integerDotProduct && dotProductFeatures.shaderIntegerDotProduct),
+            boolText(cooperativeMatrix && cooperativeMatrixFeatures.cooperativeMatrix));
 
         bool computeQueue{false};
         for (const auto& family : physdev.getQueueFamilyProperties(dld)) {

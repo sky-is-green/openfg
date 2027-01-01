@@ -73,13 +73,30 @@ void HeadlessPresenter::record(
         source, sourceExtent);
 }
 
-bool HeadlessPresenter::submit(vk::CommandBuffer command, std::string& error)
+bool HeadlessPresenter::submit(
+    vk::CommandBuffer command,
+    vk::Semaphore readySemaphore,
+    uint64_t readyValue,
+    std::string& error
+)
 {
     command.end(runtime_->dld);
-    runtime_->queue.submit({{
+    vk::TimelineSemaphoreSubmitInfo timelineInfo{};
+    vk::SubmitInfo submitInfo{
         .commandBufferCount = 1,
         .pCommandBuffers = &command
-    }}, *fence_, runtime_->dld);
+    };
+    const vk::PipelineStageFlags waitStage =
+        vk::PipelineStageFlagBits::eAllCommands;
+    if (readySemaphore) {
+        timelineInfo.waitSemaphoreValueCount = 1;
+        timelineInfo.pWaitSemaphoreValues = &readyValue;
+        submitInfo.pNext = &timelineInfo;
+        submitInfo.waitSemaphoreCount = 1;
+        submitInfo.pWaitSemaphores = &readySemaphore;
+        submitInfo.pWaitDstStageMask = &waitStage;
+    }
+    runtime_->queue.submit(submitInfo, *fence_, runtime_->dld);
     const auto result = runtime_->device->waitForFences(
         *fence_, true, UINT64_MAX, runtime_->dld);
     if (result != vk::Result::eSuccess) {

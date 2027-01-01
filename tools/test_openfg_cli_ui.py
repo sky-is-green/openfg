@@ -108,7 +108,7 @@ class CliUiTest(unittest.TestCase):
         version = subprocess.run(
             [sys.executable, str(UI), "--version"], text=True,
             capture_output=True, env=env, check=True)
-        self.assertIn("openfg-cli-ui 0.1.0-preview1", version.stdout)
+        self.assertIn("openfg-cli-ui 0.2.0", version.stdout)
         help_text = subprocess.run(
             [sys.executable, str(UI), "--help"], text=True,
             capture_output=True, env=env, check=True)
@@ -123,6 +123,30 @@ class CliUiTest(unittest.TestCase):
         self.assertIn("Demo.exe (pid 5555)", output)
         self.assertIn("VRR", output)
         self.assertIn("active", output)
+
+    def test_cli_doctor(self):
+        if not self.has_cli:
+            self.skipTest("openfg-cli not built")
+        env = self.env.copy()
+        proc = subprocess.run(
+            [env["OPENFG_CLI"], "doctor"], text=True,
+            capture_output=True, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 0,
+                         f"stderr:\n{proc.stderr}\nstdout:\n{proc.stdout}")
+        self.assertIn("doctor: ok", proc.stdout)
+        self.assertIn("config", proc.stdout)
+        self.assertIn("layer manifest", proc.stdout)
+        proc = subprocess.run(
+            [env["OPENFG_CLI"], "doctor", "--json"], text=True,
+            capture_output=True, env=env, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["version"], "0.2.0")
+        self.assertTrue(data["ok"])
+        names = {item["name"] for item in data["checks"]}
+        self.assertIn("config", names)
+        self.assertIn("layer manifest", names)
+        self.assertIn("saved games", names)
 
     def test_config_editor(self):
         self.write_theme(
@@ -153,6 +177,7 @@ class CliUiTest(unittest.TestCase):
             "1", "on",
             "7", "3.5",
             "8", "1.25",
+            "12", "gamescope",
             "0", "y",
             "0", "0",
         ])
@@ -162,6 +187,7 @@ class CliUiTest(unittest.TestCase):
         data = tomllib.loads(
             (self.root / "config/openfg/conf.toml").read_text())
         scaler = data["scaler"]
+        self.assertEqual(scaler["backend"], "gamescope")
         self.assertTrue(scaler["neural_enabled"])
         self.assertEqual(scaler["sharpness"], 3.5)
         self.assertEqual(scaler["detail_gain"], 1.25)

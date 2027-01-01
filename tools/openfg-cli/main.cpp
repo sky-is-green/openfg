@@ -20,7 +20,7 @@
 #include <vector>
 
 #ifndef OPENFG_VERSION
-#define OPENFG_VERSION "0.1.0-preview1"
+#define OPENFG_VERSION "0.2.0"
 #endif
 
 namespace {
@@ -30,6 +30,8 @@ namespace {
             "usage: openfg-cli <command> [options/path]  (OpenFG %s)\n"
             "\n"
             "  validate [path]  check the config file (default: %s)\n"
+            "  doctor [--json]  check install, config, layer manifest, profiles,\n"
+            "                   status and optional features (no GPU probe)\n"
             "  show [path]      print the effective settings and matches\n"
             "  test <name>...   check saved-game, video and profile matching\n"
             "  status [--json]  show the live layer status (or raw JSON)\n"
@@ -64,8 +66,9 @@ namespace {
             "            multiplier 2|3|4, fill-fps -1|0|N, target-fps N,\n"
             "            max-presented-fps -1|0|N\n"
             "  overlay-position: top/middle/bottom + left/center/right\n"
-            "  overlay-items: fps, real_fps, gen_fps, frametime, p99, low1,\n"
-            "                 low01, mode, state, fill, gate, overhead, graph\n"
+            "  overlay-items: fps, real_fps, gen_fps, frametime, p50, p95, p99,\n"
+            "                 jitter, ratio, low1, low01, mode, state, fill,\n"
+            "                 gate, overhead, graph\n"
             "\n"
             "OPENFG_CONFIG overrides the path. OPENFG_* environment variables\n"
             "override individual settings.\n",
@@ -276,6 +279,22 @@ namespace {
         return text.substr(position, end - position);
     }
 
+    std::string jsonEscape(const std::string& value) {
+        std::string result;
+        result.reserve(value.size() + 8);
+        for (const char c : value) {
+            switch (c) {
+                case '\\': result += "\\\\"; break;
+                case '"': result += "\\\""; break;
+                case '\n': result += "\\n"; break;
+                case '\r': result += "\\r"; break;
+                case '\t': result += "\\t"; break;
+                default: result += c; break;
+            }
+        }
+        return result;
+    }
+
     struct ActiveStatus {
         unsigned pid{0};
         std::string text;
@@ -430,6 +449,306 @@ namespace {
         }
         std::printf("# status: %s\n", path.c_str());
         return 0;
+    }
+
+    int doctorCommand(const std::vector<std::string>& args) {
+        bool json{false};
+        bool help{false};
+        for (const auto& arg : args) {
+            if (arg == "--json")
+                json = true;
+            else if (arg == "--help" || arg == "-h")
+                help = true;
+            else {
+                usage();
+                return 2;
+            }
+        }
+        if (help) {
+            std::printf("usage: openfg-cli doctor [--json]\n"
+                "Checks the config, installed layer manifest/library, saved "
+                "games, profiles, live status and optional helpers. It does "
+                "not create a Vulkan device; run openfg-gpu-probe separately "
+                "for GPU capability probing.\n");
+            return 0;
+        }
+
+        struct Check {
+            std::string name;
+            std::string status; // ok, warn, fail
+            std::string detail;
+        };
+        std::vector<Check> checks;
+        int problems{0};
+        int warnings{0};
+        auto add = [&](std::string name, std::string status,
+                       std::string detail) {
+            if (status == "fail")
+                problems++;
+            else if (status == "warn")
+                warnings++;
+            // "note" is informational and is not counted as a warning.
+            checks.push_back({std::move(name), std::move(status),
+                std::move(detail)});
+        };
+
+        auto envPath = [](const char* name) -> std::filesystem::path {
+            const char* value = std::getenv(name);
+            return value && *value ? std::filesystem::path(value)
+                                   : std::filesystem::path{};
+        };
+        auto home = envPath("HOME");
+        if (home.empty())
+            home = "/tmp";
+        auto xdgConfig = envPath("XDG_CONFIG_HOME");
+        if (xdgConfig.empty())
+            xdgConfig = home / ".config";
+        auto xdgData = envPath("XDG_DATA_HOME");
+        if (xdgData.empty())
+            xdgData = home / ".local" / "share";
+        auto xdgState = envPath("XDG_STATE_HOME");
+        if (xdgState.empty())
+            xdgState = home / ".local" / "state";
+
+        // Config file and parser warnings.
+        const auto configPath = openfg::config::defaultPath();
+        const auto config = openfg::config::load(configPath);
+        if (!config.error.empty()) {
+            add("config", "fail", configPath.string() + ": " + config.error);
+        } else if (!config.found) {
+            add("config", "warn", configPath.string() +
+                " not found; run 'openfg-cli init' for defaults");
+        } else {
+            add("config", "ok", configPath.string());
+        }
+        for (const auto& warning : config.warnings)
+            add("config warning", "warn", warning);
+        if (config.found) {
+            std::ifstream input(configPath);
+            std::ostringstream text;
+            text << input.rdbuf();
+            if (text.str().find("[processes]") != std::string::npos) {
+                add("legacy [processes]", "warn",
+                    "section is ignored; saved games and per-game profiles "
+                    "control activation now (next GUI save drops it)");
+            }
+        }
+
+        // Executable prefix and installed layer files.
+        std::error_code ec;
+        std::filesystem::path exe = std::filesystem::read_symlink(
+            "/proc/self/exe", ec);
+        std::filesystem::path prefix;
+        if (!ec && exe.has_parent_path() &&
+            exe.parent_path().filename() == "bin") {
+            prefix = exe.parent_path().parent_path();
+        } else if (const auto envPrefix = envPath("OPENFG_PREFIX");
+                   !envPrefix.empty()) {
+            prefix = envPrefix;
+        }
+        if (!prefix.empty()) {
+            const auto layer = prefix / "lib" / "libopenfg-layer.so";
+            if (std::filesystem::exists(layer, ec))
+                add("layer library", "ok", layer.string());
+            else
+                add("layer library", "warn",
+                    "not found at " + layer.string() +
+                    "; run scripts/install-local.sh");
+        }
+
+        std::vector<std::filesystem::path> manifests;
+        if (!prefix.empty()) {
+            manifests.push_back(prefix / "share" / "vulkan" /
+                "implicit_layer.d" /
+                "VkLayer_OPENFG_frame_generation.json");
+        }
+        manifests.push_back(xdgData / "vulkan" / "implicit_layer.d" /
+            "VkLayer_OPENFG_frame_generation.json");
+        manifests.push_back(xdgConfig / "vulkan" / "implicit_layer.d" /
+            "VkLayer_OPENFG_frame_generation.json");
+        manifests.push_back("/usr/local/share/vulkan/implicit_layer.d" /
+            std::filesystem::path("VkLayer_OPENFG_frame_generation.json"));
+        manifests.push_back("/usr/share/vulkan/implicit_layer.d" /
+            std::filesystem::path("VkLayer_OPENFG_frame_generation.json"));
+        manifests.push_back("/etc/vulkan/implicit_layer.d" /
+            std::filesystem::path("VkLayer_OPENFG_frame_generation.json"));
+        bool manifestFound{false};
+        bool manifestOk{false};
+        std::string manifestDetail;
+        for (const auto& manifest : manifests) {
+            std::error_code existsError;
+            if (!std::filesystem::is_regular_file(manifest, existsError))
+                continue;
+            manifestFound = true;
+            const std::string text = readFile(manifest);
+            const std::string libraryPath = jsonField(text, "library_path");
+            std::filesystem::path library = libraryPath;
+            if (!library.empty() && library.is_relative())
+                library = manifest.parent_path() / library;
+            std::error_code libError;
+            if (!libraryPath.empty() &&
+                std::filesystem::exists(library, libError)) {
+                manifestOk = true;
+                manifestDetail = manifest.string() + " -> " +
+                    library.lexically_normal().string();
+                break;
+            }
+            manifestDetail = manifest.string() +
+                " points to a missing library" +
+                (libraryPath.empty() ? "" : ": " + libraryPath);
+        }
+        if (manifestOk)
+            add("layer manifest", "ok", manifestDetail);
+        else if (manifestFound)
+            add("layer manifest", "fail", manifestDetail);
+        else
+            add("layer manifest", "warn",
+                "no VkLayer_OPENFG_frame_generation.json found in the "
+                "standard Vulkan layer paths");
+
+        // Saved games, profiles, themes.
+        const auto gamesPath = xdgConfig / "openfg" / "games.json";
+        if (std::filesystem::is_regular_file(gamesPath, ec)) {
+            const std::string gamesText = readFile(gamesPath);
+            size_t count{0};
+            size_t position{0};
+            while ((position = gamesText.find("\"process\"", position)) !=
+                   std::string::npos) {
+                count++;
+                position += 9;
+            }
+            add("saved games", "ok",
+                gamesPath.string() + " (" + std::to_string(count) + " entries)");
+        } else {
+            add("saved games", "warn",
+                "none yet at " + gamesPath.string());
+        }
+
+        std::filesystem::path profilesDir = envPath("OPENFG_PROFILE_DIR");
+        if (profilesDir.empty())
+            profilesDir = xdgConfig / "openfg" / "profiles";
+        size_t profileCount{0};
+        if (std::filesystem::is_directory(profilesDir, ec)) {
+            std::filesystem::directory_iterator it(profilesDir, ec);
+            for (const auto end = std::filesystem::directory_iterator{};
+                 !ec && it != end; it.increment(ec)) {
+                if (it->path().extension() == ".toml")
+                    profileCount++;
+            }
+            add("profiles", "ok", profilesDir.string() + " (" +
+                std::to_string(profileCount) + " files)");
+        } else {
+            add("profiles", "ok",
+                profilesDir.string() + " (not created yet)");
+        }
+        const auto themes = openfg::config::listOverlayThemes();
+        add("overlay themes", "ok",
+            std::to_string(themes.size()) + " user theme(s), plus default; " +
+            openfg::config::themesDir().string());
+
+        // Live status.
+        const auto status = readFile(statusPath());
+        if (status.empty()) {
+            add("live status", "ok", "no active game");
+        } else {
+            const auto active = readActiveStatus();
+            if (active.pid && active.fresh) {
+                add("live status", "ok",
+                    jsonField(status, "process") + " (pid " +
+                    std::to_string(active.pid) + ")");
+            } else if (active.pid) {
+                add("live status", "warn",
+                    "stale status for pid " + std::to_string(active.pid) +
+                    "; a game may have exited without cleanup");
+            } else {
+                add("live status", "warn",
+                    "status file has no pid: " + statusPath().string());
+            }
+        }
+
+        // Session/environment and optional helpers.
+        const char* session = std::getenv("XDG_SESSION_TYPE");
+        const bool wayland = std::getenv("WAYLAND_DISPLAY") &&
+            *std::getenv("WAYLAND_DISPLAY");
+        const bool x11 = std::getenv("DISPLAY") &&
+            *std::getenv("DISPLAY");
+        if (wayland || x11) {
+            add("display session", "ok",
+                std::string(wayland ? "Wayland" : "X11") +
+                (session && *session ? " (" + std::string(session) + ")" : ""));
+        } else {
+            add("display session", "warn",
+                "neither WAYLAND_DISPLAY nor DISPLAY is set");
+        }
+        if (std::filesystem::exists("/dev/dri", ec))
+            add("DRM devices", "ok", "/dev/dri");
+        else
+            add("DRM devices", "warn",
+                "no /dev/dri; display refresh auto-detection may need "
+                "OPENFG_REFRESH");
+        const char* disable = std::getenv("DISABLE_OPENFG");
+        if (disable && *disable && std::string(disable) != "0")
+            add("layer disable env", "warn",
+                "DISABLE_OPENFG is set; Vulkan apps launched from this "
+                "environment bypass OpenFG");
+        const char* configOverride = std::getenv("OPENFG_CONFIG");
+        if (configOverride && *configOverride)
+            add("config override", "warn",
+                std::string("OPENFG_CONFIG=") + configOverride);
+        if (!prefix.empty()) {
+            struct Helper {
+                const char* name;
+                const char* label;
+                bool required;
+            };
+            const Helper helpers[] = {
+                {"openfg-gpu-probe", "GPU probe", true},
+                {"openfg-scaler", "companion scaler", false},
+                {"openfg-gui", "GUI control panel", false},
+                {"openfg-tray", "tray helper", false},
+                {"openfg-osd", "live OSD", false},
+            };
+            for (const auto& helper : helpers) {
+                const auto path = prefix / "bin" / helper.name;
+                if (std::filesystem::exists(path, ec))
+                    add(helper.label, "ok", path.string());
+                else
+                    add(helper.label, helper.required ? "warn" : "note",
+                        std::string("not installed at ") + path.string() +
+                        (helper.required ? "" : " (optional)"));
+            }
+        }
+
+        if (json) {
+            std::printf("{\n  \"version\": \"%s\",\n  \"ok\": %s,\n"
+                "  \"problems\": %d,\n  \"warnings\": %d,\n  \"checks\": [\n",
+                OPENFG_VERSION, problems == 0 ? "true" : "false",
+                problems, warnings);
+            for (size_t i = 0; i < checks.size(); i++) {
+                const auto& check = checks[i];
+                std::printf("    {\"name\": \"%s\", \"status\": \"%s\", "
+                    "\"detail\": \"%s\"}%s\n",
+                    jsonEscape(check.name).c_str(),
+                    check.status.c_str(),
+                    jsonEscape(check.detail).c_str(),
+                    i + 1 < checks.size() ? "," : "");
+            }
+            std::printf("  ]\n}\n");
+        } else {
+            for (const auto& check : checks) {
+                const char* tag = check.status == "ok" ? "[ok]  "
+                    : check.status == "warn" ? "[warn]"
+                    : check.status == "note" ? "[--]  " : "[fail]";
+                std::printf("%s %-22s %s\n", tag, check.name.c_str(),
+                    check.detail.c_str());
+            }
+            if (problems > 0)
+                std::printf("\ndoctor: %d problem(s), %d warning(s)\n",
+                    problems, warnings);
+            else
+                std::printf("\ndoctor: ok (%d warning(s))\n", warnings);
+        }
+        return problems == 0 ? 0 : 1;
     }
 
     std::string themeColor(uint32_t color) {
@@ -661,7 +980,7 @@ namespace {
         tryExec(wrapper);
         std::fprintf(stderr,
             "error: CLI UI helper not found; install the GUI helpers "
-            "(scripts/install-gui.sh) or set OPENFG_CLI_UI\n");
+            "(scripts/install-local.sh) or set OPENFG_CLI_UI\n");
         return 1;
     }
 
@@ -1081,6 +1400,9 @@ int main(int argc, char** argv) {
 
     if (command == "status")
         return statusCommand(args);
+
+    if (command == "doctor")
+        return doctorCommand(args);
 
     if (command == "themes")
         return themesCommand(args);

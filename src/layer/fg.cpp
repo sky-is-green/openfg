@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <atomic>
+#include <condition_variable>
 #include <ctime>
 #include <deque>
 #include <cstdio>
@@ -39,9 +40,245 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
+
+namespace openfg_layer {
+
+struct PacedPresentExtras {
+    bool havePresentId{false};
+    uint64_t presentId{};
+    bool havePresentMode{false};
+    VkPresentModeKHR presentMode{VK_PRESENT_MODE_FIFO_KHR};
+    bool havePresentFence{false};
+    VkFence presentFence{VK_NULL_HANDLE};
+};
+
+/// Copy the common optional present-chain structures into a self-contained
+/// job. Present regions are hints and can be dropped (full-frame damage);
+/// present IDs, per-present modes and present fences must be preserved.
+inline bool parsePacedPresentExtras(
+    const VkPresentInfoKHR* info,
+    PacedPresentExtras& extras
+) {
+    if (!info)
+        return false;
+    for (const auto* base =
+             static_cast<const VkBaseInStructure*>(info->pNext);
+         base; base = base->pNext) {
+        switch (base->sType) {
+            case VK_STRUCTURE_TYPE_PRESENT_REGIONS_KHR: {
+                const auto* regions =
+                    reinterpret_cast<const VkPresentRegionsKHR*>(base);
+                if (regions->swapchainCount != 1)
+                    return false;
+                // Incremental-present damage is an optimization hint; a
+                // deferred full-frame present is still valid.
+                break;
+            }
+            case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT: {
+                const auto* mode =
+                    reinterpret_cast<const VkSwapchainPresentModeInfoEXT*>(base);
+                if (mode->swapchainCount != 1 || !mode->pPresentModes)
+                    return false;
+                extras.havePresentMode = true;
+                extras.presentMode = mode->pPresentModes[0];
+                break;
+            }
+            case VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT: {
+                const auto* fence =
+                    reinterpret_cast<const VkSwapchainPresentFenceInfoEXT*>(base);
+                if (fence->swapchainCount != 1 || !fence->pFences)
+                    return false;
+                extras.havePresentFence = true;
+                extras.presentFence = fence->pFences[0];
+                break;
+            }
+            case VK_STRUCTURE_TYPE_PRESENT_ID_KHR: {
+                const auto* id =
+                    reinterpret_cast<const VkPresentIdKHR*>(base);
+                if (id->swapchainCount != 1 || !id->pPresentIds)
+                    return false;
+                extras.havePresentId = true;
+                extras.presentId = id->pPresentIds[0];
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
+struct PacedPresentEntry {
+    VkSemaphore wait{};
+    uint32_t imageIndex{};
+    PacedPresentExtras extras;
+};
+
+struct PacedPresentJob {
+    std::array<PacedPresentEntry, openfg::kMaxInterpolatedFrames + 1> entries{};
+    uint32_t count{};
+    double holdMs{};
+    /// 2x keeps the generated present inline and holds before the deferred
+    /// real frame. 3x/4x hand the whole sequence to the worker and hold
+    /// between each pair of presents.
+    bool holdBeforeFirst{false};
+};
+
+/// Experimental half-frame presentation worker. For 2x it owns only the
+/// final real-frame vkQueuePresentKHR call; for 3x/4x it also presents the
+/// generated frames one half-share apart. All GPU work stays on the
+/// application's present call. One job is pending at a time and the next
+/// present/device wait drains it before touching queue or swapchain state.
+class PacedPresenter {
+public:
+    PacedPresenter(
+        PFN_vkQueuePresentKHR nextPresent,
+        VkQueue queue,
+        VkSwapchainKHR swapchain
+    ) : m_nextPresent(nextPresent), m_queue(queue),
+        m_swapchain(swapchain), m_thread(&PacedPresenter::run, this) {}
+
+    ~PacedPresenter() {
+        stop();
+    }
+
+    PacedPresenter(const PacedPresenter&) = delete;
+    PacedPresenter& operator=(const PacedPresenter&) = delete;
+
+    void submit(const PacedPresentJob& job) {
+        (void)waitIdle();
+        {
+            std::lock_guard lock(m_mutex);
+            m_job = job;
+            m_result = VK_SUCCESS;
+            m_hasJob = true;
+        }
+        m_cv.notify_all();
+    }
+
+    VkResult waitIdle() {
+        std::unique_lock lock(m_mutex);
+        m_cv.wait(lock, [&] { return !m_hasJob && !m_busy; });
+        const VkResult result = m_result;
+        m_result = VK_SUCCESS;
+        return result;
+    }
+
+    void stop() {
+        {
+            std::lock_guard lock(m_mutex);
+            if (!m_thread.joinable())
+                return;
+            m_stop = true;
+        }
+        m_cv.notify_all();
+        m_thread.join();
+    }
+
+private:
+    VkResult presentEntry(const PacedPresentEntry& entry) {
+        VkPresentIdKHR presentId{};
+        presentId.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+        presentId.swapchainCount = 1;
+        presentId.pPresentIds = &entry.extras.presentId;
+        VkSwapchainPresentModeInfoEXT presentMode{};
+        presentMode.sType =
+            VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT;
+        presentMode.swapchainCount = 1;
+        presentMode.pPresentModes = &entry.extras.presentMode;
+        VkSwapchainPresentFenceInfoEXT presentFence{};
+        presentFence.sType =
+            VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT;
+        presentFence.swapchainCount = 1;
+        presentFence.pFences = &entry.extras.presentFence;
+
+        VkPresentInfoKHR info{};
+        info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+        info.waitSemaphoreCount = 1;
+        info.pWaitSemaphores = &entry.wait;
+        info.swapchainCount = 1;
+        info.pSwapchains = &m_swapchain;
+        info.pImageIndices = &entry.imageIndex;
+        const void* tail = nullptr;
+        if (entry.extras.havePresentId) {
+            presentId.pNext = tail;
+            tail = &presentId;
+        }
+        if (entry.extras.havePresentMode) {
+            presentMode.pNext = tail;
+            tail = &presentMode;
+        }
+        if (entry.extras.havePresentFence) {
+            presentFence.pNext = tail;
+            tail = &presentFence;
+        }
+        info.pNext = tail;
+        OptionalQueueLock queueLock;
+        return m_nextPresent(m_queue, &info);
+    }
+
+    void run() {
+        std::unique_lock lock(m_mutex);
+        for (;;) {
+            m_cv.wait(lock, [&] { return m_stop || m_hasJob; });
+            if (!m_hasJob) {
+                if (m_stop)
+                    break;
+                continue;
+            }
+            const PacedPresentJob job = m_job;
+            m_hasJob = false;
+            m_busy = true;
+            VkResult result = VK_SUCCESS;
+            for (uint32_t i = 0; i < job.count; i++) {
+                const bool shouldHold = job.holdMs > 0.0 &&
+                    (i > 0 || job.holdBeforeFirst);
+                if (shouldHold && !m_stop) {
+                    const auto until = std::chrono::steady_clock::now() +
+                        std::chrono::duration_cast<
+                            std::chrono::steady_clock::duration>(
+                            std::chrono::duration<double, std::milli>(
+                                job.holdMs));
+                    while (!m_stop &&
+                        std::chrono::steady_clock::now() < until) {
+                        m_cv.wait_until(lock, until);
+                    }
+                }
+                const PacedPresentEntry entry = job.entries[i];
+                lock.unlock();
+                const VkResult entryResult = presentEntry(entry);
+                lock.lock();
+                if (entryResult != VK_SUCCESS &&
+                    (result == VK_SUCCESS || (entryResult < 0 && result >= 0))) {
+                    result = entryResult;
+                }
+            }
+            m_result = result;
+            m_busy = false;
+            m_cv.notify_all();
+            if (m_stop && !m_hasJob)
+                break;
+        }
+    }
+
+    PFN_vkQueuePresentKHR m_nextPresent{};
+    VkQueue m_queue{};
+    VkSwapchainKHR m_swapchain{};
+    std::thread m_thread;
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    bool m_stop{false};
+    bool m_hasJob{false};
+    bool m_busy{false};
+    PacedPresentJob m_job;
+    VkResult m_result{VK_SUCCESS};
+};
+
+} // namespace openfg_layer
 
 namespace {
 
@@ -116,6 +353,21 @@ namespace {
         static const bool value = [] {
             const char* text = std::getenv("OPENFG_TRACE");
             return text && *text && std::strcmp(text, "0") != 0;
+        }();
+        return value;
+    }
+
+    double pacedHoldOverrideMs() {
+        static const double value = [] {
+            const char* text = std::getenv("OPENFG_PACED_HOLD_MS");
+            if (!text || !*text)
+                return 0.0;
+            char* end = nullptr;
+            const double parsed = std::strtod(text, &end);
+            if (end == text || *end != '\0' || !(parsed > 0.0) ||
+                parsed > 100.0)
+                return 0.0;
+            return parsed;
         }();
         return value;
     }
@@ -200,6 +452,8 @@ namespace {
         unsigned targetFps{0};
         int maxPresentedFps{0};
         bool capped{false};
+        unsigned minSourceFps{0};
+        bool latencyGovernor{false};
         openfg::config::OverlayOptions overlayOptions;
         bool controlMatches{false};
         bool attachedSet{false};
@@ -238,6 +492,8 @@ namespace {
         next.targetFps = config.targetFps;
         next.maxPresentedFps = config.maxPresentedFps;
         next.capped = config.pacing == "capped";
+        next.minSourceFps = config.minSourceFps;
+        next.latencyGovernor = config.latencyGovernor;
         next.overlayOptions = config.overlayOptions;
 
         openfg::control::State control;
@@ -290,20 +546,24 @@ namespace {
              cached.fillFps != next.fillFps ||
              cached.targetFps != next.targetFps ||
              cached.maxPresentedFps != next.maxPresentedFps ||
+             cached.minSourceFps != next.minSourceFps ||
+             cached.latencyGovernor != next.latencyGovernor ||
              cached.overlayOptions != next.overlayOptions ||
              cached.controlMatches != next.controlMatches ||
              cached.attachedSet != next.attachedSet ||
              cached.attached != next.attached);
         if (changed && config.debug) {
             logLine("%s control: attached=%s overlay=%s paused=%s benchmark=%s "
-                "multiplier=%ux fill=%u target=%u max_presented=%d\n", TAG,
+                "multiplier=%ux fill=%u target=%u max_presented=%d "
+                "min_source=%u governor=%s\n", TAG,
                 next.controlMatches && next.attachedSet
                     ? (next.attached ? "on" : "off") : "config",
                 next.overlay ? "on" : "off",
                 next.paused ? "yes" : "no",
                 next.benchmark ? "on" : "off", next.multiplier,
                 static_cast<int>(next.fillFps), next.targetFps,
-                next.maxPresentedFps);
+                next.maxPresentedFps, next.minSourceFps,
+                next.latencyGovernor ? "on" : "off");
         }
         cached = next;
         haveCached = true;
@@ -389,6 +649,95 @@ namespace {
         return fallback < 0 ? 0u : static_cast<uint32_t>(fallback);
     }
 
+    bool pullCrossRequested() {
+        static const bool value = [] {
+            const char* text = std::getenv("OPENFG_CROSS_PULL");
+            return text && *text && std::strcmp(text, "0") != 0;
+        }();
+        return value;
+    }
+
+    bool createExportedImage(
+        const LayerDeviceFns& fns,
+        VkExtent2D extent,
+        VkFormat format,
+        uint32_t layers,
+        VkImageUsageFlags usage,
+        VkImage& image,
+        VkDeviceMemory& memory,
+        int& fd,
+        std::string& error
+    ) {
+        VkExternalMemoryImageCreateInfo external{};
+        external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
+        external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VkImageCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        info.pNext = &external;
+        info.imageType = VK_IMAGE_TYPE_2D;
+        info.format = format;
+        info.extent = { extent.width, extent.height, 1 };
+        info.mipLevels = 1;
+        info.arrayLayers = layers;
+        info.samples = VK_SAMPLE_COUNT_1_BIT;
+        info.tiling = VK_IMAGE_TILING_LINEAR;
+        info.usage = usage;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (fns.createImage(fns.device, &info, nullptr, &image) != VK_SUCCESS) {
+            error = "failed to create exported shared image";
+            return false;
+        }
+        VkMemoryRequirements requirements{};
+        fns.getImageMemoryRequirements(fns.device, image, &requirements);
+
+        VkExportMemoryAllocateInfo exportInfo{};
+        exportInfo.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
+        exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VkMemoryDedicatedAllocateInfo dedicated{};
+        dedicated.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO;
+        dedicated.pNext = &exportInfo;
+        dedicated.image = image;
+
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.pNext = &dedicated;
+        alloc.allocationSize = requirements.size;
+        alloc.memoryTypeIndex = findMemoryType(
+            fns, requirements.memoryTypeBits, false);
+        if (fns.allocateMemory(fns.device, &alloc, nullptr, &memory) !=
+            VK_SUCCESS) {
+            fns.destroyImage(fns.device, image, nullptr);
+            image = VK_NULL_HANDLE;
+            error = "failed to allocate exported shared image memory";
+            return false;
+        }
+        if (fns.bindImageMemory(fns.device, image, memory, 0) != VK_SUCCESS) {
+            fns.freeMemory(fns.device, memory, nullptr);
+            fns.destroyImage(fns.device, image, nullptr);
+            memory = VK_NULL_HANDLE;
+            image = VK_NULL_HANDLE;
+            error = "failed to bind exported shared image memory";
+            return false;
+        }
+        VkMemoryGetFdInfoKHR getFd{};
+        getFd.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+        getFd.memory = memory;
+        getFd.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        if (!fns.getMemoryFd ||
+            fns.getMemoryFd(fns.device, &getFd, &fd) != VK_SUCCESS ||
+            fd < 0) {
+            fns.freeMemory(fns.device, memory, nullptr);
+            fns.destroyImage(fns.device, image, nullptr);
+            memory = VK_NULL_HANDLE;
+            image = VK_NULL_HANDLE;
+            fd = -1;
+            error = "failed to export shared image DMA-BUF descriptor";
+            return false;
+        }
+        return true;
+    }
+
     std::string devicePciAddress(const LayerDeviceFns& fns) {
         if (!fns.getPhysDevProperties2 ||
             !hasExtension(fns, VK_EXT_PCI_BUS_INFO_EXTENSION_NAME))
@@ -467,6 +816,11 @@ namespace {
         double reportCopyMs{};
         double reportPresentMs{};
         uint64_t reportPathSamples{};
+        uint64_t timingPropsCounter{};
+        uint64_t timingRefreshDuration{};
+        uint64_t timingRefreshInterval{};
+        bool timingStageLogged{};
+        bool timingErrorLogged{};
 
         // Totals since the first present, reported every 30 seconds and at
         // device teardown. These survive swapchain recreation.
@@ -491,6 +845,8 @@ namespace {
         openfg_layer::FractionalPacer fillPacer;
         std::chrono::steady_clock::time_point fillLast{};
         bool pausedReset{false};
+        openfg_layer::LatencyGovernor governor;
+        uint32_t lastGenerated{};
 
         // Lightweight live status counters, independent of debug logging.
         std::chrono::steady_clock::time_point statusStart{};
@@ -535,6 +891,7 @@ namespace {
         std::chrono::steady_clock::time_point vrrRefresh{};
         VkFormat colorFormat{VK_FORMAT_R8G8B8A8_UNORM};
         bool crossGpu{};
+        bool pullCross{};
         bool timingLogged{};
         bool ready{};
         bool failed{};
@@ -552,6 +909,10 @@ namespace {
         VkFence overlayFence{};
         bool overlayFencePending{};
         std::vector<VkSemaphore> overlayDone;
+
+        // Experimental deferred real-frame presentation worker.
+        std::unique_ptr<openfg_layer::PacedPresenter> paced;
+        bool pacedFallbackLogged{};
 
         // Last live values applied to this swapchain state.
         bool appliedLive{false};
@@ -619,6 +980,10 @@ namespace {
     }
 
     void destroyState(FgState& state) {
+        if (state.paced) {
+            state.paced->stop();
+            state.paced.reset();
+        }
         if (!state.fns)
             return;
         const auto& fns = *state.fns;
@@ -628,6 +993,8 @@ namespace {
             fns.waitForFences(fns.device, 1, &state.fence, VK_TRUE, UINT64_MAX);
             state.fencePending = false;
         }
+        if (state.pullCross && state.context)
+            state.context.reset();
 
         if (fns.destroySemaphore) {
             for (VkSemaphore sem : state.overlayDone) {
@@ -683,6 +1050,8 @@ namespace {
     /// g_instances and survives for the lifetime of the application device.
     void resetState(FgState& state) {
         auto adaptive = std::move(state.adaptive);
+        adaptive.governor.reset();
+        adaptive.lastGenerated = 0;
         destroyState(state);
         // Keep the overlay's rate window and last FPS text across generator
         // start/stop and live-setting resets so the HUD does not blink back to
@@ -896,6 +1265,38 @@ namespace {
             return false;
         }
 
+        // Estimate the application's native rate once per frame. While
+        // generation is active, the measured interval includes the layer's
+        // copy/generate/present work, so subtract the previous frame's
+        // overhead.
+        double measuredFps = 0.0;
+        if (adaptive.intervalMs > 0.0) {
+            double sampleMs = adaptive.intervalMs;
+            if (adaptive.generating && adaptive.overheadMs > 0.0 &&
+                adaptive.overheadMs < sampleMs * 0.9)
+                sampleMs -= adaptive.overheadMs;
+            if (sampleMs < 1.0)
+                sampleMs = 1.0;
+            measuredFps = 1000.0 / sampleMs;
+        }
+
+        if (openfg_layer::sourceBelowFloor(measuredFps, live.minSourceFps)) {
+            if (adaptive.generating) {
+                adaptive.generating = false;
+                adaptive.firstFramePending = false;
+                adaptive.resetPending = true;
+                adaptive.aboveSince = {};
+                adaptive.belowSince = {};
+                resetFill(adaptive);
+                if (config.debug) {
+                    logLine("%s adaptive: stop generating (%.1f fps below "
+                        "min source floor %u)\n", TAG, measuredFps,
+                        live.minSourceFps);
+                }
+            }
+            return false;
+        }
+
         const bool capped = live.capped;
         const openfg_layer::PacingPlan plan = openfg_layer::resolvePacing(
             state.displayRefresh, live.fillFps, live.maxPresentedFps,
@@ -941,17 +1342,7 @@ namespace {
             return adaptive.generating;
         }
 
-        // When generation is active, the measured interval includes the
-        // layer's own copy/generate/present work. Subtract the previous
-        // frame's overhead to estimate the application's native frame rate.
-        double sampleMs = adaptive.intervalMs;
-        if (adaptive.generating && adaptive.overheadMs > 0.0 &&
-            adaptive.overheadMs < sampleMs * 0.9)
-            sampleMs -= adaptive.overheadMs;
-        if (sampleMs < 1.0)
-            sampleMs = 1.0;
-
-        const double fps = 1000.0 / sampleMs;
+        const double fps = measuredFps;
 
         if (adaptive.generating) {
             // Ignore the first few presents after a start: decoder/engine
@@ -1182,7 +1573,7 @@ namespace {
             ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT
             : VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        info.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
+        info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
         VkImage image{};
         if (fns.createImage(fns.device, &info, nullptr, &image) != VK_SUCCESS) {
@@ -1291,11 +1682,24 @@ namespace {
         return fns.createSemaphore(fns.device, &info, nullptr, &semaphore) == VK_SUCCESS;
     }
 
+    void imageBarrier(
+        const LayerDeviceFns& fns,
+        VkCommandBuffer cmd,
+        VkImage image,
+        VkImageLayout oldLayout,
+        VkImageLayout newLayout,
+        VkAccessFlags srcAccess,
+        VkAccessFlags dstAccess,
+        uint32_t baseLayer,
+        uint32_t layerCount
+    );
+
     bool initializeState(
         FgState& state,
         const LayerDeviceFns& fns,
         const SwapchainInfo& swapchain,
-        const LiveSettings& live
+        const LiveSettings& live,
+        VkQueue queue
     ) {
         state.fns = &fns;
         state.swapchain = swapchain.swapchain;
@@ -1367,12 +1771,31 @@ namespace {
         }
 
         const std::string deviceId = identifyPhysicalDevice(fns, activeConfig().gpu);
-        logLine("%s backend on %s, %s, %ux, %s%s\n", TAG,
-            deviceId.c_str(), state.crossGpu ? "cross-GPU" : "same-GPU",
-            state.multiplier, activeConfig().generator.c_str(),
-            activeConfig().videoSafe ? ", video-safe" : "");
-
         const std::string generatorName = activeConfig().generator;
+        const bool pullEligible = state.crossGpu &&
+            !generatorName.starts_with("plugin:") &&
+            pullCrossRequested();
+        bool usePull = pullEligible && fns.getMemoryFd;
+        if (pullEligible && !usePull) {
+            logLine("%s pull cross-GPU transport unavailable; using push\n",
+                TAG);
+        }
+        logLine("%s backend on %s, %s%s, %ux, %s%s\n", TAG,
+            deviceId.c_str(),
+            state.crossGpu ? "cross-GPU" : "same-GPU",
+            usePull ? " (pull)" : "",
+            state.multiplier, generatorName.c_str(),
+            activeConfig().videoSafe ? ", video-safe" : "");
+        if (const char* inpaint = std::getenv("OPENFG_INPAINT");
+            inpaint && *inpaint && std::strcmp(inpaint, "0") != 0) {
+            logLine("%s experimental inpainting enabled (OPENFG_INPAINT)\n",
+                TAG);
+        }
+        if (openfg_layer::pacedPresentRequested()) {
+            logLine("%s experimental paced presentation enabled "
+                "(OPENFG_PACED_PRESENT)\n", TAG);
+        }
+
         auto& generatorInstances = g_instances[fns.device];
         auto& instance = generatorInstances[generatorName];
         if (!instance) {
@@ -1404,29 +1827,119 @@ namespace {
             }
         }
         state.instance = instance;
-        state.context = std::make_unique<openfg_layer::GeneratorContext>(
-            *instance,
-            swapchain.extent.width,
-            swapchain.extent.height,
-            activeConfig().performanceMode,
-            activeConfig().videoSafe,
-            state.colorFormat,
-            generatorName,
-            hdrTransfer
-        );
+        openfg::PullFds pullFds{};
+        VkImage sharedSource{};
+        VkImage sharedDestination{};
+        VkDeviceMemory sharedSourceMemory{};
+        VkDeviceMemory sharedDestinationMemory{};
+        if (usePull) {
+            std::string exportError;
+            bool exported = createExportedImage(fns, swapchain.extent,
+                state.colorFormat, 2, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                sharedSource, sharedSourceMemory, pullFds.sourceFd,
+                exportError);
+            if (exported) {
+                exported = createExportedImage(fns, swapchain.extent,
+                    state.colorFormat, openfg::kMaxInterpolatedFrames,
+                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                    sharedDestination, sharedDestinationMemory,
+                    pullFds.destinationFd, exportError);
+                if (!exported && sharedSource) {
+                    fns.freeMemory(fns.device, sharedSourceMemory, nullptr);
+                    fns.destroyImage(fns.device, sharedSource, nullptr);
+                    sharedSource = VK_NULL_HANDLE;
+                    sharedSourceMemory = VK_NULL_HANDLE;
+                }
+            }
+            if (!exported) {
+                logLine("%s pull cross-GPU transport setup failed (%s); "
+                    "using push\n", TAG, exportError.c_str());
+                usePull = false;
+                if (pullFds.sourceFd >= 0) closeFd(pullFds.sourceFd);
+                if (pullFds.destinationFd >= 0)
+                    closeFd(pullFds.destinationFd);
+                pullFds = {};
+            }
+        }
+        try {
+            state.context = std::make_unique<openfg_layer::GeneratorContext>(
+                *instance,
+                swapchain.extent.width,
+                swapchain.extent.height,
+                activeConfig().performanceMode,
+                activeConfig().videoSafe,
+                state.colorFormat,
+                generatorName,
+                hdrTransfer,
+                pullFds
+            );
+        } catch (const std::exception& exception) {
+            if (usePull) {
+                if (sharedSource) {
+                    fns.freeMemory(fns.device, sharedSourceMemory, nullptr);
+                    fns.destroyImage(fns.device, sharedSource, nullptr);
+                }
+                if (sharedDestination) {
+                    fns.freeMemory(fns.device, sharedDestinationMemory, nullptr);
+                    fns.destroyImage(fns.device, sharedDestination, nullptr);
+                }
+                logLine("%s pull cross-GPU backend failed (%s); "
+                    "using push\n", TAG, exception.what());
+                usePull = false;
+                sharedSource = VK_NULL_HANDLE;
+                sharedSourceMemory = VK_NULL_HANDLE;
+                sharedDestination = VK_NULL_HANDLE;
+                sharedDestinationMemory = VK_NULL_HANDLE;
+                try {
+                    state.context = std::make_unique<
+                        openfg_layer::GeneratorContext>(
+                        *instance,
+                        swapchain.extent.width,
+                        swapchain.extent.height,
+                        activeConfig().performanceMode,
+                        activeConfig().videoSafe,
+                        state.colorFormat,
+                        generatorName,
+                        hdrTransfer
+                    );
+                } catch (const std::exception& fallbackError) {
+                    setError(state,
+                        std::string("backend initialization failed: ") +
+                        fallbackError.what());
+                    return false;
+                }
+            } else {
+                setError(state,
+                    std::string("backend initialization failed: ") +
+                    exception.what());
+                return false;
+            }
+        }
+        if (usePull) {
+            state.source = sharedSource;
+            state.sourceMemory = sharedSourceMemory;
+            state.destination = sharedDestination;
+            state.destinationMemory = sharedDestinationMemory;
+            state.pullCross = true;
+        }
 
         const auto fds = state.context->exportFds();
-        if (!importImage(state, fds.sourceFd, 2, false)) {
-            closeFd(fds.destinationFd);
-            closeFd(fds.syncFd);
-            return false;
+        if (usePull) {
+            if (!importSyncSemaphore(state, fds.syncFd))
+                return false;
+        } else {
+            if (!importImage(state, fds.sourceFd, 2, false)) {
+                closeFd(fds.destinationFd);
+                closeFd(fds.syncFd);
+                return false;
+            }
+            if (!importImage(state, fds.destinationFd, openfg::kMaxInterpolatedFrames, true)) {
+                closeFd(fds.syncFd);
+                return false;
+            }
+            if (!importSyncSemaphore(state, fds.syncFd))
+                return false;
         }
-        if (!importImage(state, fds.destinationFd, openfg::kMaxInterpolatedFrames, true)) {
-            closeFd(fds.syncFd);
-            return false;
-        }
-        if (!importSyncSemaphore(state, fds.syncFd))
-            return false;
 
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -1446,6 +1959,16 @@ namespace {
         if (fns.allocateCommandBuffers(fns.device, &cmdInfo, cmds.data()) != VK_SUCCESS) {
             setError(state, "failed to allocate command buffers");
             return false;
+        }
+        if (!fns.setLoaderData) {
+            setError(state, "loader did not provide setDeviceLoaderData");
+            return false;
+        }
+        for (VkCommandBuffer cmd : cmds) {
+            if (!cmd || fns.setLoaderData(fns.device, cmd) != VK_SUCCESS) {
+                setError(state, "failed to stamp command buffer dispatch");
+                return false;
+            }
         }
         state.sourceCmd = cmds[0];
         for (uint32_t i = 0; i < openfg::kMaxInterpolatedFrames; i++)
@@ -1470,6 +1993,58 @@ namespace {
         fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
         if (fns.createFence(fns.device, &fenceInfo, nullptr, &state.fence) != VK_SUCCESS) {
             setError(state, "failed to create fence");
+            return false;
+        }
+
+        // Imported external-memory images must be created with an UNDEFINED
+        // initial layout. Establish the GENERAL layout the copy/generate path
+        // uses before the backend starts writing them.
+        if (!queue || !fns.resetCommandBuffer || !fns.queueSubmit ||
+            !fns.waitForFences || !fns.resetFences) {
+            setError(state, "command submission unavailable for image setup");
+            return false;
+        }
+        if (fns.resetCommandBuffer(state.sourceCmd, 0) != VK_SUCCESS) {
+            setError(state, "failed to reset image setup command buffer");
+            return false;
+        }
+        VkCommandBufferBeginInfo setupBegin{};
+        setupBegin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        setupBegin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (fns.beginCommandBuffer(state.sourceCmd, &setupBegin) != VK_SUCCESS) {
+            setError(state, "failed to begin image setup command buffer");
+            return false;
+        }
+        imageBarrier(fns, state.sourceCmd, state.source,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            0, 0, 0, 2);
+        imageBarrier(fns, state.sourceCmd, state.destination,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            0, 0, 0, openfg::kMaxInterpolatedFrames);
+        if (fns.endCommandBuffer(state.sourceCmd) != VK_SUCCESS) {
+            setError(state, "failed to end image setup command buffer");
+            return false;
+        }
+        VkSubmitInfo setupSubmit{};
+        setupSubmit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        setupSubmit.commandBufferCount = 1;
+        setupSubmit.pCommandBuffers = &state.sourceCmd;
+        VkResult setupResult{};
+        {
+            openfg_layer::OptionalQueueLock queueLock;
+            setupResult = fns.queueSubmit(queue, 1, &setupSubmit, state.fence);
+        }
+        if (setupResult != VK_SUCCESS) {
+            setError(state, "failed to submit image setup");
+            return false;
+        }
+        if (fns.waitForFences(fns.device, 1, &state.fence, VK_TRUE, UINT64_MAX) !=
+            VK_SUCCESS) {
+            setError(state, "failed waiting for image setup");
+            return false;
+        }
+        if (fns.resetFences(fns.device, 1, &state.fence) != VK_SUCCESS) {
+            setError(state, "failed to reset image setup fence");
             return false;
         }
 
@@ -1627,6 +2202,21 @@ bool debug() {
     return layerConfig().error.empty() && activeConfig().debug;
 }
 
+void drainDevicePacing(VkDevice device) {
+    std::lock_guard lock(g_mutex);
+    for (auto& [swapchain, state] : g_states) {
+        (void)swapchain;
+        if (state->device != device || !state->paced)
+            continue;
+        const VkResult result = state->paced->waitIdle();
+        if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR &&
+            activeConfig().debug) {
+            logLine("%s paced present failed: %d\n", TAG,
+                static_cast<int>(result));
+        }
+    }
+}
+
 unsigned multiplier() {
     return std::clamp(activeConfig().multiplier, 2u, 4u);
 }
@@ -1643,8 +2233,22 @@ std::string extraSwapchainImages() {
     return activeConfig().extraSwapchainImages;
 }
 
+std::string presentMode() {
+    return activeConfig().presentMode;
+}
+
 void addSwapchain(const LayerDeviceFns& fns, const SwapchainInfo& info) {
     SwapchainInfo stored = info;
+    if (activeConfig().debug) {
+        const char* mode = info.presentMode == VK_PRESENT_MODE_MAILBOX_KHR
+            ? "MAILBOX"
+            : info.presentMode == VK_PRESENT_MODE_IMMEDIATE_KHR
+                ? "IMMEDIATE"
+                : info.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR
+                    ? "FIFO_RELAXED"
+                    : "FIFO/other";
+        logLine("%s present mode: %s\n", TAG, mode);
+    }
     if (info.extent.width && info.extent.height) {
         const auto display = queryDisplayRefresh(
             devicePciAddress(fns), info.extent.width, info.extent.height);
@@ -1734,6 +2338,8 @@ void destroyDevice(VkDevice device) {
 
 std::atomic<uint64_t> g_presentIdCounter{0};
 
+std::atomic<bool> g_timingQueueFallbackLogged{false};
+
 VkResult presentNext(
     const LayerDeviceFns& fns,
     VkQueue queue,
@@ -1743,15 +2349,111 @@ VkResult presentNext(
 ) {
     if (appPresentId)
         *appPresentId = 0;
-    if (!fns.presentId || !info || info->swapchainCount == 0)
-        return next(queue, info);
+    const auto forward = [&](const VkPresentInfoKHR* presentInfo) {
+        openfg_layer::OptionalQueueLock queueLock;
+        return next(queue, presentInfo);
+    };
+    if (!info || info->swapchainCount == 0)
+        return forward(info);
 
-    // If the application already supplies present IDs, leave them alone.
+    bool appSuppliesPresentId{false};
+    bool appSuppliesTiming{false};
     for (const auto* p = static_cast<const VkBaseInStructure*>(info->pNext);
          p; p = p->pNext) {
-        if (p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR)
-            return next(queue, info);
+        if (p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR ||
+            p->sType == VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR) {
+            appSuppliesPresentId = true;
+        } else if (p->sType ==
+            VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT) {
+            appSuppliesTiming = true;
+        }
     }
+
+    const SwapchainInfo* swapInfo{};
+    if (info->swapchainCount == 1 && info->pSwapchains &&
+        (fns.presentTimingExt || fns.presentWait2)) {
+        const auto it = g_swapchains.find(info->pSwapchains[0]);
+        if (it != g_swapchains.end() &&
+            (it->second.presentTiming || it->second.presentWait2)) {
+            swapInfo = &it->second;
+        }
+    }
+    if (swapInfo && (appSuppliesPresentId || appSuppliesTiming)) {
+        // The application already owns one of our extension chains; leave it
+        // alone and fall back to its own timing policy.
+        return forward(info);
+    }
+
+    if (swapInfo && swapInfo->presentTiming) {
+        const uint64_t id =
+            g_presentIdCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+        VkPresentId2KHR idInfo{};
+        idInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+        idInfo.pNext = const_cast<void*>(info->pNext);
+        idInfo.swapchainCount = 1;
+        idInfo.pPresentIds = &id;
+
+        VkPresentTimingInfoEXT timingInfo{};
+        timingInfo.sType = VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT;
+        timingInfo.timeDomainId = swapInfo->timingDomainId;
+        timingInfo.presentStageQueries =
+            appPresentId ? swapInfo->timingStages : 0;
+        VkPresentTimingsInfoEXT timingsInfo{};
+        timingsInfo.sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT;
+        timingsInfo.pNext = const_cast<void*>(info->pNext);
+        timingsInfo.swapchainCount = 1;
+        timingsInfo.pTimingInfos = &timingInfo;
+
+        VkPresentInfoKHR copy = *info;
+        if (appPresentId) {
+            idInfo.pNext = &timingsInfo;
+            copy.pNext = &idInfo;
+        } else {
+            copy.pNext = &idInfo;
+        }
+
+        VkResult result = forward(&copy);
+        if (result == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT) {
+            if (!g_timingQueueFallbackLogged.exchange(true) &&
+                activeConfig().debug) {
+                logLine("%s present timing: results queue full; retrying "
+                    "without timing query\n", TAG);
+            }
+            result = forward(info);
+            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+                return result;
+            if (appPresentId)
+                *appPresentId = 0;
+            return result;
+        }
+        if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+            appPresentId) {
+            *appPresentId = id;
+        }
+        return result;
+    }
+
+    if (swapInfo && swapInfo->presentWait2 && fns.presentWait2 &&
+        fns.waitForPresent2) {
+        const uint64_t id =
+            g_presentIdCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+        VkPresentId2KHR idInfo{};
+        idInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR;
+        idInfo.pNext = const_cast<void*>(info->pNext);
+        idInfo.swapchainCount = 1;
+        idInfo.pPresentIds = &id;
+        VkPresentInfoKHR copy = *info;
+        copy.pNext = &idInfo;
+        const VkResult result = forward(&copy);
+        if ((result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) &&
+            appPresentId) {
+            *appPresentId = id;
+        }
+        return result;
+    }
+
+    if (!fns.presentId || appSuppliesPresentId)
+        return forward(info);
 
     uint64_t singleId{};
     std::vector<uint64_t> ids;
@@ -1773,10 +2475,298 @@ VkResult presentNext(
     copy.pNext = &idInfo;
     if (appPresentId)
         *appPresentId = idData[0];
-    return next(queue, &copy);
+    return forward(&copy);
+}
+
+uint64_t steadyNs(std::chrono::steady_clock::time_point point) {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            point.time_since_epoch()).count());
+}
+
+bool convertPresentStageTime(
+    const FgState& state,
+    const LayerDeviceFns& fns,
+    VkTimeDomainKHR domain,
+    uint64_t domainId,
+    VkPresentStageFlagsEXT stage,
+    uint64_t raw,
+    uint64_t* outNs
+) {
+    if (!raw || !outNs)
+        return false;
+    if (domain == VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR ||
+        domain == VK_TIME_DOMAIN_CLOCK_MONOTONIC_EXT) {
+        *outNs = raw;
+        return true;
+    }
+    if (!fns.getCalibratedTimestamps ||
+        (domain != VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT &&
+         domain != VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT)) {
+        return false;
+    }
+    VkSwapchainCalibratedTimestampInfoEXT swapchainInfo{};
+    swapchainInfo.sType =
+        VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT;
+    swapchainInfo.swapchain = state.swapchain;
+    swapchainInfo.presentStage =
+        domain == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT ? stage : 0;
+    swapchainInfo.timeDomainId = domainId;
+    VkCalibratedTimestampInfoKHR infos[2]{};
+    infos[0].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    infos[0].timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+    infos[1].sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR;
+    infos[1].pNext = &swapchainInfo;
+    infos[1].timeDomain = domain;
+    uint64_t timestamps[2]{};
+    uint64_t maxDeviation{};
+    if (fns.getCalibratedTimestamps(fns.device, 2, infos, timestamps,
+            &maxDeviation) != VK_SUCCESS || timestamps[0] == 0 ||
+        timestamps[1] == 0) {
+        return false;
+    }
+    const int64_t offset =
+        static_cast<int64_t>(timestamps[0]) - static_cast<int64_t>(timestamps[1]);
+    *outNs = static_cast<uint64_t>(static_cast<int64_t>(raw) + offset);
+    return true;
 }
 
 void pollPresentLatency(FgState& state, const LayerDeviceFns& fns) {
+    const auto swapIt = g_swapchains.find(state.swapchain);
+    const SwapchainInfo* swapInfo =
+        swapIt != g_swapchains.end() ? &swapIt->second : nullptr;
+    const bool presentTiming = fns.presentTimingExt && swapInfo &&
+        swapInfo->presentTiming;
+    if (presentTiming && fns.getPastPresentationTiming) {
+        if (fns.getSwapchainTimingProperties) {
+            VkSwapchainTimingPropertiesEXT properties{};
+            properties.sType =
+                VK_STRUCTURE_TYPE_SWAPCHAIN_TIMING_PROPERTIES_EXT;
+            uint64_t counter{};
+            if (fns.getSwapchainTimingProperties(fns.device, state.swapchain,
+                    &properties, &counter) == VK_SUCCESS &&
+                (counter != state.adaptive.timingPropsCounter ||
+                 properties.refreshDuration !=
+                     state.adaptive.timingRefreshDuration ||
+                 properties.refreshInterval !=
+                     state.adaptive.timingRefreshInterval)) {
+                state.adaptive.timingPropsCounter = counter;
+                state.adaptive.timingRefreshDuration =
+                    properties.refreshDuration;
+                state.adaptive.timingRefreshInterval =
+                    properties.refreshInterval;
+                if (properties.refreshDuration > 0) {
+                    const double refreshMs =
+                        static_cast<double>(properties.refreshDuration) / 1e6;
+                    const double intervalMs =
+                        static_cast<double>(properties.refreshInterval) / 1e6;
+                    const char* mode =
+                        properties.refreshInterval == 0 ? "VRR unknown" :
+                        properties.refreshInterval == UINT64_MAX ? "VRR" :
+                        (properties.refreshInterval ==
+                                properties.refreshDuration ? "FRR" : "variable");
+                    logLine("%s present timing: refresh %.3f ms, "
+                        "interval %.3f ms (%s, refresh %.2f Hz)\n",
+                        TAG, refreshMs, intervalMs, mode,
+                        refreshMs > 0.0 ? 1000.0 / refreshMs : 0.0);
+                }
+            }
+        }
+
+        if (!state.adaptive.pendingPresents.empty() &&
+            fns.getPastPresentationTiming) {
+            constexpr uint32_t kMaxResults = 32;
+            constexpr uint32_t kMaxStages = 4;
+            std::array<VkPresentStageTimeEXT, kMaxResults * kMaxStages>
+                stageTimes{};
+            std::array<VkPastPresentationTimingEXT, kMaxResults> timings{};
+            for (uint32_t i = 0; i < kMaxResults; i++) {
+                timings[i].sType =
+                    VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT;
+                timings[i].presentStageCount = kMaxStages;
+                timings[i].pPresentStages = &stageTimes[i * kMaxStages];
+            }
+            VkPastPresentationTimingInfoEXT query{};
+            query.sType =
+                VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT;
+            query.swapchain = state.swapchain;
+            VkPastPresentationTimingPropertiesEXT resultProperties{};
+            resultProperties.sType =
+                VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT;
+            resultProperties.presentationTimingCount = kMaxResults;
+            resultProperties.pPresentationTimings = timings.data();
+            const VkResult queryResult = fns.getPastPresentationTiming(
+                fns.device, &query, &resultProperties);
+            if (queryResult != VK_SUCCESS && queryResult != VK_INCOMPLETE) {
+                if (!state.adaptive.timingErrorLogged) {
+                    state.adaptive.timingErrorLogged = true;
+                    logLine("%s present timing: query failed (%d)\n", TAG,
+                        static_cast<int>(queryResult));
+                }
+            } else {
+                for (uint32_t i = 0;
+                     i < resultProperties.presentationTimingCount; i++) {
+                    const auto& entry = timings[i];
+                    if (entry.presentId == 0)
+                        continue;
+                    auto pendingIt = std::find_if(
+                        state.adaptive.pendingPresents.begin(),
+                        state.adaptive.pendingPresents.end(),
+                        [&](const auto& item) {
+                            return item.first == entry.presentId;
+                        });
+                    if (pendingIt == state.adaptive.pendingPresents.end())
+                        continue;
+                    if (!entry.reportComplete)
+                        continue;
+                    const uint64_t submitted = steadyNs(pendingIt->second);
+                    uint64_t queueEnd{};
+                    uint64_t dequeued{};
+                    uint64_t firstPixelOut{};
+                    uint64_t firstPixelVisible{};
+                    for (uint32_t sIdx = 0;
+                         sIdx < entry.presentStageCount && sIdx < kMaxStages;
+                         sIdx++) {
+                        const auto& stage = entry.pPresentStages[sIdx];
+                        if (!stage.time)
+                            continue;
+                        switch (stage.stage) {
+                            case VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT:
+                                queueEnd = stage.time;
+                                break;
+                            case VK_PRESENT_STAGE_REQUEST_DEQUEUED_BIT_EXT:
+                                dequeued = stage.time;
+                                break;
+                            case VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT:
+                                firstPixelOut = stage.time;
+                                break;
+                            case VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT:
+                                firstPixelVisible = stage.time;
+                                break;
+                            default:
+                                break;
+                        }
+                    }
+                    struct StageCandidate {
+                        VkPresentStageFlagsEXT stage;
+                        uint64_t raw;
+                    };
+                    const std::array<StageCandidate, 4> candidates{{
+                        { VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT,
+                            firstPixelVisible },
+                        { VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_OUT_BIT_EXT,
+                            firstPixelOut },
+                        { VK_PRESENT_STAGE_REQUEST_DEQUEUED_BIT_EXT, dequeued },
+                        { VK_PRESENT_STAGE_QUEUE_OPERATIONS_END_BIT_EXT,
+                            queueEnd }
+                    }};
+                    std::array<bool, 4> valid{};
+                    std::array<uint64_t, 4> monotonicTimes{};
+                    for (size_t c = 0; c < candidates.size(); c++) {
+                        const auto& candidate = candidates[c];
+                        if (!candidate.raw)
+                            continue;
+                        uint64_t monotonic{};
+                        if (!convertPresentStageTime(state, fns,
+                                entry.timeDomain, entry.timeDomainId,
+                                candidate.stage, candidate.raw, &monotonic)) {
+                            continue;
+                        }
+                        if (monotonic < submitted ||
+                            monotonic - submitted >= 10ULL * 1000 * 1000 * 1000) {
+                            continue;
+                        }
+                        valid[c] = true;
+                        monotonicTimes[c] = monotonic;
+                    }
+                    bool recorded = false;
+                    VkPresentStageFlagsEXT chosenStage{};
+                    uint64_t chosenRaw{};
+                    double chosenLatencyMs{};
+                    for (size_t c = 0; c < candidates.size(); c++) {
+                        if (!valid[c])
+                            continue;
+                        // A later stage cannot complete before an earlier
+                        // stage that reported a valid timestamp.
+                        bool ordered = true;
+                        for (size_t later = c + 1; later < candidates.size();
+                             later++) {
+                            if (valid[later] &&
+                                monotonicTimes[later] > monotonicTimes[c]) {
+                                ordered = false;
+                                break;
+                            }
+                        }
+                        if (!ordered)
+                            continue;
+                        chosenStage = candidates[c].stage;
+                        chosenRaw = candidates[c].raw;
+                        chosenLatencyMs =
+                            (static_cast<double>(monotonicTimes[c]) -
+                             static_cast<double>(submitted)) / 1e6;
+                        recorded = true;
+                        break;
+                    }
+                    if (!state.adaptive.timingStageLogged && chosenRaw) {
+                        state.adaptive.timingStageLogged = true;
+                        logLine("%s present timing sample: id=%llu "
+                            "domain=%d#%llu stage=0x%x raw=%llu "
+                            "queue_end=%llu dequeued=%llu pixel_out=%llu "
+                            "visible=%llu latency=%.3f ms\n", TAG,
+                            static_cast<unsigned long long>(entry.presentId),
+                            static_cast<int>(entry.timeDomain),
+                            static_cast<unsigned long long>(entry.timeDomainId),
+                            static_cast<unsigned>(chosenStage),
+                            static_cast<unsigned long long>(chosenRaw),
+                            static_cast<unsigned long long>(queueEnd),
+                            static_cast<unsigned long long>(dequeued),
+                            static_cast<unsigned long long>(firstPixelOut),
+                            static_cast<unsigned long long>(firstPixelVisible),
+                            chosenLatencyMs);
+                    }
+                    if (recorded) {
+                        state.adaptive.presentLatencies.push_back(chosenLatencyMs);
+                        if (g_benchmark.recorder)
+                            g_benchmark.recorder->observePresentLatency(
+                                chosenLatencyMs);
+                    }
+                    state.adaptive.pendingPresents.erase(pendingIt);
+                }
+            }
+        }
+        while (state.adaptive.pendingPresents.size() > 64)
+            state.adaptive.pendingPresents.pop_front();
+        return;
+    }
+
+    if (swapInfo && swapInfo->presentWait2 && fns.presentWait2 &&
+        fns.waitForPresent2) {
+        const auto now = std::chrono::steady_clock::now();
+        while (!state.adaptive.pendingPresents.empty()) {
+            const auto [id, submitted] = state.adaptive.pendingPresents.front();
+            VkPresentWait2InfoKHR waitInfo{};
+            waitInfo.sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR;
+            waitInfo.presentId = id;
+            waitInfo.timeout = 0;
+            const VkResult result =
+                fns.waitForPresent2(fns.device, state.swapchain, &waitInfo);
+            if (result == VK_TIMEOUT)
+                break;
+            if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+                const double latencyMs =
+                    std::chrono::duration<double, std::milli>(
+                        now - submitted).count();
+                state.adaptive.presentLatencies.push_back(latencyMs);
+                if (g_benchmark.recorder)
+                    g_benchmark.recorder->observePresentLatency(latencyMs);
+            }
+            state.adaptive.pendingPresents.pop_front();
+        }
+        while (state.adaptive.pendingPresents.size() > 8)
+            state.adaptive.pendingPresents.pop_front();
+        return;
+    }
+
     if (!fns.presentId || !fns.waitForPresent || state.failed)
         return;
     const auto now = std::chrono::steady_clock::now();
@@ -1809,7 +2799,8 @@ bool ensureOverlayPath(
         if (!fns.createCommandPool || !fns.allocateCommandBuffers ||
             !fns.beginCommandBuffer || !fns.endCommandBuffer ||
             !fns.queueSubmit || !fns.createFence ||
-            !fns.waitForFences || !fns.resetFences)
+            !fns.waitForFences || !fns.resetFences ||
+            !fns.setLoaderData)
             return false;
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -1824,7 +2815,9 @@ bool ensureOverlayPath(
         alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         alloc.commandBufferCount = 1;
         if (fns.allocateCommandBuffers(fns.device, &alloc,
-                &state.overlayCmd) != VK_SUCCESS) {
+                &state.overlayCmd) != VK_SUCCESS ||
+            !state.overlayCmd ||
+            fns.setLoaderData(fns.device, state.overlayCmd) != VK_SUCCESS) {
             fns.destroyCommandPool(fns.device, state.overlayPool, nullptr);
             state.overlayPool = {};
             state.overlayCmd = {};
@@ -1922,7 +2915,13 @@ VkResult presentOverlayOnly(
     submit.pCommandBuffers = &cmd;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &done;
-    if (fns.queueSubmit(queue, 1, &submit, state.overlayFence) != VK_SUCCESS)
+    VkResult overlaySubmitResult{};
+    {
+        openfg_layer::OptionalQueueLock queueLock;
+        overlaySubmitResult = fns.queueSubmit(
+            queue, 1, &submit, state.overlayFence);
+    }
+    if (overlaySubmitResult != VK_SUCCESS)
         return presentNext(fns, queue, presentInfo, nextPresent);
     state.overlayFencePending = true;
 
@@ -2130,6 +3129,15 @@ VkResult present(
     }
     state->wasActive = true;
 
+    if (state->paced) {
+        const VkResult pacedResult = state->paced->waitIdle();
+        if (pacedResult != VK_SUCCESS && pacedResult != VK_SUBOPTIMAL_KHR &&
+            activeConfig().debug) {
+            logLine("%s paced present failed: %d\n", TAG,
+                static_cast<int>(pacedResult));
+        }
+    }
+
     state->device = fns.device;
     state->fns = &fns;
     state->swapchain = swapchain;
@@ -2159,8 +3167,11 @@ VkResult present(
     }
     if (config.presentTiming && !state->timingLogged) {
         state->timingLogged = true;
-        logLine("%s present timing: %s (id=%d wait=%p)\n", TAG,
-            fns.presentId ? "enabled" : "unsupported",
+        logLine("%s present timing: ext=%d legacy=%d wait2=%d "
+            "(id=%d wait=%p)\n", TAG,
+            static_cast<int>(fns.presentTimingExt),
+            static_cast<int>(fns.presentId),
+            static_cast<int>(fns.presentWait2),
             static_cast<int>(fns.presentId),
             reinterpret_cast<void*>(fns.waitForPresent));
     }
@@ -2253,7 +3264,7 @@ VkResult present(
         bool initialized{false};
         const auto initStart = std::chrono::steady_clock::now();
         try {
-            initialized = initializeState(*state, fns, swapInfo, live);
+            initialized = initializeState(*state, fns, swapInfo, live, queue);
         } catch (const std::exception& exception) {
             setError(*state, std::string("backend initialization failed: ") + exception.what());
         }
@@ -2269,14 +3280,30 @@ VkResult present(
     }
     maybeWriteStatus(*state, config, live);
 
+    const uint32_t mostFrames = std::min(
+        state->multiplier - 1, openfg::kMaxInterpolatedFrames);
+    if (!live.latencyGovernor)
+        state->adaptive.governor.reset();
     if (state->fencePending) {
+        const bool fenceReady = !fns.getFenceStatus ||
+            fns.getFenceStatus(fns.device, state->fence) != VK_NOT_READY;
+        if (live.latencyGovernor &&
+            (state->adaptive.lastGenerated > 0 || fenceReady)) {
+            const bool changed = state->adaptive.governor.observe(
+                !fenceReady, mostFrames);
+            if (changed && config.debug) {
+                logLine("%s governor: level %u, max generated %u%s\n", TAG,
+                    state->adaptive.governor.level(),
+                    state->adaptive.governor.limit(mostFrames),
+                    fenceReady ? "" : " (late fence)");
+            }
+        }
         // Real frames come first: while the GPU is still on the last frame's
         // work, this one is shown as it is, and the next generates nothing,
         // since it would interpolate across a frame the layer never saw.
         // The overlay is drawn in the copy path below, so keep waiting while
         // it is visible; otherwise skipped frames would make it flash.
-        if (!live.overlay &&
-            fns.getFenceStatus(fns.device, state->fence) == VK_NOT_READY) {
+        if (!live.overlay && !fenceReady) {
             const auto plan = openfg_layer::resolvePacing(
                 state->displayRefresh, live.fillFps, live.maxPresentedFps,
                 live.multiplier, live.targetFps, live.capped);
@@ -2299,8 +3326,8 @@ VkResult present(
             state->overlayFencePending))
         return presentNext(fns, queue, presentInfo, nextPresent);
 
-    const uint32_t mostFrames = std::min(
-        state->multiplier - 1, openfg::kMaxInterpolatedFrames);
+    const uint32_t allowedFrames = live.latencyGovernor
+        ? state->adaptive.governor.limit(mostFrames) : mostFrames;
     const openfg_layer::PacingPlan pacing = openfg_layer::resolvePacing(
         state->displayRefresh, live.fillFps, live.maxPresentedFps,
         live.multiplier, live.targetFps, live.capped);
@@ -2309,7 +3336,7 @@ VkResult present(
     uint32_t requestedCount = 0;
     if (fillTarget > 0.0) {
         const uint32_t desired = fillCount(
-            state->adaptive, fillTarget, mostFrames);
+            state->adaptive, fillTarget, allowedFrames);
         if (afterSkip) {
             // The skipped pair cannot be interpolated; carry a bounded amount
             // of the missed target into the next pair instead of losing it.
@@ -2318,7 +3345,7 @@ VkResult present(
             requestedCount = desired;
         }
     } else {
-        requestedCount = afterSkip ? 0 : mostFrames;
+        requestedCount = afterSkip ? 0 : allowedFrames;
     }
     const uint32_t appImage = presentInfo->pImageIndices[0];
     if (appImage >= state->imageSync.size())
@@ -2328,20 +3355,40 @@ VkResult present(
     // Never block inside present: on Wayland a blocking acquire consumes the
     // events the application's own event loop is waiting for. Use timeout 0
     // and generate as many frames as the swapchain can hand out right now.
+    // Hidden swapchain images that the application's acquire path already
+    // handed to the layer are consumed first so they are not stranded.
     std::array<uint32_t, openfg::kMaxInterpolatedFrames> generatedIndices{};
+    std::array<VkSemaphore, openfg::kMaxInterpolatedFrames> generatedAcquire{};
     uint32_t generatedCount{};
-    for (uint32_t i = 0; i < requestedCount; i++) {
-        const VkResult acquireResult = fns.acquireNextImage(
-            fns.device, swapchain, 0, imageSync.acquire[i], VK_NULL_HANDLE,
-            &generatedIndices[i]);
+    while (generatedCount < requestedCount) {
+        openfg_layer::ReservedImage reserved;
+        if (!openfg_layer::takeReservedImage(swapchain, reserved))
+            break;
+        if (reserved.index >= swapInfo.images.size() ||
+            !reserved.acquireSemaphore)
+            continue;
+        generatedIndices[generatedCount] = reserved.index;
+        generatedAcquire[generatedCount] = reserved.acquireSemaphore;
+        generatedCount++;
+    }
+    for (uint32_t slot = generatedCount; slot < requestedCount; slot++) {
+        VkResult acquireResult{};
+        {
+            openfg_layer::OptionalQueueLock queueLock;
+            acquireResult = fns.acquireNextImage(
+                fns.device, swapchain, 0, imageSync.acquire[slot], VK_NULL_HANDLE,
+                &generatedIndices[slot]);
+        }
         if (acquireResult != VK_SUCCESS && acquireResult != VK_SUBOPTIMAL_KHR)
             break;
-        if (generatedIndices[i] >= swapInfo.images.size())
+        if (generatedIndices[slot] >= swapInfo.images.size())
             break;
-        generatedCount++;
+        generatedAcquire[slot] = imageSync.acquire[slot];
+        generatedCount = slot + 1;
     }
     if (generatedCount < requestedCount && fillTarget > 0.0)
         state->adaptive.fillPacer.returnCredit(requestedCount - generatedCount);
+    state->adaptive.lastGenerated = generatedCount;
     // With none to insert the frame is still copied: the next one is
     // interpolated from it.
     state->adaptive.statusGenerated += generatedCount;
@@ -2401,13 +3448,28 @@ VkResult present(
     sourceSubmit.pCommandBuffers = &state->sourceCmd;
     sourceSubmit.signalSemaphoreCount = 2;
     sourceSubmit.pSignalSemaphores = sourceSignals;
-    if (fns.queueSubmit(queue, 1, &sourceSubmit,
-            generatedCount == 0 ? state->fence : VK_NULL_HANDLE) != VK_SUCCESS) {
+    VkResult sourceSubmitResult{};
+    {
+        openfg_layer::OptionalQueueLock queueLock;
+        sourceSubmitResult = fns.queueSubmit(queue, 1, &sourceSubmit,
+            generatedCount == 0 ? state->fence : VK_NULL_HANDLE);
+    }
+    if (sourceSubmitResult != VK_SUCCESS) {
         setError(*state, "failed to submit source copy");
         return presentNext(fns, queue, presentInfo, nextPresent);
     }
     state->fencePending = generatedCount == 0;
     const auto sourceEnd = std::chrono::steady_clock::now();
+
+    openfg_layer::PacedPresentExtras pacedExtras;
+    const bool pacedRequested = openfg_layer::pacedPresentRequested();
+    const bool pacedInfoSupported = pacedRequested &&
+        openfg_layer::parsePacedPresentExtras(presentInfo, pacedExtras);
+    const bool paceEligible = pacedRequested && generatedCount > 0 &&
+        pacedInfoSupported && !config.presentTiming && !fns.presentId &&
+        !state->failed;
+    bool usePacedSequence = paceEligible && generatedCount > 1;
+    openfg_layer::PacedPresentJob pacedJob;
 
     uint64_t generatedSync = sourceSync;
     try {
@@ -2417,12 +3479,24 @@ VkResult present(
             state->context->acquire();
             generatedSync++;
 
+            // A present semaphore must stay tied to the swapchain image it
+            // was presented with until that image is re-acquired. Hidden
+            // swapchain images and application-visible indices progress
+            // independently, so index this semaphore by the generated image,
+            // not by the application's current image.
+            if (generatedIndices[i] >= state->imageSync.size()) {
+                setError(*state, "generated image index out of range");
+                break;
+            }
+            ImageSync& generatedSyncState =
+                state->imageSync[generatedIndices[i]];
+
             recordCopy(fns, state->destinationCmds[i],
                 state->destination, i,
                 swapInfo.images[generatedIndices[i]], 0,
                 swapInfo.extent, false, true, state->overlay);
 
-            VkSemaphore copyWaits[2]{ imageSync.acquire[i], state->sync };
+            VkSemaphore copyWaits[2]{ generatedAcquire[i], state->sync };
             uint64_t copyWaitValues[2]{ 0, generatedSync };
 
             VkTimelineSemaphoreSubmitInfo copyTimeline{};
@@ -2447,22 +3521,34 @@ VkResult present(
             copySubmit.commandBufferCount = 1;
             copySubmit.pCommandBuffers = &state->destinationCmds[i];
             copySubmit.signalSemaphoreCount = 1;
-            copySubmit.pSignalSemaphores = &imageSync.copyDone[i];
+            copySubmit.pSignalSemaphores = &generatedSyncState.copyDone[0];
             const bool last = (i + 1 == generatedCount);
-            if (fns.queueSubmit(queue, 1, &copySubmit, last ? state->fence : VK_NULL_HANDLE)
-                    != VK_SUCCESS) {
+            VkResult copySubmitResult{};
+            {
+                openfg_layer::OptionalQueueLock queueLock;
+                copySubmitResult = fns.queueSubmit(queue, 1, &copySubmit,
+                    last ? state->fence : VK_NULL_HANDLE);
+            }
+            if (copySubmitResult != VK_SUCCESS) {
                 setError(*state, "failed to submit generated frame copy");
                 break;
             }
             if (last)
                 state->fencePending = true;
 
+            if (usePacedSequence) {
+                pacedJob.entries[pacedJob.count++] = {
+                    generatedSyncState.copyDone[0], generatedIndices[i], {}
+                };
+                continue;
+            }
+
             VkPresentInfoKHR generatedPresent = *presentInfo;
             // The application's pNext chains describe its own present (IDs,
             // damage regions, modes); they do not apply to inserted frames.
             generatedPresent.pNext = nullptr;
             generatedPresent.waitSemaphoreCount = 1;
-            generatedPresent.pWaitSemaphores = &imageSync.copyDone[i];
+            generatedPresent.pWaitSemaphores = &generatedSyncState.copyDone[0];
             generatedPresent.swapchainCount = 1;
             generatedPresent.pSwapchains = &swapchain;
             generatedPresent.pImageIndices = &generatedIndices[i];
@@ -2492,15 +3578,105 @@ VkResult present(
     bench.sample.generated = generatedCount;
     state->adaptive.reportGenerated += generatedCount;
 
+    // A failed copy/generation cannot leave already-copied generated images
+    // without a presentation; flush the submitted entries inline before the
+    // real frame and fall back to the synchronous path.
+    if (usePacedSequence &&
+        (state->failed || pacedJob.count != generatedCount)) {
+        for (uint32_t i = 0; i < pacedJob.count; i++) {
+            VkPresentInfoKHR flush{};
+            flush.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+            flush.waitSemaphoreCount = 1;
+            flush.pWaitSemaphores = &pacedJob.entries[i].wait;
+            flush.swapchainCount = 1;
+            flush.pSwapchains = &swapchain;
+            flush.pImageIndices = &pacedJob.entries[i].imageIndex;
+            (void)presentNext(fns, queue, &flush, nextPresent);
+        }
+        pacedJob.count = 0;
+        usePacedSequence = false;
+    }
+
     VkPresentInfoKHR originalPresent = *presentInfo;
     originalPresent.waitSemaphoreCount = 1;
     originalPresent.pWaitSemaphores = &imageSync.sourceDone;
     uint64_t appPresentId{};
     const auto copyEnd = std::chrono::steady_clock::now();
-    const VkResult originalResult = presentNext(
-        fns, queue, &originalPresent, nextPresent, &appPresentId);
-    if (appPresentId)
-        state->adaptive.pendingPresents.emplace_back(appPresentId, layerStart);
+    VkResult originalResult = VK_SUCCESS;
+    bool pacedSequenceSubmitted = false;
+    if (usePacedSequence) {
+        double holdMs = pacedHoldOverrideMs();
+        if (!(holdMs > 0.0)) {
+            const double frameMs = state->adaptive.intervalMs > 0.0
+                ? state->adaptive.intervalMs : 16.67;
+            holdMs = frameMs / static_cast<double>(generatedCount + 1);
+        }
+        holdMs = std::clamp(holdMs, 0.5, 25.0);
+        pacedJob.entries[pacedJob.count++] = {
+            imageSync.sourceDone, presentInfo->pImageIndices[0], pacedExtras
+        };
+        pacedJob.holdMs = holdMs;
+        pacedJob.holdBeforeFirst = false;
+        if (!state->paced) {
+            state->paced = std::make_unique<openfg_layer::PacedPresenter>(
+                nextPresent, queue, swapchain);
+            if (config.debug) {
+                logLine("%s paced present: first deferred sequence "
+                    "(%u presents), hold %.2f ms\n", TAG,
+                    pacedJob.count, holdMs);
+            }
+        }
+        state->paced->submit(pacedJob);
+        if (presentInfo->pResults)
+            presentInfo->pResults[0] = VK_SUCCESS;
+        originalResult = VK_SUCCESS;
+        pacedSequenceSubmitted = true;
+    }
+    const bool paceRealFrame = !pacedSequenceSubmitted &&
+        paceEligible && !state->failed && generatedCount == 1;
+    if (pacedRequested && generatedCount > 0 && !paceRealFrame &&
+        !pacedSequenceSubmitted && !state->paced &&
+        !state->pacedFallbackLogged && config.debug) {
+        state->pacedFallbackLogged = true;
+        logLine("%s paced present fallback: pNext=%p pResults=%p "
+            "infoSupported=%d timing=%d presentId=%d failed=%d\n", TAG,
+            presentInfo->pNext, reinterpret_cast<void*>(presentInfo->pResults),
+            pacedInfoSupported, config.presentTiming, fns.presentId,
+            state->failed);
+    }
+    if (paceRealFrame) {
+        double holdMs = pacedHoldOverrideMs();
+        if (!(holdMs > 0.0)) {
+            const double frameMs = state->adaptive.intervalMs > 0.0
+                ? state->adaptive.intervalMs : 16.67;
+            holdMs = frameMs / 2.0;
+        }
+        holdMs = std::clamp(holdMs, 0.5, 25.0);
+        if (!state->paced) {
+            state->paced = std::make_unique<openfg_layer::PacedPresenter>(
+                nextPresent, queue, swapchain);
+            if (config.debug) {
+                logLine("%s paced present: first deferred real frame, "
+                    "hold %.2f ms\n", TAG, holdMs);
+            }
+        }
+        openfg_layer::PacedPresentJob job;
+        job.entries[0] = {
+            imageSync.sourceDone, presentInfo->pImageIndices[0], pacedExtras
+        };
+        job.count = 1;
+        job.holdMs = holdMs;
+        job.holdBeforeFirst = true;
+        state->paced->submit(job);
+        if (presentInfo->pResults)
+            presentInfo->pResults[0] = VK_SUCCESS;
+        originalResult = VK_SUCCESS;
+    } else if (!pacedSequenceSubmitted) {
+        originalResult = presentNext(
+            fns, queue, &originalPresent, nextPresent, &appPresentId);
+        if (appPresentId)
+            state->adaptive.pendingPresents.emplace_back(appPresentId, layerStart);
+    }
     const auto presentEnd = std::chrono::steady_clock::now();
 
     auto& path = state->adaptive;

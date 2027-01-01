@@ -28,10 +28,14 @@ the static-UI mask):
 | ffx performance | 0.48 | 33.00 | 31.80 | 21.17 | 45.48 | 1.951 |
 
 Ten 1440p GravityMark reference-frame triples (local raw captures, not
-committed) give 22.39 dB for masked flow vs 21.95 dB for masked FFX; with the
-mask disabled, flow is 23.85 dB vs 23.12 dB. A full-resolution LK pass added
-after the FFX block-to-dense expansion was prototyped and rejected: it gave
-at most +0.03 dB on pan for +0.35–0.40 ms, so it was removed.
+committed) gave 22.39 dB for masked flow vs 21.95 dB for masked FFX; with the
+mask disabled, flow was 23.85 dB vs 23.12 dB. Those captures led to the
+static-UI mask gradient-consistency fix (Dec 2026 local recheck): on a new
+1440p GravityMark set masked flow is 24.94 dB against 24.95 dB unmasked, and
+on twelve 720p triples the masked flow score recovered from 29.20 to
+30.28 dB. A full-resolution LK pass added after the FFX block-to-dense
+expansion was prototyped and rejected: it gave at most +0.03 dB on pan for
++0.35–0.40 ms, so it was removed.
 
 ## FidelityFX suite
 

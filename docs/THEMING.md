@@ -18,8 +18,8 @@ edit and share. Nothing in a theme file can run code or affect the game.
 OpenFG reads the themes folder with the same config directory as `conf.toml`.
 In the control panel, **In-game overlay → Theme** lists available themes;
 use **Refresh** after adding a file and **Folder…** to open the directory.
-The preview box uses the theme's `background` and `text` colors immediately;
-the `graph` color appears in the in-game frame-time line graph.
+The live preview uses the theme's `background`, `text` and `graph` colors
+immediately, including the graphed line when `graph` is selected.
 
 ## File format
 

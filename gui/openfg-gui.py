@@ -33,14 +33,21 @@ from openfg_config import (
     save_config_to,
 )
 from openfg_scaler import (
+    build_gamescope_args,
     build_scaler_args,
+    effective_scaler_filter,
+    gamescope_backend_status,
+    gamescope_launch_env,
+    gamescope_wrapper_path,
     parse_crop,
     parse_size,
+    resolve_scaler_backend,
     run_scaler_check,
     scaler_model_details,
     scaler_path,
 )
 from openfg_shared import (
+    build_overlay_preview,
     config_path,
     config_stamp,
     control_path as shared_control_path,
@@ -68,7 +75,7 @@ from openfg_shared import (
 )
 
 APP_NAME = "OpenFG Control"
-VERSION = "0.1.0-preview1"
+VERSION = "0.2.0"
 
 OVERLAY_ITEMS = (
     ("fps", "FPS summary",
@@ -76,7 +83,12 @@ OVERLAY_ITEMS = (
     ("real_fps", "Real FPS", "Application/real frame rate"),
     ("gen_fps", "Generated FPS", "Inserted/interpolated frame rate"),
     ("frametime", "Frame time", "Real frame interval in milliseconds"),
+    ("p50", "p50 frame time", "Rolling median real frame time"),
+    ("p95", "p95 frame time", "Rolling 95th-percentile real frame time"),
     ("p99", "p99 frame time", "Rolling 99th-percentile real frame time"),
+    ("jitter", "Frame jitter", "Rolling frame-interval jitter in ms"),
+    ("ratio", "Effective ratio",
+     "Presented/app rate ratio and generated percentage"),
     ("low1", "1% low", "Rolling 1% low FPS"),
     ("low01", "0.1% low", "Rolling 0.1% low FPS"),
     ("mode", "Mode", "Multiplier, generator, quality, pacing and video-safe"),
@@ -173,19 +185,11 @@ QListWidget#nav::item:selected {
     border: 1px solid #2e4359;
 }
 QGroupBox {
-    background-color: #1a1f26;
-    border: 1px solid #2b333d;
-    border-radius: 8px;
-    margin-top: 16px;
-    padding: 14px 12px 12px 12px;
+    background: transparent;
+    border: none;
+    margin-top: 9px;
+    padding: 16px 12px 12px 12px;
     font-weight: 600;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 12px;
-    padding: 0 6px;
-    color: #aab3bf;
 }
 QLabel { background: transparent; }
 QCheckBox { background: transparent; spacing: 8px; }
@@ -560,6 +564,350 @@ class FillTargetRow(QtWidgets.QWidget):
             self.changed.emit()
 
 
+OVERLAY_PIXEL_GLYPHS = {
+    '0': (14, 17, 19, 21, 25, 17, 14),
+    '1': (4, 12, 4, 4, 4, 4, 14),
+    '2': (14, 17, 1, 2, 4, 8, 31),
+    '3': (31, 2, 4, 2, 1, 17, 14),
+    '4': (2, 6, 10, 18, 31, 2, 2),
+    '5': (31, 16, 30, 1, 1, 17, 14),
+    '6': (6, 8, 16, 30, 17, 17, 14),
+    '7': (31, 1, 2, 4, 8, 8, 8),
+    '8': (14, 17, 17, 14, 17, 17, 14),
+    '9': (14, 17, 17, 15, 1, 2, 12),
+    '+': (0, 4, 4, 31, 4, 4, 0),
+    '=': (0, 0, 31, 0, 31, 0, 0),
+    'A': (14, 17, 17, 31, 17, 17, 17),
+    'B': (30, 17, 17, 30, 17, 17, 30),
+    'C': (14, 17, 16, 16, 16, 17, 14),
+    'D': (30, 17, 17, 17, 17, 17, 30),
+    'E': (31, 16, 16, 30, 16, 16, 31),
+    'H': (17, 17, 17, 31, 17, 17, 17),
+    'I': (14, 4, 4, 4, 4, 4, 14),
+    'J': (7, 2, 2, 2, 2, 18, 12),
+    'K': (17, 18, 20, 24, 20, 18, 17),
+    'L': (16, 16, 16, 16, 16, 16, 31),
+    'M': (17, 27, 21, 21, 17, 17, 17),
+    'N': (17, 25, 21, 19, 17, 17, 17),
+    'P': (30, 17, 17, 30, 16, 16, 16),
+    'Q': (14, 17, 17, 17, 21, 18, 13),
+    'R': (30, 17, 17, 30, 20, 18, 17),
+    'S': (15, 16, 16, 14, 1, 1, 30),
+    'T': (31, 4, 4, 4, 4, 4, 4),
+    'U': (17, 17, 17, 17, 17, 17, 14),
+    'V': (17, 17, 17, 17, 17, 10, 4),
+    'W': (17, 17, 17, 21, 21, 21, 10),
+    'X': (17, 17, 10, 4, 10, 17, 17),
+    'Y': (17, 17, 10, 4, 4, 4, 4),
+    'Z': (31, 1, 2, 4, 8, 16, 31),
+    'O': (14, 17, 17, 17, 17, 17, 14),
+    'F': (31, 16, 16, 30, 16, 16, 16),
+    'G': (14, 17, 16, 23, 17, 17, 15),
+    'a': (0, 0, 14, 1, 15, 17, 15),
+    'b': (16, 16, 30, 17, 17, 17, 30),
+    'c': (0, 0, 14, 16, 16, 16, 14),
+    'd': (1, 1, 13, 19, 17, 19, 13),
+    'e': (0, 0, 14, 17, 31, 16, 14),
+    'f': (6, 9, 8, 28, 8, 8, 8),
+    'g': (0, 0, 15, 17, 15, 1, 14),
+    'h': (16, 16, 22, 25, 17, 17, 17),
+    'i': (4, 0, 12, 4, 4, 4, 14),
+    'j': (2, 0, 6, 2, 2, 18, 12),
+    'k': (16, 16, 18, 20, 24, 20, 18),
+    'l': (12, 4, 4, 4, 4, 4, 14),
+    'm': (0, 0, 26, 21, 21, 21, 21),
+    'n': (0, 0, 22, 25, 17, 17, 17),
+    'o': (0, 0, 14, 17, 17, 17, 14),
+    'p': (0, 0, 30, 17, 30, 16, 16),
+    'q': (0, 0, 15, 17, 15, 1, 1),
+    'r': (0, 0, 22, 25, 16, 16, 16),
+    's': (0, 0, 15, 16, 14, 1, 30),
+    't': (8, 8, 28, 8, 8, 9, 6),
+    'u': (0, 0, 17, 17, 17, 19, 13),
+    'v': (0, 0, 17, 17, 17, 10, 4),
+    'w': (0, 0, 17, 17, 21, 21, 10),
+    'x': (0, 0, 17, 10, 4, 10, 17),
+    'y': (0, 0, 17, 17, 15, 1, 14),
+    'z': (0, 0, 31, 2, 4, 8, 31),
+    '.': (0, 0, 0, 0, 0, 6, 6),
+    ':': (0, 6, 6, 0, 6, 6, 0),
+    '-': (0, 0, 0, 31, 0, 0, 0),
+    '/': (1, 1, 2, 4, 8, 16, 16),
+    '(': (2, 4, 8, 8, 8, 4, 2),
+    ')': (8, 4, 2, 2, 2, 4, 8),
+    '%': (24, 25, 2, 4, 8, 19, 3),
+    '|': (4, 4, 4, 4, 4, 4, 4),
+}
+
+OVERLAY_COMPACT_GLYPHS = {
+    'A': (2, 5, 7, 5, 5), 'B': (6, 5, 6, 5, 6),
+    'C': (3, 4, 4, 4, 3), 'D': (6, 5, 5, 5, 6),
+    'E': (7, 4, 6, 4, 7), 'F': (7, 4, 6, 4, 4),
+    'G': (3, 4, 5, 5, 3), 'H': (5, 5, 7, 5, 5),
+    'I': (7, 2, 2, 2, 7), 'J': (1, 1, 1, 5, 2),
+    'K': (5, 5, 6, 5, 5), 'L': (4, 4, 4, 4, 7),
+    'M': (5, 7, 7, 5, 5), 'N': (5, 7, 5, 5, 5),
+    'O': (2, 5, 5, 5, 2), 'P': (6, 5, 6, 4, 4),
+    'Q': (2, 5, 5, 6, 3), 'R': (6, 5, 6, 5, 5),
+    'S': (3, 4, 2, 1, 6), 'T': (7, 2, 2, 2, 2),
+    'U': (5, 5, 5, 5, 7), 'V': (5, 5, 5, 5, 2),
+    'W': (5, 5, 7, 7, 5), 'X': (5, 5, 2, 5, 5),
+    'Y': (5, 5, 2, 2, 2), 'Z': (7, 1, 2, 4, 7),
+    '0': (7, 5, 5, 5, 7), '1': (2, 6, 2, 2, 7),
+    '2': (7, 1, 7, 4, 7), '3': (7, 1, 3, 1, 7),
+    '4': (5, 5, 7, 1, 1), '5': (7, 4, 7, 1, 7),
+    '6': (7, 4, 7, 5, 7), '7': (7, 1, 2, 2, 2),
+    '8': (7, 5, 7, 5, 7), '9': (7, 5, 7, 1, 7),
+    '.': (0, 0, 0, 0, 2), ':': (0, 2, 0, 2, 0),
+    '+': (0, 2, 7, 2, 0), '-': (0, 0, 7, 0, 0),
+    '=': (0, 7, 0, 7, 0), '/': (1, 1, 2, 4, 4),
+    '(': (1, 2, 2, 2, 1), ')': (4, 2, 2, 2, 4),
+    '%': (5, 1, 2, 4, 5), '|': (2, 2, 2, 2, 2),
+}
+
+
+class GroupBox(QtWidgets.QGroupBox):
+    """Group box with the title embedded in the top border, TUI-style."""
+
+    def paintEvent(self, _event) -> None:
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        metrics = self.fontMetrics()
+        top = max(9.0, metrics.height() / 2.0)
+        rect = QtCore.QRectF(
+            0.5, top + 0.5, max(1.0, self.width() - 1.0),
+            max(1.0, self.height() - top - 1.0))
+        panel = QtGui.QColor("#1a1f26")
+        border = QtGui.QColor("#2b333d")
+        path = QtGui.QPainterPath()
+        path.addRoundedRect(rect, 8.0, 8.0)
+        painter.fillPath(path, panel)
+        pen = QtGui.QPen(border)
+        pen.setWidthF(1.0)
+        painter.setPen(pen)
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.drawPath(path)
+
+        title = self.title()
+        if title:
+            height = metrics.height()
+            width = metrics.horizontalAdvance(title)
+            x = 18.0
+            y = top - height / 2.0
+            gap = 6.0
+            # Open a gap in the top border around the title. The top half of
+            # the text sits over the page background and the bottom half over
+            # the panel, so there is no boxed background around the title.
+            painter.fillRect(
+                QtCore.QRectF(x - gap, y, width + 2.0 * gap, height / 2.0),
+                QtGui.QColor("#12161b"))
+            painter.fillRect(
+                QtCore.QRectF(x - gap, top, width + 2.0 * gap, height / 2.0),
+                panel)
+            painter.setPen(QtGui.QColor("#aab3bf"))
+            painter.drawText(
+                QtCore.QRectF(x, y, width + 2.0, height),
+                QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, title)
+        painter.end()
+
+
+class OverlayPreview(QtWidgets.QWidget):
+    """Mock game frame painting the selected overlay layout live."""
+
+    def __init__(self, parent=None, minimum_height: int = 220):
+        super().__init__(parent)
+        self.model = None
+        self.setMinimumHeight(minimum_height)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding,
+                           QtWidgets.QSizePolicy.Fixed)
+        self.setToolTip(
+            "Live preview of the overlay: position, margin, opacity, scale, "
+            "font, detail, items, single-line mode, theme colors and graph.")
+
+    def set_model(self, model: dict) -> None:
+        self.model = model
+        self.update()
+
+    @staticmethod
+    def _color(rgba, opacity: float) -> QtGui.QColor:
+        alpha = int(round(rgba[3] * opacity))
+        return QtGui.QColor(rgba[0], rgba[1], rgba[2],
+                            max(0, min(255, alpha)))
+
+    def paintEvent(self, _event) -> None:
+        painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing, False)
+        rect = self.rect()
+        width = max(1, rect.width())
+        height = max(1, rect.height())
+        gradient = QtGui.QLinearGradient(0, 0, width, height)
+        gradient.setColorAt(0.0, QtGui.QColor("#203040"))
+        gradient.setColorAt(0.55, QtGui.QColor("#141d27"))
+        gradient.setColorAt(1.0, QtGui.QColor("#0a0f14"))
+        painter.fillRect(rect, gradient)
+        # A simple high-contrast scene helps check opacity and panel contrast.
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QColor(255, 255, 255, 14))
+        painter.drawEllipse(QtCore.QRectF(width * 0.08, height * 0.12,
+                                          height * 0.55, height * 0.55))
+        painter.setBrush(QtGui.QColor(120, 190, 255, 26))
+        scene = QtGui.QPolygonF([
+            QtCore.QPointF(0, height),
+            QtCore.QPointF(0, height * 0.72),
+            QtCore.QPointF(width * 0.28, height * 0.48),
+            QtCore.QPointF(width * 0.52, height * 0.70),
+            QtCore.QPointF(width * 0.78, height * 0.42),
+            QtCore.QPointF(width, height * 0.68),
+            QtCore.QPointF(width, height),
+        ])
+        painter.drawPolygon(scene)
+        painter.setBrush(QtGui.QColor(0, 0, 0, 55))
+        painter.drawRect(0, int(height * 0.86), width, height)
+        painter.setPen(QtGui.QColor(255, 255, 255, 48))
+        font = QtGui.QFont(self.font())
+        font.setPointSize(9)
+        painter.setFont(font)
+        painter.drawText(10, 18, "Game frame preview")
+
+        model = self.model
+        if not model:
+            painter.end()
+            return
+        lines = model["text"].split("\n") if model["text"] else []
+        if not lines and not model["graph"]:
+            painter.setPen(QtGui.QColor(230, 235, 240))
+            painter.drawText(rect, QtCore.Qt.AlignCenter,
+                             "No overlay items selected")
+            painter.end()
+            return
+
+        scale = model["size"] or 2
+        compact = model["font"] == "compact"
+        glyph_width, glyph_height = (3, 5) if compact else (5, 7)
+        columns = max((len(line) for line in lines), default=0)
+        advance = (glyph_width + 1) * scale
+        line_step = (glyph_height + 1) * scale
+        text_inner_width = (
+            (columns * (glyph_width + 1) - 1) * scale
+            if columns > 0 else 0)
+        text_inner_height = (
+            (len(lines) * glyph_height + (len(lines) - 1)) * scale
+            if lines else 0)
+        graph = bool(model["graph"])
+        graph_height = 12 * scale if graph else 0
+        graph_width = max(text_inner_width, 60 * scale) if graph else 0
+        inner_width = max(text_inner_width, graph_width)
+        gap = 2 * scale if graph and text_inner_height > 0 else 0
+        padding = 2 * scale
+        panel_width = inner_width + 2 * padding
+        panel_height = 2 * padding + text_inner_height + gap + graph_height
+        if panel_width <= 0 or panel_height <= 0:
+            painter.end()
+            return
+
+        # Shrink the panel uniformly when all items (or a long single line)
+        # exceed the preview bounds, so the whole layout remains visible
+        # instead of being clipped by the widget edge.
+        fit = 1.0
+        max_width = max(1.0, width - 8.0)
+        max_height = max(1.0, height - 8.0)
+        if panel_width > max_width:
+            fit = min(fit, max_width / panel_width)
+        if panel_height > max_height:
+            fit = min(fit, max_height / panel_height)
+        fit = max(0.01, fit)
+        logical_width = max(1, int(width / fit))
+        logical_height = max(1, int(height / fit))
+
+        auto_margin = glyph_height * scale
+        margin = model["margin"] if model["margin"] > 0 else auto_margin
+        margin_x = min(margin, max(0, (logical_width - panel_width) // 2))
+        margin_y = min(margin, max(0, (logical_height - panel_height) // 2))
+        position = model["position"]
+        x = margin_x
+        y = margin_y
+        if "center" in position:
+            x = max(0, (logical_width - panel_width) // 2)
+            if "middle" in position:
+                y = max(0, (logical_height - panel_height) // 2)
+            elif "bottom" in position:
+                y = max(0, logical_height - panel_height - margin_y)
+        else:
+            if "right" in position:
+                x = max(0, logical_width - panel_width - margin_x)
+            if "middle" in position:
+                y = max(0, (logical_height - panel_height) // 2)
+            elif "bottom" in position:
+                y = max(0, logical_height - panel_height - margin_y)
+
+        opacity = model["opacity"] / 100.0
+        theme = model["theme"]
+        background = self._color(theme["background"], opacity)
+        text_color = self._color(theme["text"], opacity)
+        graph_color = self._color(theme["graph"], opacity)
+        painter.save()
+        painter.scale(fit, fit)
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(background)
+        painter.drawRect(x, y, panel_width, panel_height)
+
+        glyphs = (OVERLAY_COMPACT_GLYPHS if compact
+                  else OVERLAY_PIXEL_GLYPHS)
+        painter.setBrush(text_color)
+        for line_index, line in enumerate(lines):
+            for index, character in enumerate(line):
+                if character == " ":
+                    continue
+                key = character.upper() if compact else character
+                rows = glyphs.get(key)
+                if rows is None:
+                    continue
+                origin_x = x + padding + index * advance
+                origin_y = y + padding + line_index * line_step
+                for row_index, bits in enumerate(rows):
+                    for col in range(glyph_width):
+                        if not (bits >> (glyph_width - 1 - col)) & 1:
+                            continue
+                        painter.drawRect(
+                            origin_x + col * scale,
+                            origin_y + row_index * scale,
+                            scale, scale)
+        if graph:
+            graph_top = y + padding + text_inner_height + gap
+            graph_columns = max(1, graph_width // scale)
+            rows_count = 12
+            history = model.get("history") or []
+            sample_count = min(len(history), graph_columns)
+            if sample_count > 0:
+                first = len(history) - sample_count
+                visible = history[first:]
+                min_ms = min(visible)
+                max_ms = max(visible)
+                value_range = max_ms - min_ms
+                first_column = graph_columns - sample_count
+                pen = QtGui.QPen(graph_color)
+                pen.setWidth(max(1, scale // 2))
+                painter.setPen(pen)
+                previous = None
+                for index, value in enumerate(visible):
+                    norm = ((value - min_ms) / value_range
+                            if value_range > 0.001 else 0.0)
+                    norm = max(0.0, min(1.0, norm))
+                    row = int(round(norm * (rows_count - 1)))
+                    point_x = (x + padding +
+                               (first_column + index) * scale + scale // 2)
+                    point_y = (graph_top +
+                               (rows_count - 1 - row) * scale + scale // 2)
+                    point = QtCore.QPoint(point_x, point_y)
+                    if previous is None:
+                        painter.drawPoint(point)
+                    else:
+                        painter.drawLine(previous, point)
+                    previous = point
+        painter.restore()
+        painter.end()
+
+
 class ProfileOverlayFields(QtWidgets.QWidget):
     """Compact overlay layout/theme editor embedded in the profile dialog."""
 
@@ -632,7 +980,21 @@ class ProfileOverlayFields(QtWidgets.QWidget):
             items_grid.addWidget(check, index // 3, index % 3)
             self.item_checks[item_id] = check
         layout.addLayout(items_grid)
+        self.preview = OverlayPreview(self, minimum_height=180)
+        layout.addWidget(self.preview)
+        for combo in (self.position, self.size, self.font, self.detail,
+                      self.theme):
+            combo.currentIndexChanged.connect(self._update_preview)
+        self.margin.valueChanged.connect(self._update_preview)
+        self.opacity.valueChanged.connect(self._update_preview)
+        self.single_line.toggled.connect(self._update_preview)
+        for check in self.item_checks.values():
+            check.toggled.connect(self._update_preview)
         self.set_values(config)
+
+    def _update_preview(self):
+        if hasattr(self, "preview"):
+            self.preview.set_model(build_overlay_preview(self.values()))
 
     def set_values(self, config: dict):
         self.position.setCurrentIndex(max(0, self.position.findData(
@@ -654,6 +1016,7 @@ class ProfileOverlayFields(QtWidgets.QWidget):
         selected = set(config.get("overlay_items", ["fps", "mode", "state"]))
         for item_id, check in self.item_checks.items():
             check.setChecked(item_id in selected)
+        self._update_preview()
 
     def values(self) -> dict:
         items = [
@@ -893,7 +1256,7 @@ class ProfileDialog(QtWidgets.QDialog):
         self.video_panel.setVisible(video_on)
         self.video_mode.toggled.connect(self.video_panel.setVisible)
 
-        overlay_group = QtWidgets.QGroupBox("Overlay layout and theme")
+        overlay_group = GroupBox("Overlay layout and theme")
         overlay_group_layout = QtWidgets.QVBoxLayout(overlay_group)
         overlay_group_layout.addWidget(hint(
             "Per-game overlay layout, items and user-made theme. Theme files "
@@ -1133,16 +1496,18 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         self.binary = scaler_path()
         self.launched_pid = None
         self.log_path = None
+        self.launched_backend = "standalone"
         self.setWindowTitle("Launch openfg-scaler")
-        self.resize(620, 520)
+        self.resize(620, 560)
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(8)
         layout.addWidget(hint(
-            "openfg-scaler is the separate capture/upscale companion app. "
-            "It captures a window through the desktop portal and presents "
-            "it as a fullscreen click-through overlay. After Launch, choose "
-            "the game window in the portal prompt. The settings below are "
+            "Gamescope runs the game inside a nested Gamescope session and "
+            "upscales in the compositor; enter the game command below. The "
+            "standalone overlay captures a window through the desktop portal "
+            "and presents a fullscreen click-through overlay; after Launch, "
+            "choose the game window in the portal prompt. Settings below are "
             "passed explicitly from Control; use Save to keep them for "
             "future command-line launches."))
         self.mode_label = QtWidgets.QLabel("")
@@ -1154,6 +1519,30 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
 
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.backend = QtWidgets.QComboBox()
+        for value, label in (
+            ("auto", "Auto · Standalone overlay"),
+            ("gamescope", "Gamescope compositor (developer prototype)"),
+            ("standalone", "Standalone overlay · PipeWire"),
+        ):
+            self.backend.addItem(label, value)
+        _set_combo_data(self.backend,
+                        str(self.settings.get("scaler_backend", "auto")))
+        self.backend.setToolTip(
+            "Backend for this launch. Auto uses the standalone PipeWire "
+            "overlay; Gamescope is a parked developer-only prototype that "
+            "needs a patched Gamescope build.")
+        form.addRow("Backend:", self.backend)
+
+        self.game_command = QtWidgets.QLineEdit("")
+        self.game_command.setPlaceholderText(
+            "game executable and arguments, e.g. vkcube --width 1280 --height 720")
+        self.game_command.setToolTip(
+            "Command to run inside Gamescope (required for the Gamescope "
+            "backend). For Steam launch options, put the wrapper before "
+            "%command% instead: openfg-scaler-gamescope ... -- %command%")
+        form.addRow("Game command:", self.game_command)
+
         self.source = QtWidgets.QComboBox()
         self.source.addItem("Game window · PipeWire portal", "window")
         self.source.addItem("Monitor · PipeWire portal", "monitor")
@@ -1243,10 +1632,46 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         layout.addLayout(buttons)
 
         self.source.currentIndexChanged.connect(self._source_changed)
+        self.backend.currentIndexChanged.connect(self._backend_changed)
         self.input_size.textChanged.connect(self._input_changed)
         self._output_manual = False
         self._scale = self._model_scale()
         self._sync_output()
+        self._source_changed()
+        self._backend_changed()
+
+    def _current_settings(self) -> dict:
+        settings = dict(self.settings)
+        if hasattr(self, "backend"):
+            settings["scaler_backend"] = self.backend.currentData()
+        return settings
+
+    def _backend_changed(self):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
+        is_gamescope = backend == "gamescope"
+        if hasattr(self, "game_command"):
+            self.game_command.setEnabled(is_gamescope)
+        if hasattr(self, "source"):
+            self.source.setEnabled(not is_gamescope)
+        if hasattr(self, "binary_label"):
+            if is_gamescope:
+                wrapper = gamescope_wrapper_path()
+                if wrapper:
+                    self.binary_label.setText(
+                        f"Gamescope wrapper: {short_path(Path(wrapper))}")
+                else:
+                    self.binary_label.setText(
+                        "Gamescope wrapper not found. Build/install "
+                        "openfg-scaler-gamescope or set "
+                        "OPENFG_GAMESCOPE_SCALER.")
+            elif self.binary:
+                self.binary_label.setText(
+                    f"Executable: {short_path(Path(self.binary))}")
+            else:
+                self.binary_label.setText(
+                    "openfg-scaler was not found. Build or install OpenFG "
+                    "first.")
         self._source_changed()
         self._update_mode_label()
 
@@ -1266,32 +1691,38 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         return scale if scale in (2, 3, 4) else 2
 
     def _update_mode_label(self):
-        if self.settings.get("scaler_neural_enabled"):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
+        backend_text = ("Gamescope compositor" if backend == "gamescope"
+                        else "standalone PipeWire overlay")
+        if settings.get("scaler_neural_enabled"):
             filter_value = str(
-                self.settings.get("scaler_filter", "hybrid") or "hybrid")
+                settings.get("scaler_filter", "hybrid") or "hybrid")
             if filter_value.startswith("plugin:"):
                 plugin = find_plugin("upscaler", filter_value[7:])
                 if plugin:
                     self.mode_label.setText(
-                        f"Mode: plugin {plugin['name']} ({plugin['id']}) · "
-                        "external framework (CPU RGBA8 bridge)")
+                        f"Backend: {backend_text} · Mode: plugin "
+                        f"{plugin['name']} ({plugin['id']}) · external "
+                        "framework (CPU RGBA8 bridge)")
                     self.mode_label.setStyleSheet(
                         "color:#e6e8eb; background:#1a1f26; "
                         "border:1px solid #2b333d; border-radius:6px; "
                         "padding:7px 9px;")
                 else:
                     self.mode_label.setText(
-                        "Mode: external upscaler plugin requested, but it is "
-                        "not installed. Import it in Control or switch the "
-                        "opt-in off for EASU+RCAS.")
+                        "Backend: %s · Mode: external upscaler plugin "
+                        "requested, but it is not installed. Import it in "
+                        "Control or switch the opt-in off for EASU+RCAS."
+                        % backend_text)
                     self.mode_label.setStyleSheet(
                         "color:#e06c75; background:#1a1f26; "
                         "border:1px solid #3a2b2d; border-radius:6px; "
                         "padding:7px 9px;")
                 return
             details = scaler_model_details(
-                str(self.settings.get("scaler_model", "")),
-                str(self.settings.get("scaler_gate", "")))
+                str(settings.get("scaler_model", "")),
+                str(settings.get("scaler_gate", "")))
             needs_gate = filter_value == "hybrid"
             if details["model_exists"] and (
                     not needs_gate or details["gate_exists"]):
@@ -1299,24 +1730,24 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                 scale_text = f"{scale}x" if scale else "scale unknown"
                 label = "neural hybrid" if needs_gate else "native spatial"
                 self.mode_label.setText(
-                    f"Mode: {label} ({scale_text}) · "
-                    f"{details['name'] or 'custom model'}")
+                    f"Backend: {backend_text} · Mode: {label} ({scale_text}) "
+                    f"· {details['name'] or 'custom model'}")
                 self.mode_label.setStyleSheet(
                     "color:#e6e8eb; background:#1a1f26; "
                     "border:1px solid #2b333d; border-radius:6px; "
                     "padding:7px 9px;")
             else:
                 self.mode_label.setText(
-                    "Mode: native neural requested, but the model or gate "
-                    "file is missing. Choose a package in Control or switch "
-                    "the opt-in off for EASU+RCAS.")
+                    f"Backend: {backend_text} · Mode: native neural requested, "
+                    "but the model or gate file is missing. Choose a package "
+                    "in Control or switch the opt-in off for EASU+RCAS.")
                 self.mode_label.setStyleSheet(
                     "color:#e06c75; background:#1a1f26; "
                     "border:1px solid #3a2b2d; border-radius:6px; "
                     "padding:7px 9px;")
         else:
             filter_value = str(
-                self.settings.get("scaler_filter", "easu+rcas") or "easu+rcas")
+                settings.get("scaler_filter", "easu+rcas") or "easu+rcas")
             if filter_value not in ("easu", "easu+rcas", "passthrough"):
                 filter_value = "easu+rcas"
             label = {
@@ -1325,7 +1756,8 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                 "passthrough": "passthrough reference",
             }.get(filter_value, filter_value)
             self.mode_label.setText(
-                f"Mode: {label} · no neural model loaded (opt-in is off)")
+                f"Backend: {backend_text} · Mode: {label} · no neural model "
+                "loaded (opt-in is off)")
             self.mode_label.setStyleSheet(
                 "color:#e6e8eb; background:#1a1f26; "
                 "border:1px solid #2b333d; border-radius:6px; "
@@ -1352,14 +1784,23 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         self._sync_output()
 
     def _source_changed(self):
-        pipewire = self.source.currentData() != "test"
+        settings = self._current_settings()
+        gamescope = resolve_scaler_backend(settings) == "gamescope"
+        is_test = self.source.currentData() == "test"
+        pipewire = not is_test and not gamescope
         self.crop.setEnabled(pipewire)
-        self.fullscreen.setEnabled(pipewire)
-        if not pipewire:
+        self.fullscreen.setEnabled(gamescope or not is_test)
+        if is_test and not gamescope:
             self._output_manual = False
             self._sync_output()
 
     def _geometry(self):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
+        if backend == "gamescope":
+            ok, reason = gamescope_backend_status(settings)
+            if not ok:
+                raise ValueError(reason)
         input_w, input_h = parse_size(
             self.input_size.text(), "input size")
         input_size = f"{input_w}x{input_h}"
@@ -1367,10 +1808,11 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
             self.output_size.text(), "output size")
         output_size = f"{output_w}x{output_h}"
         crop = (parse_crop(self.crop.text())
-                if self.source.currentData() != "test" else "")
-        if self.settings.get("scaler_neural_enabled"):
+                if backend != "gamescope" and
+                self.source.currentData() != "test" else "")
+        if settings.get("scaler_neural_enabled"):
             filter_value = str(
-                self.settings.get("scaler_filter", "hybrid") or "hybrid")
+                settings.get("scaler_filter", "hybrid") or "hybrid")
             if filter_value.startswith("plugin:"):
                 if find_plugin("upscaler", filter_value[7:]) is None:
                     raise ValueError(
@@ -1378,8 +1820,8 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
                         "Import it in Control or disable the opt-in.")
                 return input_size, output_size, crop
             details = scaler_model_details(
-                str(self.settings.get("scaler_model", "")),
-                str(self.settings.get("scaler_gate", "")))
+                str(settings.get("scaler_model", "")),
+                str(settings.get("scaler_gate", "")))
             if not details["model_exists"]:
                 raise ValueError(
                     "Neural upscaling is enabled, but the model file is "
@@ -1398,12 +1840,13 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         return input_size, output_size, crop
 
     def _check_setup(self):
+        settings = self._current_settings()
         try:
             self._geometry()
         except ValueError as error:
             QtWidgets.QMessageBox.warning(self, "Check setup", str(error))
             return
-        ok, text = run_scaler_check(self.settings)
+        ok, text = run_scaler_check(settings)
         box = QtWidgets.QMessageBox(self)
         box.setWindowTitle("Scaler setup check")
         box.setIcon(QtWidgets.QMessageBox.Information if ok
@@ -1414,40 +1857,73 @@ class ScalerLaunchDialog(QtWidgets.QDialog):
         box.exec()
 
     def _launch(self):
+        settings = self._current_settings()
+        backend = resolve_scaler_backend(settings)
         try:
             input_size, output_size, crop = self._geometry()
         except ValueError as error:
             QtWidgets.QMessageBox.warning(self, "Launch scaler", str(error))
             return
-        if not self.binary:
-            QtWidgets.QMessageBox.warning(
-                self, "Launch scaler",
-                "openfg-scaler was not found. Build or install OpenFG first.")
-            return
-        source = self.source.currentData()
-        args = build_scaler_args(
-            self.settings, source=source,
-            capture="monitor" if source == "monitor" else "window",
-            input_size=input_size, output_size=output_size, crop=crop,
-            fullscreen=self.fullscreen.isChecked(), gpu=self.gpu.text(),
-            test=False)
+        env = None
+        if backend == "gamescope":
+            executable = gamescope_wrapper_path()
+            if not executable:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler",
+                    "Gamescope wrapper was not found. Build or install "
+                    "openfg-scaler-gamescope first.")
+                return
+            command_text = self.game_command.text().strip()
+            if not command_text:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler",
+                    "Enter the game command to run inside Gamescope, for "
+                    "example: vkcube --width 1280 --height 720")
+                return
+            try:
+                args = build_gamescope_args(
+                    settings, input_size=input_size,
+                    output_size=output_size,
+                    fullscreen=self.fullscreen.isChecked(),
+                    game_command=command_text)
+            except ValueError as error:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler", str(error))
+                return
+            env = gamescope_launch_env()
+        else:
+            executable = self.binary
+            if not executable:
+                QtWidgets.QMessageBox.warning(
+                    self, "Launch scaler",
+                    "openfg-scaler was not found. Build or install OpenFG "
+                    "first.")
+                return
+            source = self.source.currentData()
+            args = build_scaler_args(
+                settings, source=source,
+                capture="monitor" if source == "monitor" else "window",
+                input_size=input_size, output_size=output_size, crop=crop,
+                fullscreen=self.fullscreen.isChecked(), gpu=self.gpu.text(),
+                test=False)
         log_path = state_dir() / "openfg" / "scaler.log"
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(log_path, "a", encoding="utf-8") as log:
                 log.write(f"\n--- start {time.strftime('%Y-%m-%d %H:%M:%S')} "
-                          f"{self.binary} {' '.join(args)} ---\n")
+                          f"{shlex.join([executable, *args])} ---\n")
                 proc = subprocess.Popen(
-                    [self.binary, *args], stdin=subprocess.DEVNULL,
+                    [executable, *args], stdin=subprocess.DEVNULL,
                     stdout=log, stderr=subprocess.STDOUT,
-                    start_new_session=True)
+                    start_new_session=True, env=env)
         except OSError as error:
             QtWidgets.QMessageBox.warning(
                 self, "Launch scaler",
-                f"Cannot launch {self.binary}: {error}")
+                f"Cannot launch {executable}: {error}")
             return
         self.launched_pid = proc.pid
         self.log_path = log_path
+        self.launched_backend = backend
         self.accept()
 
 
@@ -1828,7 +2304,7 @@ class MainWindow(QtWidgets.QMainWindow):
         home_page.addWidget(self.summary)
 
         # Games picker and stored list
-        games_group = QtWidgets.QGroupBox("Games")
+        games_group = GroupBox("Games")
         games_layout = QtWidgets.QVBoxLayout(games_group)
         games_layout.addWidget(hint(
             "Click Pick game window, then click the running game or Vulkan "
@@ -1901,7 +2377,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh_games_list()
 
         # Presets
-        presets = QtWidgets.QGroupBox("Presets")
+        presets = GroupBox("Presets")
         preset_layout = QtWidgets.QGridLayout(presets)
         preset_layout.setHorizontalSpacing(8)
         preset_layout.setVerticalSpacing(8)
@@ -1948,7 +2424,7 @@ class MainWindow(QtWidgets.QMainWindow):
         home_page.addWidget(presets)
 
         # Frame generation settings
-        settings = QtWidgets.QGroupBox("Frame generation")
+        settings = GroupBox("Frame generation")
         settings_layout = QtWidgets.QVBoxLayout(settings)
         form = QtWidgets.QFormLayout()
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.ExpandingFieldsGrow)
@@ -2060,7 +2536,7 @@ class MainWindow(QtWidgets.QMainWindow):
         frame_page.addWidget(settings)
 
         # Companion scaler baseline (separate standalone app; no model needed)
-        scaler_baseline = QtWidgets.QGroupBox(
+        scaler_baseline = GroupBox(
             "Companion scaler baseline · EASU + RCAS")
         scaler_baseline_layout = QtWidgets.QVBoxLayout(scaler_baseline)
         scaler_baseline_layout.addWidget(hint(
@@ -2071,6 +2547,22 @@ class MainWindow(QtWidgets.QMainWindow):
         baseline_form = QtWidgets.QFormLayout()
         baseline_form.setFieldGrowthPolicy(
             QtWidgets.QFormLayout.ExpandingFieldsGrow)
+        self.scaler_backend = QtWidgets.QComboBox()
+        for value, label in (
+            ("auto", "Auto · Standalone overlay"),
+            ("gamescope", "Gamescope compositor (developer prototype)"),
+            ("standalone", "Standalone overlay · PipeWire"),
+        ):
+            self.scaler_backend.addItem(label, value)
+        _set_combo_data(self.scaler_backend,
+                        str(self.config.get("scaler_backend", "auto")))
+        self.scaler_backend.setToolTip(
+            "Where the upscaler runs. Auto uses the standalone PipeWire "
+            "overlay, which captures the game window and presents a "
+            "fullscreen click-through overlay. Gamescope is a parked "
+            "developer-only prototype that requires a patched Gamescope "
+            "build and launches the game inside its own session.")
+        baseline_form.addRow("Backend:", self.scaler_backend)
         self.scaler_baseline_filter = QtWidgets.QComboBox()
         for value, label in (
             ("easu+rcas", "EASU + RCAS (recommended baseline)"),
@@ -2125,7 +2617,7 @@ class MainWindow(QtWidgets.QMainWindow):
         upscaler_page.addWidget(scaler_baseline)
 
         # Neural upscaling is a separate, explicit opt-in.
-        neural_group = QtWidgets.QGroupBox(
+        neural_group = GroupBox(
             "Neural upscaling · experimental opt-in")
         neural_layout = QtWidgets.QVBoxLayout(neural_group)
         neural_layout.setSpacing(8)
@@ -2327,7 +2819,7 @@ class MainWindow(QtWidgets.QMainWindow):
         upscaler_page.addWidget(neural_group)
 
         # External framework plugins and import management
-        plugins_group = QtWidgets.QGroupBox("External frameworks and plugins")
+        plugins_group = GroupBox("External frameworks and plugins")
         plugins_layout = QtWidgets.QVBoxLayout(plugins_group)
         plugins_layout.addWidget(hint(
             "Plugins are shared libraries implementing the documented OpenFG "
@@ -2384,7 +2876,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._update_scaler_model_status)
 
         # In-game overlay customization
-        overlay_group = QtWidgets.QGroupBox("In-game overlay")
+        overlay_group = GroupBox("In-game overlay")
         overlay_layout = QtWidgets.QVBoxLayout(overlay_group)
         overlay_layout.setSpacing(8)
         self.overlay = QtWidgets.QCheckBox(
@@ -2509,8 +3001,10 @@ class MainWindow(QtWidgets.QMainWindow):
             items_grid.addWidget(check, index // 3, index % 3)
             self.overlay_item_checks[item_id] = check
         overlay_layout.addLayout(items_grid)
-        self.overlay_preview = hint("")
+        self.overlay_preview = OverlayPreview()
         overlay_layout.addWidget(self.overlay_preview)
+        self.overlay_preview_caption = hint("")
+        overlay_layout.addWidget(self.overlay_preview_caption)
         overlay_actions = QtWidgets.QHBoxLayout()
         self.apply_overlay_button = QtWidgets.QPushButton(
             "Apply layout to active game")
@@ -2547,7 +3041,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_overlay_preview()
 
         # Activation gate
-        gate = QtWidgets.QGroupBox("Activation gate")
+        gate = GroupBox("Activation gate")
         gate_layout = QtWidgets.QVBoxLayout(gate)
         self.gate_enabled = QtWidgets.QCheckBox("Enable activation gate")
         self.gate_enabled.setStyleSheet(
@@ -2656,7 +3150,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.gate_enabled.toggled.connect(self._gate_toggled)
 
         # Video profile
-        video = QtWidgets.QGroupBox("Video profile")
+        video = GroupBox("Video profile")
         video_layout = QtWidgets.QGridLayout(video)
         video_layout.addWidget(hint(
             "Vulkan video players (mpv --vo=gpu-next --gpu-api=vulkan, VLC "
@@ -2706,7 +3200,7 @@ class MainWindow(QtWidgets.QMainWindow):
         frame_page.addWidget(video)
 
         # Benchmarking and logs
-        diagnostics = QtWidgets.QGroupBox("Benchmarking and logs")
+        diagnostics = GroupBox("Benchmarking and logs")
         diagnostics_layout = QtWidgets.QVBoxLayout(diagnostics)
         self.debug = QtWidgets.QCheckBox(
             "Debug logging (per-frame layer log)")
@@ -2814,7 +3308,7 @@ class MainWindow(QtWidgets.QMainWindow):
         diagnostics_page.addWidget(diagnostics)
 
         # Live OSD and global hotkeys
-        live = QtWidgets.QGroupBox("Live OSD and hotkeys")
+        live = GroupBox("Live OSD and hotkeys")
         live_layout = QtWidgets.QVBoxLayout(live)
         live_layout.addWidget(hint(
             "OpenFG OSD is a small translucent always-on-top helper that "
@@ -3293,6 +3787,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _collect_scaler(self) -> dict:
         neural = self.scaler_neural_enabled.isChecked()
         return {
+            "scaler_backend": self.scaler_backend.currentData(),
             "scaler_neural_enabled": neural,
             "scaler_filter": (
                 self.scaler_framework.currentData() if neural
@@ -3315,6 +3810,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not hasattr(self, "scaler_neural_enabled"):
             return
         c = self.config
+        if hasattr(self, "scaler_backend"):
+            _set_combo_data(self.scaler_backend,
+                            str(c.get("scaler_backend", "auto")))
         configured_filter = str(c.get("scaler_filter", "easu+rcas"))
         baseline_filter = configured_filter
         if baseline_filter not in ("easu", "easu+rcas", "passthrough"):
@@ -3375,9 +3873,12 @@ class MainWindow(QtWidgets.QMainWindow):
             mode = "native spatial .ofg"
         else:
             mode = "neural hybrid"
+        backend = resolve_scaler_backend(config)
+        backend_label = ("Gamescope compositor" if backend == "gamescope"
+                         else "standalone overlay")
         box.setText(
-            f"Setup test passed for {mode}." if ok else
-            f"Setup test failed for {mode}.")
+            f"Setup test passed for {mode} ({backend_label})." if ok else
+            f"Setup test failed for {mode} ({backend_label}).")
         box.setDetailedText(text)
         box.exec()
 
@@ -3387,9 +3888,14 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         log_text = (short_path(dialog.log_path)
                     if dialog.log_path is not None else "scaler.log")
-        self._set_status(
-            f"Launched openfg-scaler (pid {dialog.launched_pid}). Pick the "
-            f"game window in the portal prompt. Log: {log_text}")
+        if getattr(dialog, "launched_backend", "standalone") == "gamescope":
+            self._set_status(
+                f"Launched Gamescope scaler session (pid "
+                f"{dialog.launched_pid}). Log: {log_text}")
+        else:
+            self._set_status(
+                f"Launched openfg-scaler (pid {dialog.launched_pid}). Pick the "
+                f"game window in the portal prompt. Log: {log_text}")
 
     def _gate_toggled(self, checked: bool) -> None:
         if self._loading_gate:
@@ -4503,37 +5009,31 @@ class MainWindow(QtWidgets.QMainWindow):
             "Compact one-line preset applied to the preview. Use Apply "
             "layout to active game and/or Save to keep it.")
 
-    def _theme_preview_style(self) -> str:
-        background = "#0e1217"
-        text = "#e6e8eb"
-        theme_id = (self.overlay_theme.currentData()
-                    if hasattr(self, "overlay_theme") else "default")
-        if theme_id and theme_id != "default":
-            path = theme_path(theme_id)
-            parsed = parse_theme_file(path)
-
-            def css_color(value, fallback):
-                if not isinstance(value, str):
-                    return fallback
-                value = value.strip()
-                if re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-                    return value
-                if re.fullmatch(r"#[0-9a-fA-F]{8}", value):
-                    r = int(value[1:3], 16)
-                    g = int(value[3:5], 16)
-                    b = int(value[5:7], 16)
-                    a = int(value[7:9], 16) / 255.0
-                    return f"rgba({r}, {g}, {b}, {a:.3f})"
-                return fallback
-
-            background = css_color(parsed.get("background"), background)
-            text = css_color(parsed.get("text"), text)
-        return (
-            f"background:{background}; color:{text}; padding:7px 9px; "
-            "border:1px solid #2b333d; border-radius:6px;")
+    def _overlay_preview_config(self) -> dict:
+        items = [
+            item_id for item_id, _label, _tip in OVERLAY_ITEMS
+            if self.overlay_item_checks[item_id].isChecked()
+        ]
+        return {
+            "overlay_position": self.overlay_position.currentData()
+                or "bottom-left",
+            "overlay_margin": int(self.overlay_margin.value()),
+            "overlay_opacity": int(self.overlay_opacity.value()),
+            "overlay_size": int(self.overlay_size.currentData() or 0),
+            "overlay_font": self.overlay_font.currentData() or "pixel",
+            "overlay_detail": self.overlay_detail.currentData() or "normal",
+            "overlay_theme": self.overlay_theme.currentData() or "default",
+            "overlay_single_line": self.overlay_single_line.isChecked(),
+            "overlay_items": items,
+        }
 
     def _update_overlay_preview(self) -> None:
         if not hasattr(self, "overlay_preview"):
+            return
+        config = self._overlay_preview_config()
+        model = build_overlay_preview(config)
+        self.overlay_preview.set_model(model)
+        if not hasattr(self, "overlay_preview_caption"):
             return
         selected = [
             label for item_id, label, _tip in OVERLAY_ITEMS
@@ -4546,16 +5046,19 @@ class MainWindow(QtWidgets.QMainWindow):
         theme_text = self.overlay_theme.currentText()
         layout = ("single-line compact"
                   if self.overlay_single_line.isChecked() else "stacked")
+        theme_note = ""
+        theme_id = config["overlay_theme"]
+        if theme_id != "default" and not parse_theme_file(theme_path(theme_id)):
+            theme_note = " (not found/invalid; default palette)"
         if not selected:
             text = "No overlay items selected; choose at least one."
         else:
             text = (
                 f"{self.overlay_position.currentText()} · {size} · "
                 f"opacity {opacity}% · {font} · detail {detail.lower()} · "
-                f"{layout} · theme {theme_text}\n"
+                f"{layout} · theme {theme_text}{theme_note}\n"
                 f"Items ({len(selected)}): {', '.join(selected)}")
-        self.overlay_preview.setStyleSheet(self._theme_preview_style())
-        self.overlay_preview.setText(text)
+        self.overlay_preview_caption.setText(text)
 
     def apply_overlay_live(self) -> None:
         status = read_status()

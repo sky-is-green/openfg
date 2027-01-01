@@ -24,6 +24,15 @@ struct FileDescriptors {
     int syncFd;
 };
 
+/// Optional display-owned DMA-BUF images for pull-mode cross-GPU operation.
+/// When both descriptors are non-negative the backend allocates local images
+/// on the generator device and copies to/from these shared images on its own
+/// queue instead of exporting its own shared images.
+struct PullFds {
+    int sourceFd{-1};
+    int destinationFd{-1};
+};
+
 ///
 /// Open frame-generation backend.
 ///
@@ -65,7 +74,8 @@ public:
         bool videoSafe = false,
         vk::Format colorFormat = vk::Format::eR8G8B8A8Unorm,
         Generator generator = Generator::Flow,
-        HdrTransfer hdrTransfer = {}
+        HdrTransfer hdrTransfer = {},
+        PullFds pull = {}
     );
 
     [[nodiscard]] FileDescriptors exportFds() const;

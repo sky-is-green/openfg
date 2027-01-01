@@ -4,7 +4,10 @@ project(openfg
   DESCRIPTION "Open frame generation for Linux"
   LANGUAGES C CXX)
 
-set(OPENFG_VERSION "0.1.0-preview1")
+set(OPENFG_VERSION "0.2.0")
+
+option(OPENFG_INSTALL_GUI
+  "Install the optional Python GUI files, launchers and desktop entries" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,6 +49,7 @@ set(FFX_PASSES
   "ffx_prepare_luma:${FFX_SRC}/passes/ffx_opticalflow_prepare_luma_pass.glsl"
   "ffx_luminance_pyramid:${FFX_SRC}/passes/ffx_opticalflow_compute_luminance_pyramid_pass.glsl"
   "ffx_search:${FFX_SRC}/passes/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl"
+  "ffx_search_int16:${FFX_SRC}/passes/ffx_opticalflow_compute_optical_flow_advanced_pass_v5.glsl:-DAFMF_SAD_INT16=1"
   "ffx_filter:${FFX_SRC}/passes/ffx_opticalflow_filter_optical_flow_pass_v5.glsl"
   "ffx_scale:${FFX_SRC}/passes/ffx_opticalflow_scale_optical_flow_advanced_pass_v5.glsl"
   "ffx_scd_histogram:${FFX_SRC}/passes/ffx_opticalflow_generate_scd_histogram_pass.glsl"
@@ -54,11 +58,17 @@ foreach(pass ${FFX_PASSES})
   string(REPLACE ":" ";" fields "${pass}")
   list(GET fields 0 name)
   list(GET fields 1 source)
+  list(LENGTH fields field_count)
+  set(extra_define "")
+  if(field_count GREATER 2)
+    list(GET fields 2 extra_define)
+  endif()
   set(spv "${SHADER_BIN}/${name}.spv")
   add_custom_command(OUTPUT "${spv}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SHADER_BIN}"
     COMMAND "${GLSLANG_EXECUTABLE}" -V --target-env vulkan1.1 -S comp
             -DFFX_GPU=1 -DFFX_GLSL=1 -DFFX_OPTICALFLOW_OPTION_HDR_COLOR_INPUT=0
+            ${extra_define}
             "-I${FFX_SRC}" -o "${spv}" "${source}"
     DEPENDS "${source}" ${FFX_HEADERS}
     COMMENT "glslang ${name}")
@@ -119,6 +129,13 @@ target_include_directories(fg-lab PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(fg-lab PRIVATE openfg vkutil)
+
+add_executable(fg-cross-lab
+  "tools/fg-cross-lab/main.cpp")
+target_include_directories(fg-cross-lab PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(fg-cross-lab PRIVATE openfg vkutil)
 
 add_executable(scaler-gpu
   "tools/scaler-gpu/main.cpp"
@@ -228,6 +245,11 @@ add_executable(openfg-pacing-test "tests/pacing_test.cpp")
 target_link_libraries(openfg-pacing-test PRIVATE openfg-pacing)
 add_test(NAME pacing COMMAND openfg-pacing-test)
 
+add_executable(openfg-present-mode-test "tests/present_mode_test.cpp")
+target_include_directories(openfg-present-mode-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME present_mode COMMAND openfg-present-mode-test)
+
 add_executable(openfg-overlay-test
   "tests/overlay_test.cpp"
   "src/layer/overlay.cpp")
@@ -245,7 +267,147 @@ target_include_directories(openfg-gpu-probe PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg")
 target_link_libraries(openfg-gpu-probe PRIVATE openfg vkutil)
 
-install(TARGETS fg-lab scaler-gpu openfg-cli openfg-gpu-probe
+# Headless integration/validation smoke test. It renders a short sequence on a
+# VK_EXT_headless_surface swapchain with the Khronos validation layer below the
+# build-tree OpenFG layer. A unique manifest name keeps an installed implicit
+# OpenFG layer out of the stack; the test disables that manifest itself.
+set(OPENFG_TEST_LAYER_NAME "VK_LAYER_OPENFG_frame_generation_test")
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/VkLayer_OPENFG_frame_generation_test.json.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/VkLayer_OPENFG_frame_generation_test.json"
+  @ONLY)
+find_library(OPENFG_VULKAN_LOADER NAMES vulkan)
+if(OPENFG_VULKAN_LOADER)
+  add_executable(openfg-layer-headless-test
+    "tests/layer_headless_test.cpp")
+  target_include_directories(openfg-layer-headless-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty")
+  target_compile_definitions(openfg-layer-headless-test PRIVATE
+    OPENFG_TEST_LAYER_NAME="${OPENFG_TEST_LAYER_NAME}"
+    OPENFG_TEST_LAYER_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(openfg-layer-headless-test PRIVATE
+    "${OPENFG_VULKAN_LOADER}")
+  add_dependencies(openfg-layer-headless-test openfg-layer)
+  add_test(NAME layer_headless_srgb
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 24)
+  add_test(NAME layer_headless_unorm
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 0 --generator ffx --performance 1 --frames 24)
+  add_test(NAME layer_headless_mailbox
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --present-mode mailbox --generator blend
+            --performance 1 --frames 12)
+  add_test(NAME layer_headless_governor
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --min-source-fps 1 --latency-governor 1
+            --generator blend --performance 1 --frames 24)
+  add_test(NAME layer_headless_ffx_fast
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 16)
+  add_test(NAME layer_headless_inpaint
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 16)
+  add_test(NAME layer_headless_paced
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 20)
+  add_test(NAME layer_headless_paced_3x
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --multiplier 3
+            --frames 20)
+  add_test(NAME layer_headless_paced_4x
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --multiplier 4
+            --frames 20)
+  add_test(NAME layer_headless_multihyp_ffx
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1 --frames 16)
+  add_test(NAME layer_headless_multihyp_flow
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator flow --performance 0 --frames 16)
+  add_test(NAME layer_headless_flow_wide
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator flow --performance 0 --frames 16)
+  add_test(NAME layer_headless_flow_wide_perf
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator flow --performance 1 --frames 16)
+  add_test(NAME layer_headless_flow_occlusion
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator flow --performance 0 --frames 16)
+  add_test(NAME layer_headless_present_timing
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1
+            --present-timing 1 --frames 16)
+  add_test(NAME layer_headless_present_timing_wait2
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_layer_headless_test.sh"
+            "${CMAKE_CURRENT_BINARY_DIR}"
+            "$<TARGET_FILE:openfg-layer-headless-test>"
+            --srgb 1 --generator ffx --performance 1
+            --present-timing 1 --frames 16)
+  set_tests_properties(layer_headless_srgb layer_headless_unorm
+    layer_headless_mailbox layer_headless_governor layer_headless_ffx_fast
+    layer_headless_inpaint layer_headless_paced layer_headless_paced_3x
+    layer_headless_paced_4x layer_headless_multihyp_ffx
+    layer_headless_multihyp_flow layer_headless_flow_wide
+    layer_headless_flow_wide_perf layer_headless_flow_occlusion
+    layer_headless_present_timing layer_headless_present_timing_wait2
+    PROPERTIES SKIP_RETURN_CODE 77)
+  set_tests_properties(layer_headless_ffx_fast PROPERTIES
+    ENVIRONMENT "OPENFG_SAD_INT16=1;OPENFG_STATIC_BLOCK_SAD=16")
+  set_tests_properties(layer_headless_inpaint PROPERTIES
+    ENVIRONMENT "OPENFG_INPAINT=1")
+  set_tests_properties(layer_headless_paced PROPERTIES
+    ENVIRONMENT "OPENFG_PACED_PRESENT=1;OPENFG_PACED_HOLD_MS=2")
+  set_tests_properties(layer_headless_paced_3x layer_headless_paced_4x
+    PROPERTIES ENVIRONMENT "OPENFG_PACED_PRESENT=1;OPENFG_PACED_HOLD_MS=1")
+  set_tests_properties(layer_headless_multihyp_ffx
+    layer_headless_multihyp_flow PROPERTIES
+    ENVIRONMENT "OPENFG_FLOW_MULTIHYP=1")
+  set_tests_properties(layer_headless_flow_wide
+    layer_headless_flow_wide_perf PROPERTIES
+    ENVIRONMENT "OPENFG_FLOW_WIDE=1")
+  set_tests_properties(layer_headless_flow_occlusion PROPERTIES
+    ENVIRONMENT "OPENFG_OCCLUSION=1")
+  set_tests_properties(layer_headless_present_timing_wait2 PROPERTIES
+    ENVIRONMENT "OPENFG_PRESENT_API=wait2")
+endif()
+
+add_test(NAME cross_lab_pull
+  COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_fg_cross_test.sh"
+          "${CMAKE_CURRENT_BINARY_DIR}" "$<TARGET_FILE:fg-cross-lab>")
+set_tests_properties(cross_lab_pull PROPERTIES SKIP_RETURN_CODE 77)
+
+install(TARGETS fg-lab fg-cross-lab scaler-gpu openfg-cli openfg-gpu-probe
   openfg-gate-test RUNTIME DESTINATION bin)
 
 find_package(PkgConfig QUIET)
@@ -254,24 +416,55 @@ if(PkgConfig_FOUND)
   pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
   pkg_check_modules(DBUS QUIET IMPORTED_TARGET dbus-1)
   pkg_check_modules(WAYLAND QUIET IMPORTED_TARGET wayland-client)
+  pkg_check_modules(X11 QUIET IMPORTED_TARGET x11 xext)
+  pkg_check_modules(LIBDRM QUIET IMPORTED_TARGET libdrm)
   pkg_check_modules(NCNN QUIET IMPORTED_TARGET ncnn)
 endif()
 
-add_executable(openfg-scaler
-  "src/scaler/main.cpp"
+add_library(openfg-scaler-core STATIC
   "src/scaler/vulkan.cpp"
-  "src/scaler/capture/test_pattern.cpp"
-  "src/scaler/capture/raw_file.cpp"
   "src/scaler/gate/gate_features.cpp"
   "src/scaler/gate/gate_model.cpp"
   "src/scaler/gate/gate_selector.cpp"
   "src/scaler/upscale/easu.cpp"
   "src/scaler/upscale/hybrid.cpp"
   "src/scaler/upscale/neural.cpp"
-  "src/scaler/upscale/plugin_upscaler.cpp"
   "src/scaler/upscale/neural_tiled.cpp"
   "src/scaler/upscale/neural_vulkan.cpp"
-  "src/scaler/upscale/fsr1_constants.cpp"
+  "src/scaler/upscale/fsr1_constants.cpp")
+target_include_directories(openfg-scaler-core PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
+target_link_libraries(openfg-scaler-core PUBLIC openfg vkutil)
+set_target_properties(openfg-scaler-core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
+  PROPERTIES COMPILE_OPTIONS
+  "-Wno-unused-function;-Wno-ignored-qualifiers")
+
+option(OPENFG_BUILD_GAMESCOPE_PROTOTYPE
+  "Build the parked patched-Gamescope prototype library (developer-only)" OFF)
+if(OPENFG_BUILD_GAMESCOPE_PROTOTYPE)
+  add_library(openfg-gamescope-upscaler SHARED
+    "src/scaler/gamescope/gamescope_upscaler.cpp"
+    "src/scaler/upscale/plugin_upscaler.cpp")
+  target_include_directories(openfg-gamescope-upscaler PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
+  target_link_libraries(openfg-gamescope-upscaler PRIVATE
+    openfg-scaler-core openfg-config openfg vkutil ${CMAKE_DL_LIBS})
+  set_target_properties(openfg-gamescope-upscaler PROPERTIES
+    OUTPUT_NAME "openfg_gamescope_upscaler")
+endif()
+
+add_executable(openfg-scaler
+  "src/scaler/main.cpp"
+  "src/scaler/capture/test_pattern.cpp"
+  "src/scaler/capture/raw_file.cpp"
+  "src/scaler/upscale/plugin_upscaler.cpp"
   "src/scaler/present/pipeline.cpp"
   "src/scaler/present/presenter.cpp"
   "src/scaler/present/headless_presenter.cpp")
@@ -280,16 +473,18 @@ target_include_directories(openfg-scaler PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders")
-target_link_libraries(openfg-scaler PRIVATE openfg vkutil openfg-config ${CMAKE_DL_LIBS})
-set_source_files_properties("src/scaler/upscale/fsr1_constants.cpp"
-  PROPERTIES COMPILE_OPTIONS
-  "-Wno-unused-function;-Wno-ignored-qualifiers")
+target_link_libraries(openfg-scaler PRIVATE openfg-scaler-core openfg-config ${CMAKE_DL_LIBS})
 if(SDL3_FOUND)
   target_sources(openfg-scaler PRIVATE
     "src/scaler/present/sdl_presenter.cpp")
   target_link_libraries(openfg-scaler PRIVATE PkgConfig::SDL3)
   target_compile_definitions(openfg-scaler PRIVATE
     OPENFG_SCALER_HAVE_SDL3=1)
+  if(X11_FOUND)
+    target_link_libraries(openfg-scaler PRIVATE PkgConfig::X11)
+    target_compile_definitions(openfg-scaler PRIVATE
+      OPENFG_SCALER_HAVE_X11=1)
+  endif()
 endif()
 if(WAYLAND_FOUND)
   target_link_libraries(openfg-scaler PRIVATE PkgConfig::WAYLAND)
@@ -311,6 +506,11 @@ if(PIPEWIRE_FOUND AND DBUS_FOUND)
     PkgConfig::PIPEWIRE PkgConfig::DBUS)
   target_compile_definitions(openfg-scaler PRIVATE
     OPENFG_SCALER_HAVE_PIPEWIRE=1)
+  if(LIBDRM_FOUND)
+    target_link_libraries(openfg-scaler PRIVATE PkgConfig::LIBDRM)
+    target_compile_definitions(openfg-scaler PRIVATE
+      OPENFG_SCALER_HAVE_DRM_SYNCOBJ=1)
+  endif()
 endif()
 install(TARGETS openfg-scaler RUNTIME DESTINATION bin)
 
@@ -364,3 +564,54 @@ install(FILES
 install(FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/src/openfg/shaders/fsr1/LICENSE.txt"
   DESTINATION share/licenses/openfg/fsr1)
+
+if(OPENFG_INSTALL_GUI)
+  set(OPENFG_GUI_DESTINATION "share/openfg/gui")
+  set(OPENFG_LAUNCHER_DIR "${CMAKE_CURRENT_BINARY_DIR}/gui-launchers")
+  file(MAKE_DIRECTORY "${OPENFG_LAUNCHER_DIR}")
+  set(OPENFG_LAUNCHER_TEMPLATE [=[#!/usr/bin/env bash
+set -euo pipefail
+prefix="$(cd "$(dirname "$0")/.." && pwd)"
+exec python3 "$prefix/share/openfg/gui/@SCRIPT@" "$@"
+]=])
+  foreach(launcher IN ITEMS openfg-gui openfg-tray openfg-osd openfg-cli-ui)
+    string(REPLACE "@SCRIPT@" "${launcher}.py" launcher_content
+      "${OPENFG_LAUNCHER_TEMPLATE}")
+    file(WRITE "${OPENFG_LAUNCHER_DIR}/${launcher}" "${launcher_content}")
+  endforeach()
+  install(PROGRAMS
+    "${OPENFG_LAUNCHER_DIR}/openfg-gui"
+    "${OPENFG_LAUNCHER_DIR}/openfg-tray"
+    "${OPENFG_LAUNCHER_DIR}/openfg-osd"
+    "${OPENFG_LAUNCHER_DIR}/openfg-cli-ui"
+    DESTINATION bin)
+  install(PROGRAMS
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-gui.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-tray.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-osd.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg-cli-ui.py"
+    DESTINATION "${OPENFG_GUI_DESTINATION}")
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_cli_common.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_cli_plain.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_config.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_diagnostics.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_games.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_profiles.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_scaler.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_shared.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_steam.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg_tui.py"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/chevron-down.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/chevron-up.svg"
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/check.svg"
+    DESTINATION "${OPENFG_GUI_DESTINATION}")
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/openfg-gui.desktop"
+    "${CMAKE_CURRENT_SOURCE_DIR}/packaging/openfg-tray.desktop"
+    DESTINATION share/applications)
+  install(FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/gui/openfg.svg"
+    DESTINATION share/icons/hicolor/scalable/apps)
+endif()

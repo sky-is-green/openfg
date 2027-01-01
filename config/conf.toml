@@ -54,10 +54,30 @@ generator = "ffx"
 pacing = "adaptive"
 
 # Extra swapchain images give the layer more free images for 3x/4x and fill.
-# "auto" adds them to non-sRGB swapchains and leaves sRGB swapchains at the
-# application's requested count (some native Vulkan games, for example
-# Path of Exile 2, crash when the count changes). "always" / "never".
+# "auto" adds visible images to non-sRGB swapchains. On sRGB swapchains it
+# reserves hidden images while keeping the application-visible image count
+# unchanged (some native Vulkan games, for example Path of Exile 2, crash
+# when their count or acquire indices change). "always" exposes extra images
+# on every swapchain, "never" leaves the application's count everywhere.
 extra_swapchain_images = "auto"
+
+# Present mode policy. "keep" leaves the application's mode untouched.
+# "mailbox" requests MAILBOX instead of FIFO/FIFO_RELAXED/IMMEDIATE when the
+# surface supports it, so inserted frames are not throttled to every second
+# refresh. This changes the application's requested mode; use it for
+# experiments and test tearing and latency on your display/compositor before
+# making it a default.
+present_mode = "keep"
+
+# Minimum source fps floor. Generation stays off while the measured source
+# rate is below this value (0 = off), avoiding interpolation on loading
+# screens and heavily GPU-bound scenes.
+min_source_fps = 0
+
+# Adaptive latency governor. When generated work misses its fence more often
+# than the display cadence allows, insert fewer frames (down to zero) and
+# recover after a calm period. Off by default while the heuristic is tuned.
+latency_governor = false
 
 # Enable present-id/wait instrumentation. This can make the compositor pace
 # presents, so leave it off for normal use.
@@ -89,8 +109,8 @@ detail = "normal"
 theme = "default"
 # Join selected text items on one line ("a | b | c") instead of stacked lines.
 single_line = false
-# Items: fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
-#        fill, gate, overhead, graph.
+# Items: fps, real_fps, gen_fps, frametime, p50, p95, p99, jitter, ratio,
+#        low1, low01, mode, state, fill, gate, overhead, graph.
 items = ["fps", "mode", "state"]
 
 [video]
@@ -108,9 +128,13 @@ safe = true
 
 [scaler]
 # Defaults for the companion openfg-scaler app. Command-line flags override.
+# backend = "auto" uses the standalone PipeWire overlay. "gamescope" selects
+# the parked developer-only patched-Gamescope prototype; "standalone" is the
+# same as auto.
 # EASU+RCAS is the safe baseline. Neural hybrid upscaling is experimental,
 # opt-in, and needs a compatible Vulkan GPU plus a downloaded model package
 # (model.ofg and its gate JSON). It is ignored unless neural_enabled = true.
+backend = "auto"
 neural_enabled = false
 filter = "easu+rcas"
 preset = "balanced"

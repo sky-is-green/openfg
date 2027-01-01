@@ -408,9 +408,19 @@ public:
         return impl_.outputView ? *impl_.outputView : vk::ImageView{};
     }
 
+    vk::Image image() const override
+    {
+        return impl_.outputImage ? *impl_.outputImage : vk::Image{};
+    }
+
     vk::Extent2D outputExtent() const override
     {
         return impl_.outputExtent;
+    }
+
+    uint32_t scale() const override
+    {
+        return 2;
     }
 
 private:

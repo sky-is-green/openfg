@@ -19,7 +19,11 @@ namespace openfg::scaler {
 /// rectangles.
 class NeuralTileRenderer {
 public:
-    NeuralTileRenderer(Runtime& runtime, const std::string& modelPath);
+    NeuralTileRenderer(
+        Runtime& runtime,
+        const std::string& modelPath,
+        uint32_t frameRingSize = 1
+    );
     ~NeuralTileRenderer();
 
     NeuralTileRenderer(const NeuralTileRenderer&) = delete;
@@ -37,7 +41,8 @@ public:
         const std::vector<uint32_t>& selectedTiles,
         vk::ImageView baseline,
         bool swapRedBlue,
-        std::string& error
+        std::string& error,
+        uint32_t slotIndex = 0
     );
 
     vk::ImageView view() const;
@@ -45,6 +50,8 @@ public:
     uint32_t scale() const;
     bool valid() const;
     uint32_t tileCount() const;
+    uint32_t currentSlot() const;
+    uint32_t frameRingSize() const;
 
 private:
     struct Impl;

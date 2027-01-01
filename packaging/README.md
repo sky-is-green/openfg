@@ -1,12 +1,21 @@
 # Arch/CachyOS package
 
 The `PKGBUILD` builds the current git tree and installs the Vulkan layer,
-`fg-lab`, `openfg-cli`, `openfg-gpu-probe`, the GUI and the docs.
+`fg-lab`, `openfg-cli`, `openfg-gpu-probe`, `openfg-scaler`, GUI helpers and
+launchers, desktop entries, icon and docs through CMake.
+
+Runtime dependencies include the optional scaler libraries (`sdl3`,
+`libpipewire`, `dbus`, `wayland`, `libx11`, `libxext`, `libdrm`) and Python;
+`pyside6`, `python-dbus` and `python-gobject` are optional for the GUI and
+portal hotkeys.
 
 ```sh
 cd packaging
 makepkg -si
 ```
+
+For a per-user install without building a package, use
+`scripts/install-local.sh` from the repository root.
 
 `makepkg -f` builds the package without installing it. The package name is
 `openfg-git`; a tagged release package should use `openfg`.
@@ -20,7 +29,9 @@ openfg-cli validate
 openfg-gpu-probe
 ```
 
-The GUI is optional (`pyside6`); the layer and CLI work without it.
+The GUI is optional (`pyside6`); the layer and CLI work without it. The
+package installs the GUI files and desktop entries via CMake, so they do not
+need to be listed manually in `package()`.
 
 ## Publishing to the AUR
 

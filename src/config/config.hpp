@@ -28,8 +28,8 @@ struct OverlayOptions {
     /// Join selected text items into one compact line.
     bool singleLine{false};
     /// One line each (or pipe-separated in single-line mode), in this order:
-    /// fps, real_fps, gen_fps, frametime, p99, low1, low01, mode, state,
-    /// fill, gate, overhead, graph.
+    /// fps, real_fps, gen_fps, frametime, p50, p95, p99, jitter, ratio, low1,
+    /// low01, mode, state, fill, gate, overhead, graph.
     std::vector<std::string> items{"fps", "mode", "state"};
 
     bool operator==(const OverlayOptions&) const = default;
@@ -58,6 +58,9 @@ struct Config {
     /// Neural upscaling is experimental and opt-in: `neuralEnabled` must be
     /// true before the scaler will use a neural/hybrid filter from config.
     struct Scaler {
+        /// "auto" prefers the patched Gamescope backend when available,
+        /// "gamescope" forces it, "standalone" uses the PipeWire overlay.
+        std::string backend{"auto"};
         bool neuralEnabled{false};
         std::string filter{"easu+rcas"};
         std::string preset{"balanced"};
@@ -81,12 +84,24 @@ struct Config {
     double fillFps{0.0};
     /// Show the diagnostic overlay. Runtime can toggle it live.
     bool overlay{false};
-    /// "auto" adds extra swapchain images for non-sRGB swapchains only,
-    /// "always" for every swapchain and "never" leaves the app's count.
-    /// Extra images give 3x/4x/fill more free images to acquire, but some
-    /// native Vulkan games (for example Path of Exile 2 on an sRGB swapchain)
-    /// crash if the count changes.
+    /// "auto" adds visible extra swapchain images on non-sRGB swapchains and
+    /// hidden images (app-visible count unchanged) on sRGB swapchains.
+    /// "always" exposes extra images on every swapchain and "never" leaves the
+    /// app's count everywhere. Hidden images avoid the native Vulkan games
+    /// (for example Path of Exile 2) that crash when their swapchain count
+    /// or acquire indices change.
     std::string extraSwapchainImages{"auto"};
+    /// "keep" leaves the application's present mode unchanged. "mailbox"
+    /// replaces FIFO, FIFO_RELAXED or IMMEDIATE with MAILBOX when the surface
+    /// supports it, so doubled presents are not throttled to every second
+    /// refresh.
+    std::string presentMode{"keep"};
+    /// Do not generate while the measured source rate is below this floor.
+    /// 0 = off. Useful for loading screens and heavily GPU-bound scenes.
+    unsigned minSourceFps{0};
+    /// Reduce inserted frames when generated work misses its fence more often
+    /// than the display cadence allows, then recover after a calm period.
+    bool latencyGovernor{false};
     /// Manual source-rate threshold generation starts below. 0 = off. The
     /// fill target or max_presented_fps / multiplier also gates when set.
     unsigned targetFps{0};

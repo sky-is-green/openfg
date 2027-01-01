@@ -62,8 +62,9 @@ OVERLAY_POSITIONS = (
 OVERLAY_FONTS = ("pixel", "compact")
 OVERLAY_DETAILS = ("compact", "normal", "detailed")
 OVERLAY_ITEMS = (
-    "fps", "real_fps", "gen_fps", "frametime", "p99", "low1", "low01",
-    "mode", "state", "fill", "gate", "overhead", "graph",
+    "fps", "real_fps", "gen_fps", "frametime", "p50", "p95", "p99",
+    "jitter", "ratio", "low1", "low01", "mode", "state", "fill", "gate",
+    "overhead", "graph",
 )
 
 
@@ -182,6 +183,312 @@ def list_overlay_themes() -> list[tuple[str, str]]:
         parsed = parse_theme_file(entry)
         found.append((theme_id, str(parsed.get("name") or theme_id)))
     return found
+
+
+DEFAULT_OVERLAY_THEME = {
+    "background": "#000000ff",
+    "text": "#ffffffff",
+    "graph": "#ffffffff",
+}
+
+
+def parse_overlay_color(value, fallback: tuple[int, int, int, int]):
+    """Parse #RRGGBB / #RRGGBBAA into an (r, g, b, a) tuple."""
+    if not isinstance(value, str):
+        return fallback
+    value = value.strip()
+    if not re.fullmatch(r"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?", value):
+        return fallback
+    r = int(value[1:3], 16)
+    g = int(value[3:5], 16)
+    b = int(value[5:7], 16)
+    a = int(value[7:9], 16) if len(value) == 9 else 255
+    return (r, g, b, a)
+
+
+def overlay_theme_colors(theme_id: str) -> dict:
+    """Resolve a theme id/path to RGBA tuples, falling back like the layer."""
+    colors = {
+        key: parse_overlay_color(value, (0, 0, 0, 255))
+        for key, value in DEFAULT_OVERLAY_THEME.items()
+    }
+    theme_id = str(theme_id or "default")
+    if theme_id.lower() != "default":
+        parsed = parse_theme_file(theme_path(theme_id))
+        if parsed:
+            for key in ("background", "text", "graph"):
+                if key in parsed:
+                    colors[key] = parse_overlay_color(
+                        parsed[key], colors[key])
+    return colors
+
+
+def _preview_status(info: dict, detail: int) -> str:
+    if info["paused"]:
+        if detail == 0:
+            return "pause"
+        if detail == 2:
+            return "paused / real frames only"
+        return "paused"
+    if info["generating"]:
+        if detail == 0:
+            return "run"
+        if detail == 2:
+            return "generating"
+        return "running"
+    if detail == 2:
+        return "idle above gate"
+    return "idle"
+
+
+def _preview_metric(telemetry: dict, value: float, fmt: str, suffix: str,
+                    label: str) -> str:
+    if telemetry.get("samples", 0) == 0:
+        return f"{label} --" if label else "--"
+    rendered = format(value, fmt) + suffix
+    return f"{label} {rendered}" if label else rendered
+
+
+def build_overlay_preview(config: dict) -> dict:
+    """Build the sample text/layout model used by the GUI overlay preview.
+
+    The wording matches the C++ `formatOverlayText` formatter in
+    `src/layer/overlay.cpp`, including compact/normal/detailed labels,
+    metric fallbacks, single-line separators and the graph item.
+    """
+    raw_items = config.get("overlay_items", ["fps", "mode", "state"])
+    if isinstance(raw_items, str):
+        raw_items = [raw_items]
+    items = [str(item) for item in raw_items if str(item) in OVERLAY_ITEMS]
+    detail_name = str(config.get("overlay_detail", "normal") or "normal")
+    if detail_name not in OVERLAY_DETAILS:
+        detail_name = "normal"
+    detail = 0 if detail_name == "compact" else (
+        2 if detail_name == "detailed" else 1)
+    font = str(config.get("overlay_font", "pixel") or "pixel")
+    if font not in OVERLAY_FONTS:
+        font = "pixel"
+    position = str(config.get("overlay_position", "bottom-left")
+                   or "bottom-left")
+    if position not in OVERLAY_POSITIONS:
+        position = "bottom-left"
+    try:
+        size = int(config.get("overlay_size", 0) or 0)
+    except (TypeError, ValueError):
+        size = 0
+    if size not in (0, 1, 2, 3, 4):
+        size = 0
+    try:
+        margin = max(0, min(512, int(config.get("overlay_margin", 0) or 0)))
+    except (TypeError, ValueError):
+        margin = 0
+    try:
+        opacity = max(0, min(100, int(config.get("overlay_opacity", 90))))
+    except (TypeError, ValueError):
+        opacity = 90
+    single_line = bool(config.get("overlay_single_line", False))
+    try:
+        multiplier = max(2, min(4, int(config.get("multiplier", 2))))
+    except (TypeError, ValueError):
+        multiplier = 2
+    try:
+        fill_fps = int(config.get("fill_fps", 0) or 0)
+    except (TypeError, ValueError):
+        fill_fps = 0
+    try:
+        target_fps = max(0, int(config.get("target_fps", 0) or 0))
+    except (TypeError, ValueError):
+        target_fps = 0
+    try:
+        max_presented = int(config.get("max_presented_fps", 0) or 0)
+    except (TypeError, ValueError):
+        max_presented = 0
+
+    info = {
+        "paused": False,
+        "generating": True,
+        "performance_mode": bool(config.get("performance_mode", False)),
+        "video_safe": bool(config.get("video_safe", True)),
+        "cross_gpu": bool(config.get("cross_gpu", False)),
+        "vrr_capable": True,
+        "vrr_enabled": False,
+        "multiplier": multiplier,
+        "fill_fps": fill_fps,
+        "target_fps": target_fps,
+        "max_presented_fps": max_presented,
+        "overhead_ms": 0.18,
+        "generator": str(config.get("generator", "ffx") or "ffx"),
+        "pacing": str(config.get("pacing", "adaptive") or "adaptive"),
+    }
+    real = 60
+    generated = real * (multiplier - 1)
+    total = real + generated
+    telemetry = {
+        "samples": 120,
+        "p50Ms": 16.4,
+        "p95Ms": 17.8,
+        "p99Ms": 19.2,
+        "low1Fps": 52.0,
+        "low01Fps": 41.0,
+        "jitterMs": 0.62,
+    }
+    segments: list[str] = []
+    for item in items:
+        if item == "fps":
+            if detail == 0:
+                segments.append(f"OpenFG {total} fps")
+            elif detail == 1:
+                segments.append(
+                    f"{real} real + {generated} gen = {total}")
+            else:
+                segments.append(
+                    f"OpenFG  {real} real + {generated} gen = {total} fps")
+        elif item == "real_fps":
+            if detail == 0:
+                segments.append(str(real))
+            elif detail == 1:
+                segments.append(f"real {real} fps")
+            else:
+                segments.append(f"real/app {real} fps")
+        elif item == "gen_fps":
+            if detail == 0:
+                segments.append(str(generated))
+            elif detail == 1:
+                segments.append(f"gen {generated} fps")
+            else:
+                segments.append(f"generated {generated} fps")
+        elif item == "frametime":
+            ms = 1000.0 / real if real > 0 else 0.0
+            if detail == 0:
+                segments.append(f"{ms:.1f} ms")
+            elif detail == 1:
+                segments.append(f"frame {ms:.1f} ms")
+            else:
+                segments.append(f"real frame {ms:.1f} ms ({real} fps)")
+        elif item == "p50":
+            segments.append(_preview_metric(
+                telemetry, telemetry["p50Ms"], ".1f", " ms",
+                "" if detail == 0 else "p50" if detail == 1 else "frame p50"))
+        elif item == "p95":
+            segments.append(_preview_metric(
+                telemetry, telemetry["p95Ms"], ".1f", " ms",
+                "" if detail == 0 else "p95" if detail == 1 else "frame p95"))
+        elif item == "p99":
+            segments.append(_preview_metric(
+                telemetry, telemetry["p99Ms"], ".1f", " ms",
+                "" if detail == 0 else "p99" if detail == 1 else "frame p99"))
+        elif item == "jitter":
+            segments.append(_preview_metric(
+                telemetry, telemetry["jitterMs"], ".2f", " ms",
+                "" if detail == 0 else "jitter" if detail == 1
+                else "frame jitter"))
+        elif item == "ratio":
+            effective = total / real if real > 0 else 0.0
+            generated_pct = 100.0 * generated / total if total > 0 else 0.0
+            if detail == 0:
+                segments.append(f"{effective:.2f}x")
+            elif detail == 1:
+                segments.append(f"ratio {effective:.2f}x")
+            else:
+                segments.append(
+                    f"effective {effective:.2f}x "
+                    f"({generated_pct:.0f}% generated)")
+        elif item == "low1":
+            segments.append(_preview_metric(
+                telemetry, telemetry["low1Fps"], ".0f", " fps",
+                "" if detail == 0 else "1%" if detail == 1 else "1% low"))
+        elif item == "low01":
+            segments.append(_preview_metric(
+                telemetry, telemetry["low01Fps"], ".0f", " fps",
+                "" if detail == 0 else "0.1%" if detail == 1 else "0.1% low"))
+        elif item == "mode":
+            if detail == 0:
+                segments.append(f"{multiplier}x")
+            elif detail == 1:
+                line = f"{multiplier}x {info['generator']}"
+                if info["performance_mode"]:
+                    line += " perf"
+                segments.append(line)
+            else:
+                line = f"{multiplier}x {info['generator']}"
+                if info["generator"] in ("ffx", "flow"):
+                    line += (" / performance" if info["performance_mode"]
+                             else " / quality")
+                line += f" / {info['pacing']}"
+                line += " / cross-GPU" if info["cross_gpu"] else " / same-GPU"
+                if info["video_safe"]:
+                    line += " / video-safe"
+                if info["vrr_enabled"]:
+                    line += " / VRR active"
+                elif info["vrr_capable"]:
+                    line += " / VRR capable"
+                segments.append(line)
+        elif item == "state":
+            segments.append(_preview_status(info, detail))
+        elif item == "fill":
+            value = ("auto" if fill_fps < 0 else
+                     str(fill_fps) if fill_fps > 0 else "off")
+            if detail == 0:
+                segments.append(value)
+            elif detail == 1:
+                segments.append(f"fill {value}")
+            else:
+                suffix = (" fps" if fill_fps > 0 else
+                          " (refresh)" if fill_fps < 0 else "")
+                segments.append(f"fill target {value}{suffix}")
+        elif item == "gate":
+            off = target_fps == 0 and max_presented == 0 and fill_fps == 0
+            below = str(target_fps) if target_fps > 0 else "auto"
+            cap = ("auto" if max_presented < 0 else
+                   "off" if max_presented == 0 else str(max_presented))
+            if off:
+                segments.append("off" if detail == 0 else
+                                "gate off" if detail == 1 else
+                                "activation gate off")
+            elif detail == 0:
+                segments.append(f"below {below} / cap {cap}")
+            elif detail == 1:
+                segments.append(f"gate below {below} / cap {cap}")
+            else:
+                below_long = (f"{target_fps} fps" if target_fps > 0
+                              else "auto")
+                cap_long = ("auto" if max_presented < 0 else
+                            "off" if max_presented == 0 else
+                            f"{max_presented} fps")
+                segments.append(
+                    f"start below {below_long} / max presented {cap_long}")
+        elif item == "overhead":
+            if detail == 0:
+                segments.append(f"{info['overhead_ms']:.2f} ms")
+            elif detail == 1:
+                segments.append(f"overhead {info['overhead_ms']:.2f} ms")
+            else:
+                segments.append(
+                    f"layer overhead {info['overhead_ms']:.2f} ms")
+        # "graph" adds no text segment; the widget draws the line separately.
+
+    separator = " | " if single_line else "\n"
+    text = separator.join(segments)
+    return {
+        "text": text,
+        "lines": segments,
+        "graph": "graph" in items,
+        "items": items,
+        "position": position,
+        "margin": margin,
+        "opacity": opacity,
+        "size": size,
+        "font": font,
+        "detail": detail_name,
+        "single_line": single_line,
+        "theme_id": str(config.get("overlay_theme", "default") or "default"),
+        "theme": overlay_theme_colors(config.get("overlay_theme", "default")),
+        "history": [
+            16.4, 16.6, 16.2, 16.8, 16.5, 16.1, 17.3, 16.7, 16.4, 16.2,
+            16.9, 17.8, 16.5, 16.3, 16.6, 16.8, 16.2, 16.4, 19.2, 17.1,
+            16.6, 16.3, 16.7, 16.5, 16.2, 16.9, 16.4, 16.6, 16.8, 16.3,
+        ],
+    }
 
 
 def state_dir() -> Path:

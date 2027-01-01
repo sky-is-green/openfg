@@ -22,7 +22,7 @@ from openfg_shared import (
     theme_path,
 )
 
-APP_VERSION = "0.1.0-preview1"
+APP_VERSION = "0.2.0"
 
 
 def find_cli():
@@ -145,6 +145,9 @@ FIELD_LABELS = {
     "generator": "Generator",
     "performance_mode": "Performance mode",
     "extra_swapchain_images": "Extra swapchain images",
+    "present_mode": "Present mode policy",
+    "min_source_fps": "Minimum source fps floor",
+    "latency_governor": "Adaptive latency governor",
     "overlay_position": "Overlay position",
     "overlay_margin": "Overlay margin (0=auto)",
     "overlay_opacity": "Overlay opacity %",
@@ -169,6 +172,7 @@ FIELD_LABELS = {
     "hotkey_toggle_overlay": "Hotkey: toggle overlay",
     "hotkey_pause_generation": "Hotkey: pause/resume",
     "hotkey_toggle_osd": "Hotkey: show/hide OSD",
+    "scaler_backend": "Scaler backend",
     "scaler_neural_enabled": "Enable neural upscaling (opt-in)",
     "scaler_filter": "Scaler filter",
     "scaler_preset": "Neural tile preset",
@@ -195,6 +199,7 @@ GROUP_FIELDS = {
     "frame": [
         "enabled", "gpu", "cross_gpu", "multiplier", "fill_fps", "overlay",
         "generator", "performance_mode", "extra_swapchain_images",
+        "present_mode", "min_source_fps", "latency_governor",
     ],
     "overlay": [
         "overlay_position", "overlay_margin", "overlay_opacity",
@@ -218,7 +223,7 @@ GROUP_FIELDS = {
         "scaler_gate", "scaler_preset", "scaler_tile_size",
         "scaler_sharpness", "scaler_detail_gain",
         "scaler_neural_sharpen", "scaler_flicker_weight",
-        "scaler_max_neural_area",
+        "scaler_max_neural_area", "scaler_backend",
     ],
 }
 
@@ -228,6 +233,9 @@ FIELD_HINTS = {
     "fill_fps": "-1 = display refresh, 0 = off, 1..1000 fps",
     "generator": "ffx, flow, blend, hold, off or plugin:<id>",
     "extra_swapchain_images": "auto, always or never",
+    "present_mode": "keep or mailbox (FIFO -> MAILBOX opt-in experiment)",
+    "min_source_fps": "0 = off, or 1..240 source fps",
+    "latency_governor": "on/off; reduce generated frames on late fences",
     "overlay_position": ", ".join(OVERLAY_POSITIONS),
     "overlay_margin": "0..512; 0 = auto",
     "overlay_opacity": "0..100",
@@ -246,6 +254,7 @@ FIELD_HINTS = {
     "hotkey_toggle_overlay": "Qt key sequence (e.g. Meta+Shift+O); '-' clears",
     "hotkey_pause_generation": "Qt key sequence; '-' clears",
     "hotkey_toggle_osd": "Qt key sequence; '-' clears",
+    "scaler_backend": "auto, gamescope or standalone",
     "scaler_filter": "easu+rcas, easu, passthrough, hybrid, neural or plugin:<id>",
     "scaler_preset": "low-cost, balanced or quality",
     "scaler_tile_size": "multiple of 8 in 8..256 (default 16)",
@@ -261,10 +270,12 @@ FIELD_HINTS = {
 FIELD_CHOICES = {
     "generator": ["ffx", "flow", "blend", "hold", "off"],
     "extra_swapchain_images": ["auto", "always", "never"],
+    "present_mode": ["keep", "mailbox"],
     "overlay_position": list(OVERLAY_POSITIONS),
     "overlay_font": list(OVERLAY_FONTS),
     "overlay_detail": list(OVERLAY_DETAILS),
     "pacing": ["adaptive", "capped"],
+    "scaler_backend": ["auto", "gamescope", "standalone"],
     "scaler_filter": [
         "easu+rcas", "easu", "passthrough", "hybrid", "neural",
     ],

@@ -15,6 +15,33 @@ Frame generation has three different costs, and they should not be mixed:
 
 `present_timing` is opt-in because enabling present IDs can make the
 compositor pace presents. It is a measurement mode, not a normal-play setting.
+The layer now prefers `VK_EXT_present_timing` (with `VK_KHR_present_id2` and
+`VK_KHR_calibrated_timestamps`) when supported, then `VK_KHR_present_wait2`,
+then the legacy `VK_KHR_present_id`/`VK_KHR_present_wait` path. All are
+transparently enabled by the layer only while `present_timing = true`;
+`OPENFG_PRESENT_API=timing|wait2|legacy` forces one path for A/B tests.
+
+Local probes on the RX 7900 XT / Wayland setup:
+- **vkcube 640x360, Wayland, FIFO:** `VK_EXT_present_timing` exposes
+  `IMAGE_FIRST_PIXEL_OUT` and measures p50 ~42.0 ms (p95 ~42.1 ms), matching
+  `VK_KHR_present_wait2` (p50 ~42.4 ms) and legacy `present_wait` (p50
+  ~42.4 ms). It also reports `refreshDuration = 6.058 ms` (165.08 Hz) and
+  `refreshInterval = 0` (VRR unknown) on this compositor.
+- **GravityMark 640x360, XWayland, FIFO:** the surface exposes only
+  `QUEUE_OPERATIONS_END` and `REQUEST_DEQUEUED`; RADV's `REQUEST_DEQUEUED`
+  timestamps did not convert to a valid time relative to submission (negative
+  latency), so the layer rejects them and falls back to queue-operations-end
+  (~3 ms p50, not display-complete). `wait2` matches legacy here: 16.66 vs
+  16.67 ms p50. This is a stage-availability limitation of the current XWayland
+  surface, not a timing failure; `wait2` remains the useful fallback there.
+- Headless validation tests cover the present-timing configuration and the
+  forced `wait2` path (`layer_headless_present_timing` and
+  `layer_headless_present_timing_wait2`) with zero Khronos validation
+  errors/warnings; the headless surface has no present-timing extension
+  support, so it exercises the wait2 fallback. The `VK_EXT_present_timing`
+  swapchain path itself was run on the real Wayland/XWayland surfaces in local
+  vkcube/GravityMark sessions; its validation output introduced no new VUIDs
+  beyond the layer's pre-existing API-1.0/backend-image diagnostics on vkcube.
 
 ## Measured example
 
@@ -57,6 +84,164 @@ layer stays off, which is the efficiency feature, not a latency reduction.
 For lower latency, raise the source rate (30→60, 60→120, or ~82→164 on
 165 Hz) rather than raising the threshold; a higher threshold only decides
 when generation engages.
+
+### Experimental floor and latency governor
+
+Two opt-in settings target overload and very slow scenes without changing the
+default behavior:
+
+- `min_source_fps = 24` (or another `1`–`240` value) keeps generation off while
+  the measured source rate is below the floor. It stops generation immediately
+  when the floor is crossed and returns through the normal gate when the source
+  recovers; debug logs say `below min source floor`.
+- `latency_governor = true` watches the fence from the previous generated
+  frame. Each present where that fence is still busy counts as late; three
+  late observations reduce the allowed generated-frame budget by one (2x drops
+  to zero, 4x steps from three to two to one to zero), and 60 calm frames
+  restore one step. The governor is a conservative backpressure heuristic for
+  tuning; debug logs report `governor: level ...`.
+
+Both are implemented and covered by unit/headless checks, but live cadence and
+quality thresholds still need game testing across GPUs before any default
+changes. See [CONFIG.md](CONFIG.md) for the keys and environment overrides.
+
+A brief controlled GPU-stress check on Spyro (six parallel 720p `fg-lab`
+processes with `latency_governor = true`) saturated the GPU enough that Spyro
+dropped to ~1.4 app fps, then recovered to 60 → 120 after the load stopped.
+The governor did **not** change level during that test: once the source frame
+interval became hundreds of milliseconds, the generated fence still finished
+before the next source present. The governor targets late generated work
+relative to source cadence (for example a slow GPU or 4K/8K/high-multiplier
+cases), not total GPU starvation of the game itself. That late-fence scenario
+still needs a slower-device or heavier-workload live check.
+
+Local virtual-source checks (vkcube, temporary source-rate throttle):
+`min_source_fps = 24` stops generation at 15 fps (log `below min source
+floor`, presented ~15.5 fps) and generates normally at 30 fps (30 → 90 fps at
+3x). `max_presented_fps = -1` with 3x on a 165 Hz display (gate 55 fps)
+starts after the 1 s dwell at 30 fps and stays off at 60 fps. These validate
+the gate/floor paths outside the headless unit tests; real game-sourced
+cadence remains the live confirmation.
+
+### Experimental paced presentation
+
+`OPENFG_PACED_PRESENT=1` enables the opt-in half-frame pacing prototype. All
+GPU work still happens on the application's present call, while presentation
+is paced by a per-swapchain worker thread. The target spacing is one
+source-frame share (`frame interval / (generated frames + 1)`, clamped to
+0.5–25 ms); `OPENFG_PACED_HOLD_MS` overrides the hold for experiments.
+
+- **2x:** the single generated frame is presented inline and the worker defers
+  the real frame by one share.
+- **3x/4x:** the generated copies are submitted inline, then the generated
+  frames and real frame are handed to the worker as one sequence; it presents
+  the first immediately and holds one share between each subsequent present
+  (three presents for 3x at ~5.56 ms spacing at 60 fps, four for 4x at
+  ~4.17 ms).
+
+The app and worker serialize all queue/swapchain host calls through a layer
+mutex; the next present, `vkQueueWaitIdle`, `vkDeviceWaitIdle`, swapchain
+destruction and device destruction drain or flush the worker before touching
+swapchain state. The prototype only engages for a single swapchain with a
+non-null generated frame, no present timing, and no enabled generator failure.
+Common DXVK/Proton present chains are carried into the deferred call:
+incremental-present regions are treated as full-frame damage hints, while
+present IDs, per-present modes and present fences are copied, and `pResults`
+is filled with success. Unknown `pNext` structures fall back to the inline
+path and log a one-time `paced present fallback` diagnostic in debug mode.
+Application `vkAcquireNextImageKHR`/`2` calls drain the worker while pacing is
+enabled, so the app cannot over-acquire swapchain images while deferred
+presents are still pending; this fixed the 3x hidden-swapchain validation VUID
+in the headless test.
+
+`layer_headless_paced`, `layer_headless_paced_3x` and
+`layer_headless_paced_4x` run the headless Khronos-validation smoke tests with
+`OPENFG_PACED_PRESENT=1`, short holds and 20 frames; all pass with zero
+validation errors/warnings. This is a prototype, not a default pacing mode.
+Debug logs show `experimental paced presentation enabled` and
+`paced present: first deferred real frame, hold ... ms` when the worker is
+actually used; common DXVK/Proton present chains are carried into the job and
+unknown chains log `paced present fallback`.
+
+Live Spyro at the 60 fps cap with `OPENFG_PRESENT_MODE=mailbox` and
+`OPENFG_PACED_PRESENT=1`: the worker engaged with an 8.34 ms hold, held
+60 → 120 fps at ~0.16–0.17 ms overhead with frame p50 ~16.66 ms and p95
+~16.86–17.04 ms, and the tester reported visibly smoother motion, including
+during fast camera movement. That run changed both the present mode and pacing
+at once (the earlier Spyro MAILBOX launch was still IMMEDIATE before the
+rewrite), so a MAILBOX-only A/B is still needed to isolate the worker's
+contribution. Longer sessions/VRR/teardown tests remain before considering a
+default change; 3x/4x have headless validation but still need live game
+testing.
+
+Local simulated-source cadence check (vkcube 640x360, `generator = "blend"`,
+MAILBOX, a temporary source-rate throttle and present-call trace used only for
+this experiment): with the source throttled to 30 fps, 2x/3x/4x unpaced
+MAILBOX submits all frames of a source frame in a 0.01–0.09 ms burst, while
+paced presentation spreads them to 16.7 / 11.2 / 8.4 ms median gaps (first to
+last present span 16.7 / 22.4 / 25.2 ms). At 60 fps, 2x/4x paced gaps are
+8.4 / 4.2 ms. App and presented rates matched the unpaced run in every case
+(30 → 60/90/120 fps and 60 → 120/240 fps), confirming the paced holds follow
+`source_interval / (generated + 1)` without changing throughput.
+
+A 10 s paced 30 fps 3x run at 10 s completion held 30.0 → 90.1 fps with ~0.18 ms
+overhead and frame p50 33.33 ms / p95 33.35 ms (no failures or teardown
+issues). The same throttled setup also confirms the mailbox rationale at
+60 fps 4x (240 presented fps > 165 Hz display): `present_mode = "keep"`
+(FIFO) presented 165.8 fps with 64% generated frames while `"mailbox"`
+presented 240.5 fps with 75% generated frames; app rate stayed 60.1 fps in
+both. At 30 fps 3x (90 presented fps < 165 Hz), keep and mailbox both held
+30.1 → 90.2 fps.
+
+### Live layer observations
+
+Real-game runs on the 165 Hz / RX 7900 XT / Wayland setup on 2026-12-31:
+
+- **Spyro, uncapped (~219 app fps):** the layer tried to insert 2x frames
+  but its zero-timeout swapchain acquire found no spare image, so generated
+  frames stayed at 0% and presented stayed ~219 fps at ~0.07 ms overhead. The
+  user reported uncapped play felt much snappier than the 60 fps cap.
+- **Spyro, 60 fps cap:** 60.0 app → 120.0 presented, 50% generated, ~0.17 ms
+  overhead. The user reported it still felt like 60 fps in responsiveness.
+  Frame generation smooths the displayed motion; it does not shorten the
+  game's input/render loop.
+- **Path of Exile 2, sRGB hidden swapchains:** stable through repeated
+  swapchain recreation. At ~164 app fps, IMMEDIATE presented ~206–214 fps
+  while the opt-in MAILBOX override presented ~222–224 fps, both at ~0.13 ms
+  overhead. At a 60 fps cap it held 60.0 → 120.0 with 50% generated; the
+  loading screen stayed at 2x from ~30 fps (59 presented).
+
+For latency-sensitive play, native uncapped fps above the display refresh is
+still preferable. Setting `max_presented_fps = -1` (or enabling the activation
+gate) keeps generation off above `refresh / multiplier` (82.5 fps at 165 Hz on
+2x), while still generating when a GPU-bound scene drops below it.
+
+### Activation gate controls
+
+| Display | 2x | 3x | 4x |
+|---:|---:|---:|---:|
+| 165 Hz | 82.5 fps | 55 fps | 41.25 fps |
+| 144 Hz | 72 fps | 48 fps | 36 fps |
+| 120 Hz | 60 fps | 40 fps | 30 fps |
+
+- Leave **Start below** at *Auto* to use the automatic threshold from **Max
+  presented FPS**.
+- Set **Start below** to a lower rate to keep generation off at lower frame
+  rates and save more GPU.
+- Set **Max presented FPS** to a custom value if display refresh detection is
+  wrong or you want a different presented cap.
+- Turn **Max presented FPS** off to use **Start below** alone; this allows a
+  threshold above refresh ÷ multiplier, which can exceed the display and add
+  delay.
+- Turn off **Activation gate** (or use the **Always 2x** / **Always 2x · Fast**
+  preset) to generate on every real frame even above the display refresh.
+
+The control panel also reports display cadence. For the cleanest motion, the
+presented rate should divide the refresh evenly: 60 and 120 fps on 120 Hz are
+exact, while 60/120 on 165 Hz alternate between two and three (or one and two)
+refresh intervals. VRR state detection is read-only: the layer never writes DRM
+properties or changes pacing policy automatically. See [CONFIG.md](CONFIG.md)
+for `max_presented_fps`, `target_fps`, `fill_fps` and `pacing`.
 
 ## Pacing modes
 

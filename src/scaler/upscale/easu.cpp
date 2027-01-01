@@ -97,13 +97,15 @@ EasuUpscaler::EasuUpscaler(
     vk::Extent2D input,
     vk::Extent2D output,
     bool sharpening,
-    float sharpness
+    float sharpness,
+    uint32_t frameRingSize
 )
     : runtime_{runtime},
       inputExtent_{input},
       outputExtent_{output},
       sharpening_{sharpening},
-      sharpness_{sharpness}
+      sharpness_{sharpness},
+      frameRingSize_{std::max<uint32_t>(1, frameRingSize)}
 {
     if (input.width == 0 || input.height == 0 ||
         output.width == 0 || output.height == 0)
@@ -151,23 +153,11 @@ EasuUpscaler::~EasuUpscaler() = default;
 
 void EasuUpscaler::createImages()
 {
-    outputImage_ = {};
-    outputMemory_ = {};
-    outputView_ = {};
+    slots_.clear();
     intermediateImage_ = {};
     intermediateMemory_ = {};
     intermediateView_ = {};
-
-    auto output = createImage(runtime_, outputExtent_,
-        vk::Format::eR32G32B32A32Sfloat,
-        vk::ImageUsageFlagBits::eStorage |
-        vk::ImageUsageFlagBits::eSampled |
-        vk::ImageUsageFlagBits::eTransferSrc);
-    outputImage_ = std::move(output.first);
-    outputMemory_ = std::move(output.second);
-    outputView_ = vkutil::createImageView(
-        runtime_.dld, *runtime_.device, *outputImage_,
-        vk::Format::eR32G32B32A32Sfloat, 1);
+    intermediateInitialized_ = false;
 
     if (sharpening_) {
         auto intermediate = createImage(runtime_, outputExtent_,
@@ -182,57 +172,73 @@ void EasuUpscaler::createImages()
             vk::Format::eR32G32B32A32Sfloat, 1);
     }
 
-    auto easu = vkutil::createDescriptorSet(
-        runtime_.dld, *runtime_.device, *setLayout_, 1, 0, 1, 1);
-    easuPool_ = std::move(easu.first);
-    easuSet_ = easu.second;
+    slots_.resize(frameRingSize_);
+    for (uint32_t index = 0; index < frameRingSize_; ++index) {
+        Slot& slot = slots_[index];
+        auto output = createImage(runtime_, outputExtent_,
+            vk::Format::eR32G32B32A32Sfloat,
+            vk::ImageUsageFlagBits::eStorage |
+            vk::ImageUsageFlagBits::eSampled |
+            vk::ImageUsageFlagBits::eTransferSrc);
+        slot.outputImage = std::move(output.first);
+        slot.outputMemory = std::move(output.second);
+        slot.outputView = vkutil::createImageView(
+            runtime_.dld, *runtime_.device, *slot.outputImage,
+            vk::Format::eR32G32B32A32Sfloat, 1);
 
-    if (sharpening_) {
-        auto rcas = vkutil::createDescriptorSet(
+        auto easu = vkutil::createDescriptorSet(
             runtime_.dld, *runtime_.device, *setLayout_, 1, 0, 1, 1);
-        rcasPool_ = std::move(rcas.first);
-        rcasSet_ = rcas.second;
+        slot.easuPool = std::move(easu.first);
+        slot.easuSet = easu.second;
 
-        const vk::DescriptorImageInfo inputInfo{
-            .imageView = *intermediateView_,
-            .imageLayout = vk::ImageLayout::eGeneral
-        };
-        const vk::DescriptorImageInfo samplerInfo{
-            .sampler = *sampler_
-        };
-        const vk::DescriptorImageInfo outputInfo{
-            .imageView = *outputView_,
-            .imageLayout = vk::ImageLayout::eGeneral
-        };
-        const std::array<vk::WriteDescriptorSet, 3> writes{{
-            {
-                .dstSet = rcasSet_,
-                .dstBinding = 0,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eSampledImage,
-                .pImageInfo = &inputInfo
-            },
-            {
-                .dstSet = rcasSet_,
-                .dstBinding = 1,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eSampler,
-                .pImageInfo = &samplerInfo
-            },
-            {
-                .dstSet = rcasSet_,
-                .dstBinding = 2,
-                .descriptorCount = 1,
-                .descriptorType = vk::DescriptorType::eStorageImage,
-                .pImageInfo = &outputInfo
-            }
-        }};
-        runtime_.device->updateDescriptorSets(
-            static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr,
-            runtime_.dld);
+        if (sharpening_) {
+            auto rcas = vkutil::createDescriptorSet(
+                runtime_.dld, *runtime_.device, *setLayout_, 1, 0, 1, 1);
+            slot.rcasPool = std::move(rcas.first);
+            slot.rcasSet = rcas.second;
+
+            const vk::DescriptorImageInfo inputInfo{
+                .imageView = *intermediateView_,
+                .imageLayout = vk::ImageLayout::eGeneral
+            };
+            const vk::DescriptorImageInfo samplerInfo{
+                .sampler = *sampler_
+            };
+            const vk::DescriptorImageInfo outputInfo{
+                .imageView = *slot.outputView,
+                .imageLayout = vk::ImageLayout::eGeneral
+            };
+            const std::array<vk::WriteDescriptorSet, 3> writes{{
+                {
+                    .dstSet = slot.rcasSet,
+                    .dstBinding = 0,
+                    .descriptorCount = 1,
+                    .descriptorType = vk::DescriptorType::eSampledImage,
+                    .pImageInfo = &inputInfo
+                },
+                {
+                    .dstSet = slot.rcasSet,
+                    .dstBinding = 1,
+                    .descriptorCount = 1,
+                    .descriptorType = vk::DescriptorType::eSampler,
+                    .pImageInfo = &samplerInfo
+                },
+                {
+                    .dstSet = slot.rcasSet,
+                    .dstBinding = 2,
+                    .descriptorCount = 1,
+                    .descriptorType = vk::DescriptorType::eStorageImage,
+                    .pImageInfo = &outputInfo
+                }
+            }};
+            runtime_.device->updateDescriptorSets(
+                static_cast<uint32_t>(writes.size()), writes.data(), 0,
+                nullptr, runtime_.dld);
+        }
+        slot.initialized = false;
     }
-
-    initialized_ = false;
+    nextSlot_ = 0;
+    currentSlot_ = 0;
 }
 
 void EasuUpscaler::destroyImages()
@@ -240,44 +246,43 @@ void EasuUpscaler::destroyImages()
     intermediateView_ = {};
     intermediateImage_ = {};
     intermediateMemory_ = {};
-    outputView_ = {};
-    outputImage_ = {};
-    outputMemory_ = {};
-    easuPool_ = {};
-    rcasPool_ = {};
-    initialized_ = false;
+    intermediateInitialized_ = false;
+    slots_.clear();
+    nextSlot_ = 0;
+    currentSlot_ = 0;
 }
 
-void EasuUpscaler::updateEasuSet(vk::ImageView input)
+void EasuUpscaler::updateEasuSet(uint32_t slot, vk::ImageView input)
 {
+    Slot& target = slots_[slot];
     const vk::DescriptorImageInfo inputInfo{
         .imageView = input,
-        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal
+        .imageLayout = runtime_.imageReadLayout
     };
     const vk::DescriptorImageInfo samplerInfo{
         .sampler = *sampler_
     };
     const vk::DescriptorImageInfo outputInfo{
-        .imageView = *(sharpening_ ? intermediateView_ : outputView_),
+        .imageView = *(sharpening_ ? intermediateView_ : target.outputView),
         .imageLayout = vk::ImageLayout::eGeneral
     };
     const std::array<vk::WriteDescriptorSet, 3> writes{{
         {
-            .dstSet = easuSet_,
+            .dstSet = target.easuSet,
             .dstBinding = 0,
             .descriptorCount = 1,
             .descriptorType = vk::DescriptorType::eSampledImage,
             .pImageInfo = &inputInfo
         },
         {
-            .dstSet = easuSet_,
+            .dstSet = target.easuSet,
             .dstBinding = 1,
             .descriptorCount = 1,
             .descriptorType = vk::DescriptorType::eSampler,
             .pImageInfo = &samplerInfo
         },
         {
-            .dstSet = easuSet_,
+            .dstSet = target.easuSet,
             .dstBinding = 2,
             .descriptorCount = 1,
             .descriptorType = vk::DescriptorType::eStorageImage,
@@ -310,10 +315,25 @@ void EasuUpscaler::record(
     vk::Extent2D inputExtent
 )
 {
-    if (inputExtent != inputExtent_)
-        return;
+    const uint32_t slot = nextSlot_;
+    nextSlot_ = (nextSlot_ + 1U) % frameRingSize_;
+    recordSlot(command, input, inputExtent, slot);
+}
 
-    updateEasuSet(input);
+void EasuUpscaler::recordSlot(
+    vk::CommandBuffer command,
+    vk::ImageView input,
+    vk::Extent2D inputExtent,
+    uint32_t slotIndex
+)
+{
+    if (inputExtent != inputExtent_ || slots_.empty())
+        return;
+    const uint32_t slotIndexMod = slotIndex % frameRingSize_;
+    currentSlot_ = slotIndexMod;
+    Slot& slot = slots_[slotIndexMod];
+
+    updateEasuSet(slotIndexMod, input);
 
     const auto& easuConstants = fsr1EasuConstants(
         inputExtent_.width, inputExtent_.height,
@@ -324,23 +344,29 @@ void EasuUpscaler::record(
     PushConstants rcasPush{};
     std::copy_n(rcasConstants.begin(), 4, rcasPush.c0.begin());
 
-    barrier(runtime_, command, *outputImage_,
-        initialized_ ? vk::ImageLayout::eShaderReadOnlyOptimal
-                     : vk::ImageLayout::eUndefined,
+    const bool generalLayout =
+        runtime_.imageReadLayout == vk::ImageLayout::eGeneral;
+    barrier(runtime_, command, *slot.outputImage,
+        slot.initialized ? runtime_.imageReadLayout
+                         : vk::ImageLayout::eUndefined,
         vk::ImageLayout::eGeneral,
-        initialized_ ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
-                     : vk::AccessFlags{},
+        slot.initialized ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
+                         : vk::AccessFlags{},
         vk::AccessFlagBits::eShaderWrite,
-        vk::PipelineStageFlagBits::eFragmentShader,
+        slot.initialized ? (generalLayout
+                ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+                : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader})
+                         : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eTopOfPipe},
         vk::PipelineStageFlagBits::eComputeShader);
 
     if (sharpening_) {
         barrier(runtime_, command, *intermediateImage_,
-            initialized_ ? vk::ImageLayout::eGeneral
-                         : vk::ImageLayout::eUndefined,
+            intermediateInitialized_ ? vk::ImageLayout::eGeneral
+                                     : vk::ImageLayout::eUndefined,
             vk::ImageLayout::eGeneral,
-            initialized_ ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
-                         : vk::AccessFlags{},
+            intermediateInitialized_
+                ? vk::AccessFlags{vk::AccessFlagBits::eShaderRead}
+                : vk::AccessFlags{},
             vk::AccessFlagBits::eShaderWrite);
     }
 
@@ -350,7 +376,7 @@ void EasuUpscaler::record(
     command.bindPipeline(
         vk::PipelineBindPoint::eCompute, *easuPipeline_, runtime_.dld);
     command.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
-        *pipelineLayout_, 0, { easuSet_ }, {}, runtime_.dld);
+        *pipelineLayout_, 0, { slot.easuSet }, {}, runtime_.dld);
     command.pushConstants(*pipelineLayout_,
         vk::ShaderStageFlagBits::eCompute, 0, sizeof(easuPush), &easuPush,
         runtime_.dld);
@@ -365,21 +391,38 @@ void EasuUpscaler::record(
         command.bindPipeline(
             vk::PipelineBindPoint::eCompute, *rcasPipeline_, runtime_.dld);
         command.bindDescriptorSets(vk::PipelineBindPoint::eCompute,
-            *pipelineLayout_, 0, { rcasSet_ }, {}, runtime_.dld);
+            *pipelineLayout_, 0, { slot.rcasSet }, {}, runtime_.dld);
         command.pushConstants(*pipelineLayout_,
             vk::ShaderStageFlagBits::eCompute, 0, sizeof(rcasPush), &rcasPush,
             runtime_.dld);
         command.dispatch(groupX, groupY, 1, runtime_.dld);
+        intermediateInitialized_ = true;
     }
 
-    barrier(runtime_, command, *outputImage_,
+    barrier(runtime_, command, *slot.outputImage,
         vk::ImageLayout::eGeneral,
-        vk::ImageLayout::eShaderReadOnlyOptimal,
+        runtime_.imageReadLayout,
         vk::AccessFlagBits::eShaderWrite,
         vk::AccessFlagBits::eShaderRead,
         vk::PipelineStageFlagBits::eComputeShader,
-        vk::PipelineStageFlagBits::eFragmentShader);
-    initialized_ = true;
+        generalLayout
+            ? vk::PipelineStageFlags{vk::PipelineStageFlagBits::eComputeShader}
+            : vk::PipelineStageFlags{vk::PipelineStageFlagBits::eFragmentShader});
+    slot.initialized = true;
+}
+
+vk::ImageView EasuUpscaler::view() const
+{
+    if (slots_.empty())
+        return {};
+    return *slots_[currentSlot_ % slots_.size()].outputView;
+}
+
+vk::Image EasuUpscaler::image() const
+{
+    if (slots_.empty())
+        return {};
+    return *slots_[currentSlot_ % slots_.size()].outputImage;
 }
 
 } // namespace openfg::scaler

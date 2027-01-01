@@ -19,6 +19,7 @@ struct PresentOptions {
     bool headless{false};
     bool hidden{false};
     bool clickThrough{false};
+    int monitor{-1};
     std::string title{"OpenFG Scaler"};
 };
 
@@ -44,7 +45,12 @@ public:
         vk::ImageView source,
         vk::Extent2D sourceExtent
     ) = 0;
-    virtual bool submit(vk::CommandBuffer command, std::string& error) = 0;
+    virtual bool submit(
+        vk::CommandBuffer command,
+        vk::Semaphore readySemaphore,
+        uint64_t readyValue,
+        std::string& error
+    ) = 0;
     /// True when submit() queues work without waiting for the GPU fence and
     /// waitSubmitted() must be called before reusing command/presenter state.
     virtual bool supportsDeferredWait() const { return false; }

@@ -318,6 +318,10 @@ namespace {
                 error = "plugin output is not initialized";
                 return false;
             }
+            if (!frame.image || !frame.view) {
+                error = "plugin input image is missing";
+                return false;
+            }
             const bool supportedFormat =
                 frame.format == vk::Format::eR8G8B8A8Unorm ||
                 frame.format == vk::Format::eR8G8B8A8Srgb ||
@@ -330,7 +334,8 @@ namespace {
             }
             std::string raw;
             if (!readbackRgba8(runtime, frame.image, frame.extent,
-                    vk::ImageLayout::eShaderReadOnlyOptimal, raw, error))
+                    runtime.imageReadLayout, raw, error,
+                    frame.gateSemaphore, frame.gateValue))
                 return false;
             const bool bgr = frame.format == vk::Format::eB8G8R8A8Unorm ||
                 frame.format == vk::Format::eB8G8R8A8Srgb;
@@ -357,13 +362,16 @@ namespace {
             std::copy(outputPixels.begin(), outputPixels.end(),
                 static_cast<uint8_t*>(stagingMapped));
 
+            const vk::ImageLayout outputLayout = runtime.imageReadLayout;
+            const bool generalLayout =
+                outputLayout == vk::ImageLayout::eGeneral;
             uploadCommand->reset({}, runtime.dld);
             uploadCommand->begin(
                 { .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit },
                 runtime.dld);
             barrier(*uploadCommand, *outputImage,
                 outputInitialized
-                    ? vk::ImageLayout::eShaderReadOnlyOptimal
+                    ? outputLayout
                     : vk::ImageLayout::eUndefined,
                 vk::ImageLayout::eTransferDstOptimal,
                 outputInitialized
@@ -371,8 +379,13 @@ namespace {
                     : vk::AccessFlags{},
                 vk::AccessFlagBits::eTransferWrite,
                 outputInitialized
-                    ? vk::PipelineStageFlagBits::eFragmentShader
-                    : vk::PipelineStageFlagBits::eTopOfPipe,
+                    ? (generalLayout
+                        ? vk::PipelineStageFlagBits::eComputeShader |
+                              vk::PipelineStageFlagBits::eFragmentShader
+                        : vk::PipelineStageFlags{
+                              vk::PipelineStageFlagBits::eFragmentShader})
+                    : vk::PipelineStageFlags{
+                          vk::PipelineStageFlagBits::eTopOfPipe},
                 vk::PipelineStageFlagBits::eTransfer);
             const vk::BufferImageCopy copy{
                 .imageSubresource = {
@@ -391,11 +404,15 @@ namespace {
                 vk::ImageLayout::eTransferDstOptimal, { copy }, runtime.dld);
             barrier(*uploadCommand, *outputImage,
                 vk::ImageLayout::eTransferDstOptimal,
-                vk::ImageLayout::eShaderReadOnlyOptimal,
+                outputLayout,
                 vk::AccessFlagBits::eTransferWrite,
                 vk::AccessFlagBits::eShaderRead,
                 vk::PipelineStageFlagBits::eTransfer,
-                vk::PipelineStageFlagBits::eFragmentShader);
+                generalLayout
+                    ? vk::PipelineStageFlagBits::eComputeShader |
+                          vk::PipelineStageFlagBits::eFragmentShader
+                    : vk::PipelineStageFlags{
+                          vk::PipelineStageFlagBits::eFragmentShader});
             outputInitialized = true;
             uploadCommand->end(runtime.dld);
             runtime.device->resetFences(*uploadFence, runtime.dld);
@@ -420,6 +437,10 @@ namespace {
 
         vk::ImageView view() const override {
             return outputView ? *outputView : vk::ImageView{};
+        }
+
+        vk::Image image() const override {
+            return outputImage ? *outputImage : vk::Image{};
         }
 
         vk::Extent2D outputExtent() const override { return outputSize; }

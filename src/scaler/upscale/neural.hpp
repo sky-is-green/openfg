@@ -36,7 +36,9 @@ public:
         vk::Extent2D inputExtent
     ) override;
     vk::ImageView view() const override;
+    vk::Image image() const override;
     vk::Extent2D outputExtent() const override;
+    uint32_t scale() const;
 
     /// True when the backend records inference in the presenter command
     /// buffer, so its latency comes from GPU timestamps.

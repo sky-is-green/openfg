@@ -20,7 +20,7 @@
 using namespace openfg;
 
 namespace {
-    constexpr std::array<std::string_view, 17> PIPELINE_NAMES{
+    constexpr std::array<std::string_view, 21> PIPELINE_NAMES{
         "luma",
         "downsample",
         "blockmatch",
@@ -37,7 +37,11 @@ namespace {
         "ffx_color_half_hdr",
         "ffx_cut_score",
         "ui_mask",
-        "ui_mask_dilate"
+        "ui_mask_dilate",
+        "inpaint_seed",
+        "inpaint_down",
+        "inpaint_apply",
+        "inpaint_apply_hdr"
     };
 
     enum PipelineIndex : size_t {
@@ -57,7 +61,11 @@ namespace {
         FFX_COLOR_HALF_HDR = 13,
         FFX_CUT_SCORE = 14,
         UI_MASK = 15,
-        UI_MASK_DILATE = 16
+        UI_MASK_DILATE = 16,
+        INPAINT_SEED = 17,
+        INPAINT_DOWN = 18,
+        INPAINT_APPLY = 19,
+        INPAINT_APPLY_HDR = 20
     };
 
     constexpr uint32_t LOCAL_SIZE = 8;
@@ -139,10 +147,17 @@ Interpolator::Interpolator(
 
     this->m_bidirectional = std::getenv("OPENFG_BIDIRECTIONAL") != nullptr;
     this->m_occlusionFlow = std::getenv("OPENFG_OCCLUSION") != nullptr;
+    if (const char* multi = std::getenv("OPENFG_FLOW_MULTIHYP");
+        multi && *multi && std::strcmp(multi, "0") != 0) {
+        this->m_flowMultiHyp = true;
+    }
+    if (const char* wide = std::getenv("OPENFG_FLOW_WIDE");
+        wide && *wide && std::strcmp(wide, "0") != 0) {
+        this->m_flowWide = true;
+    }
     this->m_tileMaskEnabled = std::getenv("OPENFG_NO_TILE_MASK") == nullptr;
     this->m_uiMaskEnabled = std::getenv("OPENFG_NO_UI_MASK") == nullptr;
-    this->m_flowUiMask = this->m_uiMaskEnabled &&
-        !this->m_bidirectional && !this->m_occlusionFlow;
+    this->m_flowUiMask = this->m_uiMaskEnabled;
     this->m_blockRadius = 8;
     this->m_refineIterations = 4;
     // The performance mode also narrows the refinement window. That removes
@@ -155,6 +170,42 @@ Interpolator::Interpolator(
     this->m_hdr = colorFormat != vk::Format::eR8G8B8A8Unorm;
     this->m_generator = generator;
     this->m_hdrTransfer = hdrTransfer;
+    // Experimental FFX block-search early-out: a 64-pixel block whose SAD at
+    // rest is at or below this threshold stores zero motion and skips its
+    // search. 0 keeps the SDK's full search; 16 keeps the synthetic scenes
+    // lossless while cutting most of the search time. 128 was too aggressive
+    // in fg-lab (4.4 dB on the static scene).
+    this->m_ffxStaticBlockSad = 0;
+    if (const char* text = std::getenv("OPENFG_STATIC_BLOCK_SAD");
+        text && *text) {
+        char* end = nullptr;
+        const long value = std::strtol(text, &end, 10);
+        if (end != text && *end == '\0' && value >= 0 && value <= 16320)
+            this->m_ffxStaticBlockSad = static_cast<uint32_t>(value);
+    }
+    const char* int16Text = std::getenv("OPENFG_SAD_INT16");
+    this->m_ffxSadInt16 = int16Text && *int16Text &&
+        std::strcmp(int16Text, "0") != 0 &&
+        physdev.getFeatures(dld).shaderInt16 == vk::True;
+
+    const char* inpaintEnv = std::getenv("OPENFG_INPAINT");
+    this->m_inpaintEnabled = inpaintEnv && *inpaintEnv &&
+        std::strcmp(inpaintEnv, "0") != 0;
+    if (const char* lo = std::getenv("OPENFG_INPAINT_LO")) {
+        const int value = std::atoi(lo);
+        if (value >= 0 && value < this->m_inpaintHi)
+            this->m_inpaintLo = value;
+    }
+    if (const char* hi = std::getenv("OPENFG_INPAINT_HI")) {
+        const int value = std::atoi(hi);
+        if (value > this->m_inpaintLo && value <= 1000)
+            this->m_inpaintHi = value;
+    }
+    if (const char* ec = std::getenv("OPENFG_INPAINT_EC")) {
+        const int value = std::atoi(ec);
+        if (value >= 0 && value <= 1000)
+            this->m_inpaintEc = value;
+    }
 
     constexpr vk::ImageUsageFlags INTERNAL_USAGE{
         vk::ImageUsageFlagBits::eStorage |
@@ -237,6 +288,10 @@ Interpolator::Interpolator(
 
     this->createPipelines();
     this->createDescriptors();
+    if (this->m_inpaintEnabled) {
+        this->createInpaintResources();
+        this->createInpaintDescriptors();
+    }
 }
 
 Interpolator::Image Interpolator::createImage(
@@ -447,7 +502,8 @@ void Interpolator::createPipelines() {
 void Interpolator::createFfxPipelines() {
     const auto makePass = [this](
         std::string_view name,
-        const std::vector<vk::DescriptorType>& types
+        const std::vector<vk::DescriptorType>& types,
+        uint32_t staticBlockSad = 0
     ) {
         FfxPass pass{};
 
@@ -479,11 +535,23 @@ void Interpolator::createFfxPipelines() {
         this->m_modules.push_back(vkutil::createShaderModule(
             this->m_dld, this->m_device, std::span<const uint32_t>(code)));
 
+        const vk::SpecializationMapEntry staticSadEntry{
+            .constantID = 0,
+            .offset = 0,
+            .size = sizeof(uint32_t)
+        };
+        const vk::SpecializationInfo staticSadInfo{
+            .mapEntryCount = 1,
+            .pMapEntries = &staticSadEntry,
+            .dataSize = sizeof(uint32_t),
+            .pData = &staticBlockSad
+        };
         const vk::ComputePipelineCreateInfo info{
             .stage = {
                 .stage = vk::ShaderStageFlagBits::eCompute,
                 .module = *this->m_modules.back(),
-                .pName = "main"
+                .pName = "main",
+                .pSpecializationInfo = staticBlockSad != 0 ? &staticSadInfo : nullptr
             },
             .layout = *pass.pipelineLayout
         };
@@ -505,7 +573,9 @@ void Interpolator::createFfxPipelines() {
     this->m_ffxPyramid = makePass("ffx_luminance_pyramid", {
         U, U, U, U, U, U, U, B, B
     });
-    this->m_ffxSearch = makePass("ffx_search", { S, S, U, U, B });
+    this->m_ffxSearch = makePass(
+        this->m_ffxSadInt16 ? "ffx_search_int16" : "ffx_search",
+        { S, S, U, U, B }, this->m_ffxStaticBlockSad);
     this->m_ffxFilter = makePass("ffx_filter", { S, U, B });
     this->m_ffxScale = makePass("ffx_scale", { S, S, S, U, U, B });
     this->m_ffxScdHistogramPass =
@@ -765,7 +835,9 @@ void Interpolator::createFfxDescriptors() {
 }
 
 void Interpolator::createDescriptors() {
-    const uint32_t maxSets{64};
+    // 128 sets leaves room for the experimental inpainting pyramid and the
+    // reverse-flow descriptor sets; every common set reserves 10 bindings.
+    const uint32_t maxSets{128};
     const std::array<vk::DescriptorPoolSize, 3> poolSizes{{
         { .type = vk::DescriptorType::eSampler, .descriptorCount = maxSets },
         { .type = vk::DescriptorType::eSampledImage, .descriptorCount = maxSets * 5 },
@@ -986,16 +1058,15 @@ void Interpolator::createDescriptors() {
         this->m_setUiMaskDilate = this->makeSet(dilateSampled, dilateStorage);
     }
 
-    // interpolation. The default flow path has no reverse-flow field, so
-    // uTex0 carries the static-UI mask exactly like the FFX set does.
+    // interpolation. uTex0 carries reverse flow in occlusion/bidirectional
+    // modes; the static-UI mask is storage binding 8 so it can stay active in
+    // every mode.
     std::array<vk::ImageView, 5> interpSampled{{
-        this->m_flowUiMask
-            ? *this->m_uiMask.view
-            : (this->m_bidirectional
-                ? *this->m_flowBASmooth.at(1).view
-                : (this->m_occlusionFlow
-                    ? *this->m_flowBASmooth.at(2).view
-                    : *this->m_dummyRg16f.view)),
+        this->m_bidirectional
+            ? *this->m_flowBASmooth.at(1).view
+            : (this->m_occlusionFlow
+                ? *this->m_flowBASmooth.at(2).view
+                : *this->m_dummyRg16f.view),
         *this->m_cutScore.view,
         this->m_performanceMode
             ? *this->m_flowSmooth.at(1).view
@@ -1004,7 +1075,7 @@ void Interpolator::createDescriptors() {
         *this->m_srcView
     }};
     std::array<vk::ImageView, 4> interpStorage{{
-        *this->m_dummyR8.view,
+        this->m_uiMaskEnabled ? *this->m_uiMask.view : *this->m_dummyR8.view,
         *this->m_dummyR8.view,
         *this->m_dummyRg16f.view,
         *this->m_dstView
@@ -1086,6 +1157,145 @@ void Interpolator::createDescriptors() {
         *this->m_dummyRgba8.view
     }};
     this->m_setCut = this->makeSet(cutSampled, cutStorage);
+}
+
+void Interpolator::createInpaintResources() {
+    this->m_inpaintExtent.at(0) = this->m_extent;
+    for (uint32_t level = 1; level < kInpaintLevels; level++) {
+        this->m_inpaintExtent.at(level) = vk::Extent2D{
+            std::max(1U, this->m_inpaintExtent.at(level - 1).width >> 1U),
+            std::max(1U, this->m_inpaintExtent.at(level - 1).height >> 1U)
+        };
+    }
+
+    const vk::ImageCreateInfo imageInfo{
+        .imageType = vk::ImageType::e2D,
+        .format = vk::Format::eR16G16B16A16Sfloat,
+        .extent = { this->m_extent.width, this->m_extent.height, 1 },
+        .mipLevels = kInpaintLevels,
+        .arrayLayers = kMaxInterpolatedFrames,
+        .samples = vk::SampleCountFlagBits::e1,
+        .tiling = vk::ImageTiling::eOptimal,
+        .usage = vk::ImageUsageFlagBits::eStorage |
+            vk::ImageUsageFlagBits::eSampled,
+        .sharingMode = vk::SharingMode::eExclusive,
+        .initialLayout = vk::ImageLayout::eGeneral
+    };
+    this->m_inpaintImage =
+        this->m_device.createImageUnique(imageInfo, nullptr, this->m_dld);
+    const auto requirements{this->m_device.getImageMemoryRequirements(
+        *this->m_inpaintImage, this->m_dld)};
+    this->m_inpaintMemory = vkutil::allocateMemory(
+        this->m_dld,
+        this->m_device,
+        this->m_physdev,
+        requirements.size,
+        requirements.memoryTypeBits,
+        false
+    );
+    this->m_device.bindImageMemory(
+        *this->m_inpaintImage, *this->m_inpaintMemory, 0, this->m_dld);
+
+    const auto makeView = [&](
+        vk::ImageViewType type,
+        uint32_t baseMip,
+        uint32_t mipCount,
+        uint32_t baseLayer,
+        uint32_t layerCount
+    ) {
+        return this->m_device.createImageViewUnique({
+            .image = *this->m_inpaintImage,
+            .viewType = type,
+            .format = vk::Format::eR16G16B16A16Sfloat,
+            .subresourceRange = {
+                .aspectMask = vk::ImageAspectFlagBits::eColor,
+                .baseMipLevel = baseMip,
+                .levelCount = mipCount,
+                .baseArrayLayer = baseLayer,
+                .layerCount = layerCount
+            }
+        }, nullptr, this->m_dld);
+    };
+
+    this->m_inpaintSampledView = makeView(
+        vk::ImageViewType::e2DArray, 0, kInpaintLevels, 0,
+        kMaxInterpolatedFrames);
+    for (uint32_t layer = 0; layer < kMaxInterpolatedFrames; layer++) {
+        for (uint32_t level = 0; level < kInpaintLevels; level++) {
+            this->m_inpaintLevelViews.at(layer).at(level) = makeView(
+                vk::ImageViewType::e2D, level, 1, layer, 1);
+        }
+    }
+}
+
+void Interpolator::createInpaintDescriptors() {
+    for (uint32_t layer = 0; layer < kMaxInterpolatedFrames; layer++) {
+        std::array<vk::ImageView, 5> sampled{{
+            *this->m_dummyR8.view,
+            *this->m_dummyR8.view,
+            *this->m_dummyR8.view,
+            *this->m_dummyR8.view,
+            *this->m_dummyR8.view
+        }};
+        std::array<vk::ImageView, 4> storage{{
+            *this->m_dummyR8.view,
+            *this->m_dummyR8.view,
+            *this->m_dummyR8.view,
+            *this->m_dummyR8.view
+        }};
+
+        // Seed: destination layer (RGBA8/RGBA16F, alpha = hole weight) ->
+        // RGBA16F mip 0 (premultiplied colour, validity coverage).
+        sampled.at(4) = *this->m_dstView;
+        storage.at(0) = *this->m_inpaintLevelViews.at(layer).at(0);
+        this->m_inpaintSeedSets.at(layer) = this->makeSet(sampled, storage);
+
+        // Mip chain: downsample level-1 into level with bilinear coverage.
+        for (uint32_t level = 1; level < kInpaintLevels; level++) {
+            sampled.at(4) = *this->m_inpaintSampledView;
+            storage.at(0) = *this->m_inpaintLevelViews.at(layer).at(level);
+            this->m_inpaintDownSets.at(layer).at(level) =
+                this->makeSet(sampled, storage);
+        }
+
+        // Apply: pyramid sampled image -> destination layer (alpha restored).
+        sampled.at(0) = *this->m_inpaintSampledView;
+        storage.at(3) = *this->m_dstView;
+        this->m_inpaintApplySets.at(layer) =
+            this->makeSet(sampled, storage);
+    }
+}
+
+void Interpolator::runInpaint(
+    const vk::CommandBuffer& cmdbuf,
+    uint32_t destinationLayer
+) {
+    if (destinationLayer >= kMaxInterpolatedFrames)
+        return;
+
+    PushConstants pc{};
+    pc.width = this->m_extent.width;
+    pc.height = this->m_extent.height;
+    pc.dstLayer = destinationLayer;
+
+    this->dispatch(cmdbuf, "inpaint_seed",
+        this->m_inpaintSeedSets.at(destinationLayer), this->m_extent, pc);
+    this->barrier(cmdbuf);
+
+    for (uint32_t level = 1; level < kInpaintLevels; level++) {
+        pc.level = static_cast<int32_t>(level - 1);
+        this->dispatch(cmdbuf, "inpaint_down",
+            this->m_inpaintDownSets.at(destinationLayer).at(level),
+            this->m_inpaintExtent.at(level), pc);
+        this->barrier(cmdbuf);
+    }
+
+    pc.level = 0;
+    this->dispatch(cmdbuf,
+        this->m_hdr ? "inpaint_apply_hdr" : "inpaint_apply",
+        this->m_inpaintApplySets.at(destinationLayer),
+        this->m_extent, pc);
+    this->barrier(cmdbuf);
 }
 
 void Interpolator::dispatch(
@@ -1410,6 +1620,8 @@ void Interpolator::analyze(const vk::CommandBuffer& cmdbuf, uint32_t layerA, uin
     pc.pad2 = static_cast<uint32_t>(this->m_smoothRadius);
     if (this->m_tileMaskEnabled)
         pc.flags |= 256;
+    if (this->m_flowWide)
+        pc.flags |= 4194304;
 
     this->dispatch(cmdbuf, "blockmatch", this->m_setBlock, this->m_levels.at(4), pc);
     this->barrier(cmdbuf);
@@ -1473,6 +1685,8 @@ void Interpolator::analyze(const vk::CommandBuffer& cmdbuf, uint32_t layerA, uin
     pc.pad2 = static_cast<uint32_t>(this->m_smoothRadius);
     if (this->m_tileMaskEnabled)
         pc.flags |= 256;
+    if (this->m_flowWide)
+        pc.flags |= 4194304;
     this->dispatch(cmdbuf, "blockmatch", this->m_setBlockBA, this->m_levels.at(4), pc);
     this->barrier(cmdbuf);
     this->dispatch(cmdbuf, "median", this->m_setMedianBA.at(4), this->m_levels.at(4), pc);
@@ -1520,14 +1734,24 @@ void Interpolator::generateFfx(
     pc.layerA = layerA;
     pc.layerB = layerB;
     pc.dstLayer = destinationLayer;
+    pc.pad0 = this->m_inpaintLo;
+    pc.pad2 = static_cast<uint32_t>(this->m_inpaintHi);
+    pc.radius = this->m_inpaintEc;
     // The FFX interpolation set carries the static-UI mask on binding 0.
     if (this->m_uiMaskEnabled)
         pc.flags |= 262144;
+    const bool inpaint = this->m_inpaintEnabled && flags == 0;
+    if (inpaint)
+        pc.flags |= 1048576;
+    if (this->m_flowMultiHyp && flags == 0)
+        pc.flags |= 2097152;
 
     this->dispatch(cmdbuf,
         this->m_hdr ? "interpolate_hdr" : "interpolate",
         this->m_setInterpFfx, this->m_extent, pc);
     this->barrier(cmdbuf);
+    if (inpaint)
+        this->runInpaint(cmdbuf, destinationLayer);
 }
 
 void Interpolator::generate(
@@ -1567,11 +1791,28 @@ void Interpolator::generate(
         pc.flags |= 32768;
     else if (this->m_generator == Generator::Hold)
         pc.flags |= 16384;
+    pc.pad0 = this->m_inpaintLo;
+    pc.pad2 = static_cast<uint32_t>(this->m_inpaintHi);
+    pc.radius = this->m_inpaintEc;
+    const bool inpaint = this->m_inpaintEnabled && flags == 0 &&
+        this->m_generator != Generator::Blend &&
+        this->m_generator != Generator::Hold;
+    if (inpaint)
+        pc.flags |= 1048576;
+    if (this->m_flowMultiHyp && flags == 0 &&
+        this->m_generator != Generator::Blend &&
+        this->m_generator != Generator::Hold) {
+        pc.flags |= 2097152;
+    }
+    if (this->m_flowWide)
+        pc.flags |= 4194304;
 
     this->dispatch(cmdbuf,
         this->m_hdr ? "interpolate_hdr" : "interpolate",
         this->m_setInterp, this->m_extent, pc);
     this->barrier(cmdbuf);
+    if (inpaint)
+        this->runInpaint(cmdbuf, destinationLayer);
 }
 
 Interpolator::~Interpolator() = default;
