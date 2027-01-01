@@ -897,7 +897,10 @@ to 0.15 ms per real frame at 1440p RGBA8 2x (from 8.88 to 0.72 ms at 1440p
 RGBA16F 4x), with second-card pair cycles of 3.62 and 11.96 ms respectively
 (see `docs/GPU-SUPPORT.md`). The application GPU still pays only local VRAM
 copies; the second card must fit the PCIe transport plus interpolation into
-its frame budget. Pull stays opt-in pending live-game and iGPU validation.
+its frame budget. On the same machine's Radeon 610M iGPU, FFX performance pull
+ran at 4.53 ms (720p RGBA8 2x) and 9.86 ms (1080p 2x) per real pair, and
+offloading an iGPU application's 720p 2x generation to a dGPU cut its pair
+cycle from 3.97 ms to 1.64 ms. Pull stays opt-in pending live-game validation.
 
 ### 8.2 HDR and 10-bit
 

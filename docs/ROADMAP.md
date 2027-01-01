@@ -134,9 +134,14 @@ Near term (layer and control panel):
       (4x, 10-bit path). Setup sweep: generator system-memory allocation
       regresses the full cycle 3.50→9.21 ms; DRM-modifier shared images cut
       push transport 2.45→2.14 ms but not the full cycle; copy vs blit and
-      GPU role swap are neutral. Default remains push pending real-game A/B
-      and an iGPU measurement (this machine exposes no iGPU); mixed-vendor
-      sync still needs a sync_file handshake.
+      GPU role swap are neutral. On the enabled Radeon 610M iGPU (Ryzen 7
+      7800X3D), FFX performance is viable at 720p/1080p as generator
+      (dGPU→iGPU pull 4.53/9.86 ms per real pair at 2x; 1080p pull output
+      byte-identical; flow is much slower), and offloading generation from an
+      iGPU application to a dGPU cuts 720p 2x from 3.97 to 1.26/1.64 ms
+      push/pull. Layer init/present checked in both iGPU directions. Default
+      remains push pending real-game A/B; mixed-vendor sync still needs a
+      sync_file handshake.
 - [ ] Reduce start/stop churn and improve frame pacing further; asynchronous
       GPU-work offload and broader live pacing measurements remain open.
 - [ ] HDR and automatic VRR-aware pacing policies.

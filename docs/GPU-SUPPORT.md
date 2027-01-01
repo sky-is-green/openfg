@@ -62,6 +62,7 @@ create/export path the backend uses works. The runtime line is authoritative.
 | GPU | Same GPU | Cross GPU | Notes |
 |---|---|---|---|
 | AMD RDNA3 (RX 7000, RADV) | **tested** | **tested** | Push and pull transports validated on two RX 7900 XT cards, Mesa 26.3.3, kernel 7.4.0. |
+| AMD RDNA2 iGPU (Raphael, RADV) | **tested** | **tested** | Radeon 610M on Ryzen 7 7800X3D; FFX performance mode viable at 720p/1080p, flow is slow; see iGPU results below. |
 | AMD RDNA2 (RX 6000, RADV) | expected | expected | Meets the same Vulkan requirements; run the probe. |
 | AMD RDNA1 / Vega (RADV) | likely | likely | Older RADV; verify storage formats and DMA-BUF with the probe. |
 | AMD Polaris / GCN | possible | unlikely | Vulkan 1.1/1.2 support varies; timeline and external memory features are the usual blockers. |
@@ -176,15 +177,47 @@ Local test command:
 OPENFG_CROSS_GPU=1 OPENFG_GPU=0000:07:00.0 OPENFG_CROSS_PULL=1 your-game
 ```
 
-**iGPU note.** This test machine has only the two discrete RX 7900 XT cards
-(the Ryzen integrated GPU is not exposed), so an iGPU could not be measured.
-Pull should work with an AMD iGPU + AMD dGPU on the same driver (it is the
-same DMA-BUF/OpaqueFd-timeline protocol), and `fg-cross-lab` can measure any
-pair of devices by PCI address. Mixed Intel + AMD cross-GPU still fails the
-OpaqueFd timeline requirement, and an iGPU must have enough compute and PCIe
-bandwidth to keep up with the chosen resolution, multiplier and performance
-mode. Use `--memory system`/`--tiling modifier`/role-swap runs on that
-hardware before enabling pull in a game.
+**iGPU measurements.** The Radeon 610M integrated GPU (RADV
+`RAPHAEL_MENDOCINO`, `0000:7e:00.0`, 2 CU, same Mesa 26.3.3 driver) was then
+enabled in BIOS and measured with `fg-cross-lab` (FFX performance mode, 16
+frames after 3 warmup; cycle includes generation, transport and sync):
+
+| setup | 720p RGBA8 2x | 1080p RGBA8 2x | 1440p RGBA8 2x |
+|---|---:|---:|---:|
+| iGPU alone (same GPU) | 3.97 ms | 8.77 ms | 15.40 ms |
+| dGPU display, iGPU generator, push | 3.72 ms (GPU0 0.55) | 8.04 ms (GPU0 1.30) | 14.38 ms (GPU0 2.31) |
+| dGPU display, iGPU generator, pull | 4.53 ms (GPU0 0.04) | 9.86 ms (GPU0 0.10) | 17.08 ms (GPU0 0.16) |
+| iGPU display, dGPU generator, push | 1.26 ms (GPU0 0.65) | 2.22 ms (GPU0 1.47) | 3.45 ms (GPU0 2.43) |
+| iGPU display, dGPU generator, pull | 1.64 ms (GPU0 0.40) | 3.51 ms (GPU0 1.28) | 5.51 ms (GPU0 1.90) |
+
+GPU0 copies in parentheses, in ms per real frame. RGBA16F 4x at 1440p is
+26.56 ms (push) / 32.88 ms (pull) for dGPU→iGPU and 9.76 / 16.02 ms for
+iGPU→dGPU. All pair cycles are the full round trip; e.g. 165 Hz 2x has a
+12.1 ms budget per real pair and 165 Hz 4x has 24.2 ms. Key results:
+
+- **iGPU as generator (dGPU renders/displays):** FFX performance at 720p and
+  1080p fits comfortably for 2x/4x, including 165 Hz budgets; 1440p 2x fits
+  60 Hz in push (14.4 ms) but pull's 17.1 ms just misses 16.7 ms, and 1440p 4x
+  pull needs about 30 fps source (32.9 ms/pair). Flow is much slower on the
+  2-CU iGPU: 720p RGBA8 2x flow performance is 8.6/9.4 ms push/pull and flow
+  quality 16.6/17.4 ms; 1080p flow quality is 37/38.7 ms. Pull still cuts the
+  dGPU's copy work by roughly 5–16× (for example 2.31 → 0.16 ms at 1440p 2x),
+  so it fits when the pair cycle fits the source cadence.
+- **iGPU as application/display device (dGPU generates):** offloading frame
+  generation to a discrete GPU changes 720p RGBA8 2x from 3.97 ms on the iGPU
+  alone to 1.26 ms push / 1.64 ms pull, with GPU0 copy work cut to 0.65 /
+  0.40 ms. This is the strongest iGPU result: a game rendering on the iGPU
+  can use the idle dGPU as its frame-generation coprocessor. Push has the
+  lower round-trip time; pull leaves less copy work on the iGPU.
+- The layer initializes and presents through both directions
+  (`vkcube` default dGPU with iGPU generator and `vkcube --gpu_number 2`
+  iGPU WSI surface with dGPU generator), logging `cross-GPU (pull)` with no
+  errors. On the iGPU-only surface display-refresh detection reports
+  `unknown @ 0.00 Hz` because the physical display connectors are on the
+  dGPU card; real hybrid-display validation is still game-driven.
+  `fg-cross-lab` pull output matched the dGPU reference byte-for-byte on this
+  system. Mixed Intel + AMD cross-GPU still fails the OpaqueFd timeline
+  requirement; iGPU measurements above are AMD + AMD.
 
 ## Memory and performance notes
 
