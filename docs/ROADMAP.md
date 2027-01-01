@@ -55,8 +55,10 @@ Near term (layer and control panel):
 - [x] Read-only DRM VRR capability/enabled detection in status, benchmark
       metadata and UI; fixed-refresh cadence hint is suppressed under VRR.
 - [x] Opt-in present-mode experiment (`present_mode = "mailbox"` rewrites
-      FIFO/FIFO_RELAXED/IMMEDIATE to MAILBOX when supported; headless-tested,
-      live cadence comparison on a FIFO workload still pending).
+      FIFO/FIFO_RELAXED/IMMEDIATE to MAILBOX when supported; headless-tested).
+      Throttled local vkcube at 60 fps 4x (240 > 165 serial fps): keep/FIFO
+      presented 165.8 fps (64% generated) vs mailbox 240.5 fps (75%); live
+      game cadence comparison still pending.
 - [x] Present-timing backend prototype: transparently prefers
       `VK_EXT_present_timing` + `VK_KHR_present_id2`/`calibrated_timestamps`,
       falls back to `VK_KHR_present_wait2` and legacy `present_wait`, logs
@@ -66,7 +68,8 @@ Near term (layer and control panel):
       rejected) and wait2 matches legacy 16.66 ms. Headless validation covers
       both timing and wait2 paths.
 - [x] Opt-in minimum-source-fps floor and fence-driven latency governor
-      experiment (unit and headless tested; live threshold tuning pending).
+      experiment (unit and headless tested; local virtual-source floor/gate
+      checks pass; late-fence governor tuning pending slower GPU/workload).
 - [x] Opt-in FSR3-style inpainting experiment (`OPENFG_INPAINT=1`): synthetic
       occlusion gains and headless validation pass; live Spyro at 60 fps is
       stable with no obvious artifacts, but the visible benefit is subtle, so
@@ -103,6 +106,8 @@ Near term (layer and control panel):
 - [x] Opt-in FFX search experiments: static-block early-out (`16` is lossless
       on synthetic scenes, `128` is too aggressive) and packed int16 SAD
       (`OPENFG_SAD_INT16=1`, no PSNR change, ~20% faster at 720p synthetic).
+      On local GravityMark triples both are lossless and quality-mode FFX is
+      19% faster (0.505 → 0.407 ms), performance mode 0.303 → 0.271 ms.
       Defaults remain off pending real-game A/B and broader hardware checks.
 - [ ] Auto-tune the gate and multiplier from display refresh and frame time.
 - [x] Opt-in worker-thread half-frame paced presentation prototype

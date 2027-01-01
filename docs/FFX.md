@@ -208,6 +208,15 @@ OPENFG_STATIC_BLOCK_SAD=16 ./build/fg-lab ... --generator ffx
 OPENFG_SAD_INT16=1 ./build/fg-lab ... --generator ffx
 ```
 
+On local 1280x720 GravityMark triples (8 pairs), both knobs are lossless:
+quality-mode FFX stays at 29.923 dB / 3.467 ghost excess and drops from
+0.505 to 0.407 ms (-19%); performance-mode FFX goes from 0.303 to 0.271 ms
+with 28.904 → 28.905 dB and 4.050 ghost excess unchanged. On the same triples
+`flow` performance is 30.26 dB / 3.115 ghost at 0.540 ms and
+`flow` performance + multi-hyp is 30.39 dB / 2.826 ghost at 0.602 ms, versus
+28.90 dB / 4.050 ghost at 0.303 ms for FFX performance and 29.92 dB /
+3.467 ghost at 0.505 ms for FFX quality.
+
 1280x720 synthetic `fg-lab`, 100 iterations, RX 7900 XT, ffx quality mode:
 
 | variant | pan | zoom | occlude | static | ghost |
@@ -318,6 +327,12 @@ spacing) 3.120 -> 2.787 (-10.7%), and frame PSNR 30.28 -> 30.40 dB. On ten
 24.945 vs 24.939 dB. The cost is ~+0.07 ms at 720p and ~+0.25 ms at 1440p
 for `flow` (+0.22 ms for `ffx` at 1440p), so it remains opt-in pending a
 clean live A/B.
+
+On local 1280x720 GravityMark 4x triples (spacing four frames, target frames
+at t=1/4, 1/2 and 3/4), multi-hyp reduces edge ghost excess from 3.757 to
+3.306 (-12.0%) and frame PSNR from 28.94 to 29.00 dB; per-time ghost values
+are 3.65/3.24 (t=1/4), 3.89/3.37 (t=1/2) and 3.74/3.30 (t=3/4). Combining
+inpainting brings ghost excess to 3.232 with PSNR 28.91 dB.
 
 Larger candidate sets on the same 720p GravityMark 2x triples reduce ghost
 excess a little further at higher cost: 13 candidates 2.276 / 0.96 ms,

@@ -115,6 +115,14 @@ relative to source cadence (for example a slow GPU or 4K/8K/high-multiplier
 cases), not total GPU starvation of the game itself. That late-fence scenario
 still needs a slower-device or heavier-workload live check.
 
+Local virtual-source checks (vkcube, temporary source-rate throttle):
+`min_source_fps = 24` stops generation at 15 fps (log `below min source
+floor`, presented ~15.5 fps) and generates normally at 30 fps (30 → 90 fps at
+3x). `max_presented_fps = -1` with 3x on a 165 Hz display (gate 55 fps)
+starts after the 1 s dwell at 30 fps and stays off at 60 fps. These validate
+the gate/floor paths outside the headless unit tests; real game-sourced
+cadence remains the live confirmation.
+
 ### Experimental paced presentation
 
 `OPENFG_PACED_PRESENT=1` enables the opt-in half-frame pacing prototype. All
@@ -175,6 +183,15 @@ last present span 16.7 / 22.4 / 25.2 ms). At 60 fps, 2x/4x paced gaps are
 8.4 / 4.2 ms. App and presented rates matched the unpaced run in every case
 (30 → 60/90/120 fps and 60 → 120/240 fps), confirming the paced holds follow
 `source_interval / (generated + 1)` without changing throughput.
+
+A 10 s paced 30 fps 3x run at 10 s completion held 30.0 → 90.1 fps with ~0.18 ms
+overhead and frame p50 33.33 ms / p95 33.35 ms (no failures or teardown
+issues). The same throttled setup also confirms the mailbox rationale at
+60 fps 4x (240 presented fps > 165 Hz display): `present_mode = "keep"`
+(FIFO) presented 165.8 fps with 64% generated frames while `"mailbox"`
+presented 240.5 fps with 75% generated frames; app rate stayed 60.1 fps in
+both. At 30 fps 3x (90 presented fps < 165 Hz), keep and mailbox both held
+30.1 → 90.2 fps.
 
 ### Live layer observations
 
